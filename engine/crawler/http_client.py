@@ -1,0 +1,458 @@
+"""HTTP Client module for the SEO crawler.
+
+Provides a robust, non-crashing HTTP client tailored for SEO auditing:
+- HTTP and HTTPS protocol support
+- Safe connection error and timeout handling
+- Comprehensive redirect tracking and history preservation
+- Response metrics (status, headers, content, response time in ms)
+- Configurable User-Agent, timeout, and redirect policies
+- Transparent gzip / deflate content decompression
+- Protection against oversized payloads
+"""
+
+from __future__ import annotations
+
+import gzip
+import io
+import socket
+import ssl
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import urllib.response
+import zlib
+from dataclasses import dataclass, field
+from http.client import HTTPMessage
+from typing import Final, Sequence
+
+from engine.common.url_utils import is_valid_url, resolve_url
+
+DEFAULT_USER_AGENT: Final[str] = (
+    "Mozilla/5.0 (compatible; SEOAuditBot/0.1; +http://localhost/bot)"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class RedirectRecord:
+    """Record of a single HTTP redirection step."""
+
+    url: str
+    status_code: int
+    target_url: str
+    headers: dict[str, str]
+
+
+@dataclass(slots=True)
+class HttpResponse:
+    """Encapsulates the result of an HTTP request for SEO auditing."""
+
+    url: str
+    final_url: str
+    status_code: int | None
+    headers: dict[str, str]
+    content: bytes
+    response_time_ms: float
+    redirect_history: list[RedirectRecord] = field(default_factory=list)
+    error: str | None = None
+    error_type: str | None = None
+
+    @property
+    def is_success(self) -> bool:
+        """True if the request returned a 2xx status code without error."""
+        return self.status_code is not None and 200 <= self.status_code < 300 and self.error is None
+
+    @property
+    def is_redirect(self) -> bool:
+        """True if any redirects occurred or a 3xx status code was returned."""
+        if bool(self.redirect_history):
+            return True
+        return self.status_code is not None and 300 <= self.status_code < 400
+
+    @property
+    def is_client_error(self) -> bool:
+        """True if status code is in the 4xx range."""
+        return self.status_code is not None and 400 <= self.status_code < 500
+
+    @property
+    def is_server_error(self) -> bool:
+        """True if status code is in the 5xx range."""
+        return self.status_code is not None and 500 <= self.status_code < 600
+
+    @property
+    def content_type(self) -> str:
+        """Normalized MIME type from Content-Type header (e.g. 'text/html')."""
+        raw = self.headers.get("content-type", "")
+        return raw.split(";")[0].strip().lower()
+
+    @property
+    def text(self) -> str:
+        """Decoded response body as string."""
+        if not self.content:
+            return ""
+        encoding = self._detect_encoding()
+        try:
+            return self.content.decode(encoding)
+        except (UnicodeDecodeError, LookupError):
+            return self.content.decode("utf-8", errors="replace")
+
+    def get_header(self, name: str, default: str | None = None) -> str | None:
+        """Case-insensitive header lookup."""
+        return self.headers.get(name.lower(), default)
+
+    def _detect_encoding(self) -> str:
+        raw_header = self.headers.get("content-type", "")
+        if "charset=" in raw_header.lower():
+            parts = raw_header.lower().split("charset=")
+            if len(parts) > 1:
+                charset = parts[1].split(";")[0].strip().strip("\"'")
+                if charset:
+                    return charset
+        return "utf-8"
+
+
+class TrackingRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Intercepts and records HTTP redirects for audit reporting."""
+
+    def __init__(self, max_redirects: int = 10, follow_redirects: bool = True):
+        super().__init__()
+        self.max_redirects = max_redirects
+        self.follow_redirects = follow_redirects
+        self.history: list[RedirectRecord] = []
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: io.BufferedIOBase | None,
+        code: int,
+        msg: str,
+        headers: HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        raw_headers = dict(headers.items()) if headers else {}
+        clean_headers = {k.lower(): v for k, v in raw_headers.items()}
+        resolved_target = resolve_url(req.full_url, newurl) or newurl
+
+        self.history.append(
+            RedirectRecord(
+                url=req.full_url,
+                status_code=code,
+                target_url=resolved_target,
+                headers=clean_headers,
+            )
+        )
+
+        if not self.follow_redirects:
+            return None
+
+        if len(self.history) >= self.max_redirects:
+            return None
+
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _decompress_content(content: bytes, content_encoding: str) -> bytes:
+    """Decompress gzip or deflate encoded response body."""
+    if not content:
+        return content
+    encoding = content_encoding.lower().strip()
+    try:
+        if "gzip" in encoding:
+            return gzip.decompress(content)
+        if "deflate" in encoding:
+            try:
+                return zlib.decompress(content)
+            except zlib.error:
+                # Fallback for raw deflate stream without zlib wrapper
+                return zlib.decompress(content, -zlib.MAX_WBITS)
+    except Exception:
+        # On decompression failure, return the raw bytes
+        return content
+    return content
+
+
+def _read_response_body(response: urllib.response.addinfourl, max_size: int) -> bytes:
+    """Read response content up to max_size bytes to prevent memory exhaustion."""
+    chunks: list[bytes] = []
+    total = 0
+    buffer_size = 64 * 1024  # 64 KB
+    while total < max_size:
+        to_read = min(buffer_size, max_size - total)
+        chunk = response.read(to_read)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+    return b"".join(chunks)
+
+
+class HttpClient:
+    """Production-grade HTTP client optimized for SEO crawling."""
+
+    def __init__(
+        self,
+        *,
+        user_agent: str = DEFAULT_USER_AGENT,
+        timeout: float = 15.0,
+        max_redirects: int = 10,
+        follow_redirects: bool = True,
+        verify_ssl: bool = True,
+        max_response_size: int = 20 * 1024 * 1024,  # 20 MB
+        default_headers: dict[str, str] | None = None,
+        _extra_handlers: Sequence[urllib.request.BaseHandler] | None = None,
+    ):
+        self.user_agent = user_agent
+        self.timeout = timeout
+        self.max_redirects = max_redirects
+        self.follow_redirects = follow_redirects
+        self.verify_ssl = verify_ssl
+        self.max_response_size = max_response_size
+        self.default_headers = default_headers or {}
+        self._extra_handlers = list(_extra_handlers) if _extra_handlers else []
+
+        if verify_ssl:
+            self._ssl_context = ssl.create_default_context()
+        else:
+            self._ssl_context = ssl._create_unverified_context()
+
+    def get(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        timeout: float | None = None,
+        follow_redirects: bool | None = None,
+    ) -> HttpResponse:
+        """Send an HTTP GET request."""
+        return self.request(
+            "GET",
+            url,
+            headers=headers,
+            timeout=timeout,
+            follow_redirects=follow_redirects,
+        )
+
+    def head(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        timeout: float | None = None,
+        follow_redirects: bool | None = None,
+    ) -> HttpResponse:
+        """Send an HTTP HEAD request (headers only)."""
+        return self.request(
+            "HEAD",
+            url,
+            headers=headers,
+            timeout=timeout,
+            follow_redirects=follow_redirects,
+        )
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        timeout: float | None = None,
+        follow_redirects: bool | None = None,
+        max_redirects: int | None = None,
+    ) -> HttpResponse:
+        """Execute an HTTP request and return a structured HttpResponse.
+
+        This method never raises unhandled network exceptions; errors are
+        captured gracefully inside the HttpResponse.
+        """
+        method_upper = method.upper()
+        effective_timeout = timeout if timeout is not None else self.timeout
+        effective_follow = (
+            follow_redirects if follow_redirects is not None else self.follow_redirects
+        )
+        effective_max_redirects = (
+            max_redirects if max_redirects is not None else self.max_redirects
+        )
+
+        # Validate URL using url_utils
+        if not is_valid_url(url):
+            return HttpResponse(
+                url=url,
+                final_url=url,
+                status_code=None,
+                headers={},
+                content=b"",
+                response_time_ms=0.0,
+                redirect_history=[],
+                error=f"Invalid URL for HTTP crawling: {url!r}",
+                error_type="InvalidURLError",
+            )
+
+        # Prepare request headers
+        merged_headers: dict[str, str] = {
+            "User-Agent": self.user_agent,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Encoding": "gzip, deflate",
+            **self.default_headers,
+            **(headers or {}),
+        }
+
+        redirect_handler = TrackingRedirectHandler(
+            max_redirects=effective_max_redirects,
+            follow_redirects=effective_follow,
+        )
+
+        handlers: list[urllib.request.BaseHandler] = [
+            *self._extra_handlers,
+            urllib.request.HTTPHandler(),
+            urllib.request.HTTPSHandler(context=self._ssl_context),
+            redirect_handler,
+        ]
+        opener = urllib.request.build_opener(*handlers)
+
+        req = urllib.request.Request(
+            url,
+            headers=merged_headers,
+            method=method_upper,
+        )
+
+        start_time = time.perf_counter()
+
+        try:
+            with opener.open(req, timeout=effective_timeout) as resp:
+                elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
+                final_url = resp.geturl()
+                status_code = getattr(resp, "status", getattr(resp, "code", 200))
+                raw_headers = dict(resp.headers.items()) if resp.headers else {}
+                clean_headers = {k.lower(): v for k, v in raw_headers.items()}
+
+                if method_upper == "HEAD":
+                    content = b""
+                else:
+                    raw_content = _read_response_body(resp, self.max_response_size)
+                    content = _decompress_content(
+                        raw_content, clean_headers.get("content-encoding", "")
+                    )
+
+                return HttpResponse(
+                    url=url,
+                    final_url=final_url,
+                    status_code=status_code,
+                    headers=clean_headers,
+                    content=content,
+                    response_time_ms=elapsed_ms,
+                    redirect_history=redirect_handler.history,
+                )
+
+        except urllib.error.HTTPError as err:
+            elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
+            final_url = err.geturl() if hasattr(err, "geturl") else url
+            status_code = err.code
+            raw_headers = dict(err.headers.items()) if err.headers else {}
+            clean_headers = {k.lower(): v for k, v in raw_headers.items()}
+
+            try:
+                raw_body = err.read() if hasattr(err, "read") else b""
+                content = _decompress_content(
+                    raw_body, clean_headers.get("content-encoding", "")
+                )
+            except Exception:
+                content = b""
+
+            if not effective_follow and 300 <= status_code < 400:
+                error_msg = None
+                error_type = None
+            elif len(redirect_handler.history) >= effective_max_redirects:
+                error_msg = f"Exceeded maximum redirects ({effective_max_redirects})"
+                error_type = "TooManyRedirectsError"
+            else:
+                reason = err.reason if hasattr(err, "reason") else "Error"
+                error_msg = f"HTTP {status_code}: {reason}"
+                error_type = "HTTPError"
+
+            return HttpResponse(
+                url=url,
+                final_url=final_url,
+                status_code=status_code,
+                headers=clean_headers,
+                content=content,
+                response_time_ms=elapsed_ms,
+                redirect_history=redirect_handler.history,
+                error=error_msg,
+                error_type=error_type,
+            )
+
+        except (TimeoutError, socket.timeout):
+            elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
+            return HttpResponse(
+                url=url,
+                final_url=url,
+                status_code=None,
+                headers={},
+                content=b"",
+                response_time_ms=elapsed_ms,
+                redirect_history=redirect_handler.history,
+                error=f"Request timed out after {effective_timeout}s",
+                error_type="TimeoutError",
+            )
+
+        except urllib.error.URLError as err:
+            elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
+            reason_str = str(err.reason)
+            if isinstance(err.reason, ssl.SSLError) or "ssl" in reason_str.lower():
+                err_type = "SSLError"
+            elif (
+                isinstance(err.reason, (TimeoutError, socket.timeout))
+                or "timed out" in reason_str.lower()
+            ):
+                err_type = "TimeoutError"
+            else:
+                err_type = "ConnectionError"
+
+            return HttpResponse(
+                url=url,
+                final_url=url,
+                status_code=None,
+                headers={},
+                content=b"",
+                response_time_ms=elapsed_ms,
+                redirect_history=redirect_handler.history,
+                error=f"Network error: {err.reason}",
+                error_type=err_type,
+            )
+
+        except ssl.SSLError as err:
+            elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
+            return HttpResponse(
+                url=url,
+                final_url=url,
+                status_code=None,
+                headers={},
+                content=b"",
+                response_time_ms=elapsed_ms,
+                redirect_history=redirect_handler.history,
+                error=f"SSL error: {err}",
+                error_type="SSLError",
+            )
+
+        except Exception as err:
+            elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
+            return HttpResponse(
+                url=url,
+                final_url=url,
+                status_code=None,
+                headers={},
+                content=b"",
+                response_time_ms=elapsed_ms,
+                redirect_history=redirect_handler.history,
+                error=f"Unexpected error: {err}",
+                error_type="UnexpectedError",
+            )
+
+
+__all__ = [
+    "DEFAULT_USER_AGENT",
+    "HttpClient",
+    "HttpResponse",
+    "RedirectRecord",
+    "TrackingRedirectHandler",
+]
