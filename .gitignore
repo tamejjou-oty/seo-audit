@@ -36,3 +36,7 @@ reports/*
 
 # Backups
 backups/*
+# Local Rust and npm caches
+.cargo/
+.npm-cache/
+target/
