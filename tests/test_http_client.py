@@ -416,3 +416,29 @@ class TestClientConfiguration:
 
         assert resp.status_code == 200
         assert len(resp.content) == 10240
+
+    def test_http_error_stream_closed_cleanly(self):
+        class TrackedBytesStream(io.BytesIO):
+            def __init__(self, data: bytes = b"", msg: str = "Error"):
+                super().__init__(data)
+                self.msg = msg
+                self.closed_called = False
+
+            def close(self):
+                self.closed_called = True
+                super().close()
+
+        tracked_stream = TrackedBytesStream(b"Not Found Error Body")
+
+        class ErrorHandler(urllib.request.BaseHandler):
+            def http_open(self, req):
+                raise urllib.error.HTTPError(
+                    req.full_url, 404, "Not Found", HTTPMessage(), tracked_stream
+                )
+
+        client = HttpClient(_extra_handlers=[ErrorHandler()])
+        resp = client.get("http://example.com/not-found")
+
+        assert resp.status_code == 404
+        assert resp.content == b"Not Found Error Body"
+        assert tracked_stream.closed_called is True

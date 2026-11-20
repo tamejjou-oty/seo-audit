@@ -357,6 +357,12 @@ class HttpClient:
                 )
             except Exception:
                 content = b""
+            finally:
+                if hasattr(err, "close"):
+                    try:
+                        err.close()
+                    except Exception:
+                        pass
 
             if not effective_follow and 300 <= status_code < 400:
                 error_msg = None
