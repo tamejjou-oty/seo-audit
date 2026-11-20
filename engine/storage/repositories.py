@@ -1,0 +1,1085 @@
+"""Data access repositories for Project and AuditRun entities.
+
+Provides typed, transaction-safe CRUD and query operations adhering
+to database foreign keys, constraints, and JSON schemas.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from dataclasses import asdict
+from datetime import datetime, timezone
+from typing import Any, Generator, Sequence
+
+from engine.crawler.crawler import CrawlConfig, CrawlStats
+from engine.storage.database import DatabaseManager
+from engine.storage.models import (
+    AuditRun,
+    AuditStatus,
+    IssueRecord,
+    LinkRecord,
+    PageRecord,
+    PageSeoMetadata,
+    Project,
+)
+
+
+def _now_utc_iso() -> str:
+    """Return current UTC timestamp in ISO-8601 format."""
+    return datetime.now(timezone.utc).isoformat()
+
+
+class _RepositoryBase:
+    """Shared database/connection abstraction for repositories."""
+
+    def __init__(self, db_or_conn: DatabaseManager | sqlite3.Connection) -> None:
+        self._target = db_or_conn
+
+    @contextmanager
+    def _read_conn(self) -> Generator[sqlite3.Connection, None, None]:
+        """Provide a connection for read operations."""
+        if isinstance(self._target, sqlite3.Connection):
+            yield self._target
+        else:
+            with self._target.get_connection() as conn:
+                yield conn
+
+    @contextmanager
+    def _write_conn(self) -> Generator[sqlite3.Connection, None, None]:
+        """Provide a connection with transaction management for write operations."""
+        if isinstance(self._target, sqlite3.Connection):
+            yield self._target
+        else:
+            with self._target.transaction() as conn:
+                yield conn
+
+
+class ProjectRepository(_RepositoryBase):
+    """Repository managing Project lifecycle and queries."""
+
+    def create_project(
+        self,
+        name: str,
+        domain: str,
+        *,
+        settings: dict[str, Any] | None = None,
+        project_id: str | None = None,
+    ) -> Project:
+        """Create and persist a new project profile.
+
+        Raises:
+            ValueError: If name or domain are empty or invalid.
+        """
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("Project name cannot be empty")
+
+        clean_domain = domain.strip().lower()
+        if not clean_domain:
+            raise ValueError("Project domain cannot be empty")
+
+        pid = str(uuid.UUID(project_id)) if project_id else str(uuid.uuid4())
+        now = _now_utc_iso()
+        settings_dict = settings or {}
+        settings_json = json.dumps(settings_dict)
+
+        sql = """
+        INSERT INTO projects (id, name, domain, created_at, updated_at, settings_json)
+        VALUES (?, ?, ?, ?, ?, ?);
+        """
+
+        with self._write_conn() as conn:
+            conn.execute(sql, (pid, clean_name, clean_domain, now, now, settings_json))
+
+        return Project(
+            id=pid,
+            name=clean_name,
+            domain=clean_domain,
+            created_at=now,
+            updated_at=now,
+            settings=settings_dict,
+        )
+
+    def get_project_by_id(self, project_id: str) -> Project | None:
+        """Fetch project by ID or return None if not found."""
+        sql = "SELECT * FROM projects WHERE id = ?;"
+        with self._read_conn() as conn:
+            row = conn.execute(sql, (project_id,)).fetchone()
+            if row is None:
+                return None
+            return Project.from_row(row)
+
+    def list_projects(
+        self,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[Project]:
+        """List projects ordered by created_at descending."""
+        if limit is not None:
+            sql = "SELECT * FROM projects ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?;"
+            params: tuple[Any, ...] = (max(0, limit), max(0, offset))
+        else:
+            sql = "SELECT * FROM projects ORDER BY created_at DESC, rowid DESC;"
+            params = ()
+
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [Project.from_row(r) for r in rows]
+
+    def update_project(
+        self,
+        project_id: str,
+        *,
+        name: str | None = None,
+        domain: str | None = None,
+        settings: dict[str, Any] | None = None,
+    ) -> Project | None:
+        """Update existing project fields. Returns updated Project or None if not found.
+
+        Raises:
+            ValueError: If provided name or domain are empty strings.
+        """
+        existing = self.get_project_by_id(project_id)
+        if existing is None:
+            return None
+
+        new_name = existing.name
+        if name is not None:
+            clean_name = name.strip()
+            if not clean_name:
+                raise ValueError("Project name cannot be empty")
+            new_name = clean_name
+
+        new_domain = existing.domain
+        if domain is not None:
+            clean_domain = domain.strip().lower()
+            if not clean_domain:
+                raise ValueError("Project domain cannot be empty")
+            new_domain = clean_domain
+
+        new_settings = settings if settings is not None else existing.settings
+        now = _now_utc_iso()
+        settings_json = json.dumps(new_settings)
+
+        sql = """
+        UPDATE projects
+        SET name = ?, domain = ?, updated_at = ?, settings_json = ?
+        WHERE id = ?;
+        """
+
+        with self._write_conn() as conn:
+            conn.execute(sql, (new_name, new_domain, now, settings_json, project_id))
+
+        return Project(
+            id=project_id,
+            name=new_name,
+            domain=new_domain,
+            created_at=existing.created_at,
+            updated_at=now,
+            settings=new_settings,
+        )
+
+    def delete_project(self, project_id: str) -> bool:
+        """Delete project and cascade delete all its audit runs.
+
+        Returns:
+            True if project existed and was deleted, False otherwise.
+        """
+        sql = "DELETE FROM projects WHERE id = ?;"
+        with self._write_conn() as conn:
+            cursor = conn.execute(sql, (project_id,))
+            return cursor.rowcount > 0
+
+
+class AuditRunRepository(_RepositoryBase):
+    """Repository managing AuditRun lifecycle, status updates, and queries."""
+
+    def create_audit_run(
+        self,
+        project_id: str,
+        seed_url: str,
+        config: CrawlConfig | dict[str, Any],
+        *,
+        audit_run_id: str | None = None,
+    ) -> AuditRun:
+        """Create and persist an audit run in 'pending' status.
+
+        Raises:
+            ValueError: If project_id or seed_url are empty.
+            sqlite3.IntegrityError: If project_id does not reference an existing project.
+        """
+        clean_project_id = project_id.strip()
+        if not clean_project_id:
+            raise ValueError("project_id cannot be empty")
+
+        clean_seed_url = seed_url.strip()
+        if not clean_seed_url:
+            raise ValueError("seed_url cannot be empty")
+
+        aid = str(uuid.UUID(audit_run_id)) if audit_run_id else str(uuid.uuid4())
+        now = _now_utc_iso()
+
+        config_data = asdict(config) if isinstance(config, CrawlConfig) else dict(config)
+        config_json = json.dumps(config_data)
+        stats_json = json.dumps({})
+        errors_json = json.dumps([])
+        disc_urls_json = json.dumps([])
+
+        sql = """
+        INSERT INTO audit_runs (
+            id, project_id, seed_url, status, started_at, completed_at,
+            config_json, stats_json, errors_json, discovered_urls_json
+        ) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, ?, ?);
+        """
+
+        with self._write_conn() as conn:
+            conn.execute(
+                sql,
+                (
+                    aid,
+                    clean_project_id,
+                    clean_seed_url,
+                    AuditStatus.PENDING.value,
+                    now,
+                    config_json,
+                    stats_json,
+                    errors_json,
+                    disc_urls_json,
+                ),
+            )
+
+        return AuditRun(
+            id=aid,
+            project_id=clean_project_id,
+            seed_url=clean_seed_url,
+            status=AuditStatus.PENDING,
+            started_at=now,
+            completed_at=None,
+            config=config,
+            stats=CrawlStats(),
+            errors=[],
+            discovered_urls=[],
+        )
+
+    def get_audit_run_by_id(self, audit_run_id: str) -> AuditRun | None:
+        """Fetch audit run by ID or return None if not found."""
+        sql = "SELECT * FROM audit_runs WHERE id = ?;"
+        with self._read_conn() as conn:
+            row = conn.execute(sql, (audit_run_id,)).fetchone()
+            if row is None:
+                return None
+            return AuditRun.from_row(row)
+
+    def list_audit_runs_for_project(
+        self,
+        project_id: str,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[AuditRun]:
+        """List audit runs for a given project ordered by started_at descending."""
+        if limit is not None:
+            sql = """
+            SELECT * FROM audit_runs
+            WHERE project_id = ?
+            ORDER BY started_at DESC, rowid DESC
+            LIMIT ? OFFSET ?;
+            """
+            params: tuple[Any, ...] = (project_id, max(0, limit), max(0, offset))
+        else:
+            sql = """
+            SELECT * FROM audit_runs
+            WHERE project_id = ?
+            ORDER BY started_at DESC, rowid DESC;
+            """
+            params = (project_id,)
+
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [AuditRun.from_row(r) for r in rows]
+
+    def update_status(
+        self,
+        audit_run_id: str,
+        status: AuditStatus | str,
+    ) -> bool:
+        """Update audit run status. Returns True if updated, False if run not found.
+
+        Raises:
+            ValueError: If status is not a recognized AuditStatus.
+        """
+        audit_status = status if isinstance(status, AuditStatus) else AuditStatus.from_str(status)
+
+        sql = "UPDATE audit_runs SET status = ? WHERE id = ?;"
+        with self._write_conn() as conn:
+            cursor = conn.execute(sql, (audit_status.value, audit_run_id))
+            return cursor.rowcount > 0
+
+    def update_completion(
+        self,
+        audit_run_id: str,
+        status: AuditStatus | str,
+        *,
+        completed_at: str | None = None,
+        stats: CrawlStats | dict[str, Any] | None = None,
+        errors: list[str] | None = None,
+        discovered_urls: Sequence[str] | set[str] | None = None,
+    ) -> bool:
+        """Update audit run upon crawl finalization (completion, limit, cancel, or failure).
+
+        Returns:
+            True if audit run was found and updated, False otherwise.
+        """
+        audit_status = status if isinstance(status, AuditStatus) else AuditStatus.from_str(status)
+        finished_at = completed_at or _now_utc_iso()
+
+        stats_data = asdict(stats) if isinstance(stats, CrawlStats) else (stats or {})
+        stats_json = json.dumps(stats_data)
+
+        errors_list = list(errors or [])
+        errors_json = json.dumps(errors_list)
+
+        disc_list = sorted(list(discovered_urls or []))
+        disc_json = json.dumps(disc_list)
+
+        sql = """
+        UPDATE audit_runs
+        SET status = ?, completed_at = ?, stats_json = ?, errors_json = ?,
+            discovered_urls_json = ?
+        WHERE id = ?;
+        """
+
+        with self._write_conn() as conn:
+            cursor = conn.execute(
+                sql,
+                (
+                    audit_status.value,
+                    finished_at,
+                    stats_json,
+                    errors_json,
+                    disc_json,
+                    audit_run_id,
+                ),
+            )
+            return cursor.rowcount > 0
+
+    def mark_orphaned_as_interrupted(self) -> int:
+        """Mark any audit runs currently stuck in 'running' status as 'interrupted'.
+
+        Appends a descriptive error message to errors_json explaining the interruption.
+
+        Returns:
+            Count of audit runs updated.
+        """
+        now = _now_utc_iso()
+        interruption_msg = "Audit interrupted by application restart or unexpected termination"
+
+        with self._write_conn() as conn:
+            cursor = conn.execute(
+                "SELECT id, errors_json FROM audit_runs WHERE status = ?;",
+                (AuditStatus.RUNNING.value,),
+            )
+            orphans = cursor.fetchall()
+
+            if not orphans:
+                return 0
+
+            for orphan in orphans:
+                aid = orphan["id"]
+                raw_errors = orphan["errors_json"]
+                try:
+                    current_errors = json.loads(raw_errors) if raw_errors else []
+                except (json.JSONDecodeError, TypeError):
+                    current_errors = []
+
+                if interruption_msg not in current_errors:
+                    current_errors.append(interruption_msg)
+
+                conn.execute(
+                    """
+                    UPDATE audit_runs
+                    SET status = ?, completed_at = ?, errors_json = ?
+                    WHERE id = ?;
+                    """,
+                    (
+                        AuditStatus.INTERRUPTED.value,
+                        now,
+                        json.dumps(current_errors),
+                        aid,
+                    ),
+                )
+
+            return len(orphans)
+
+
+class PageRepository(_RepositoryBase):
+    """Repository managing PageRecord persistence, lookups, and batch insertion."""
+
+    def insert_page(self, page: PageRecord) -> PageRecord:
+        """Insert a single visited page. Sets page.id and returns the updated page.
+
+        Raises:
+            ValueError: If audit_run_id or url are empty.
+            sqlite3.IntegrityError: If (audit_run_id, url) constraint is violated.
+        """
+        if not page.audit_run_id.strip():
+            raise ValueError("audit_run_id cannot be empty")
+        if not page.url.strip():
+            raise ValueError("url cannot be empty")
+
+        crawled_at = page.crawled_at or _now_utc_iso()
+        headers_json = json.dumps(page.headers)
+        redirects_json = json.dumps(page.redirect_history)
+        disc_links_json = json.dumps(page.discovered_links)
+
+        sql = """
+        INSERT INTO pages (
+            audit_run_id, url, final_url, status_code, depth, content_type,
+            response_time_ms, content_length, success, is_html, is_redirect,
+            redirect_count, error, error_type, headers_json, redirect_history_json,
+            discovered_links_json, crawled_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+
+        with self._write_conn() as conn:
+            cursor = conn.execute(
+                sql,
+                (
+                    page.audit_run_id,
+                    page.url,
+                    page.final_url or page.url,
+                    page.status_code,
+                    page.depth,
+                    page.content_type,
+                    page.response_time_ms,
+                    page.content_length,
+                    1 if page.success else 0,
+                    1 if page.is_html else 0,
+                    1 if page.is_redirect else 0,
+                    page.redirect_count,
+                    page.error,
+                    page.error_type,
+                    headers_json,
+                    redirects_json,
+                    disc_links_json,
+                    crawled_at,
+                ),
+            )
+            page.id = cursor.lastrowid
+            page.crawled_at = crawled_at
+
+        return page
+
+    def insert_pages_bulk(self, pages: Sequence[PageRecord]) -> list[PageRecord]:
+        """Bulk insert pages in a single transaction. Sets page.id on each record."""
+        if not pages:
+            return []
+
+        sql = """
+        INSERT INTO pages (
+            audit_run_id, url, final_url, status_code, depth, content_type,
+            response_time_ms, content_length, success, is_html, is_redirect,
+            redirect_count, error, error_type, headers_json, redirect_history_json,
+            discovered_links_json, crawled_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+
+        now = _now_utc_iso()
+        inserted: list[PageRecord] = []
+
+        with self._write_conn() as conn:
+            for p in pages:
+                if not p.audit_run_id.strip():
+                    raise ValueError("audit_run_id cannot be empty")
+                if not p.url.strip():
+                    raise ValueError("url cannot be empty")
+
+                crawled_at = p.crawled_at or now
+                cursor = conn.execute(
+                    sql,
+                    (
+                        p.audit_run_id,
+                        p.url,
+                        p.final_url or p.url,
+                        p.status_code,
+                        p.depth,
+                        p.content_type,
+                        p.response_time_ms,
+                        p.content_length,
+                        1 if p.success else 0,
+                        1 if p.is_html else 0,
+                        1 if p.is_redirect else 0,
+                        p.redirect_count,
+                        p.error,
+                        p.error_type,
+                        json.dumps(p.headers),
+                        json.dumps(p.redirect_history),
+                        json.dumps(p.discovered_links),
+                        crawled_at,
+                    ),
+                )
+                p.id = cursor.lastrowid
+                p.crawled_at = crawled_at
+                inserted.append(p)
+
+        return inserted
+
+    def get_page_by_id(self, page_id: int) -> PageRecord | None:
+        """Fetch a page by its primary key ID."""
+        sql = "SELECT * FROM pages WHERE id = ?;"
+        with self._read_conn() as conn:
+            row = conn.execute(sql, (page_id,)).fetchone()
+            if row is None:
+                return None
+            return PageRecord.from_row(row)
+
+    def get_page_by_url(self, audit_run_id: str, url: str) -> PageRecord | None:
+        """Fetch a page by unique (audit_run_id, url)."""
+        sql = "SELECT * FROM pages WHERE audit_run_id = ? AND url = ?;"
+        with self._read_conn() as conn:
+            row = conn.execute(sql, (audit_run_id, url)).fetchone()
+            if row is None:
+                return None
+            return PageRecord.from_row(row)
+
+    def list_pages(
+        self,
+        audit_run_id: str,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[PageRecord]:
+        """List pages for an audit run ordered by ID ascending."""
+        if limit is not None:
+            sql = "SELECT * FROM pages WHERE audit_run_id = ? ORDER BY id ASC LIMIT ? OFFSET ?;"
+            params: tuple[Any, ...] = (audit_run_id, max(0, limit), max(0, offset))
+        else:
+            sql = "SELECT * FROM pages WHERE audit_run_id = ? ORDER BY id ASC;"
+            params = (audit_run_id,)
+
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [PageRecord.from_row(r) for r in rows]
+
+    def count_pages(self, audit_run_id: str) -> int:
+        """Count total pages recorded for an audit run."""
+        sql = "SELECT COUNT(*) FROM pages WHERE audit_run_id = ?;"
+        with self._read_conn() as conn:
+            return int(conn.execute(sql, (audit_run_id,)).fetchone()[0])
+
+
+class PageSeoMetadataRepository(_RepositoryBase):
+    """Repository managing PageSeoMetadata persistence and retrieval."""
+
+    def insert_metadata(self, metadata: PageSeoMetadata) -> PageSeoMetadata:
+        """Insert an on-page SEO metadata record.
+
+        Raises:
+            sqlite3.IntegrityError: If page_id does not reference an existing page in audit_run_id.
+        """
+        sql = """
+        INSERT INTO page_seo_metadata (
+            page_id, audit_run_id, title, titles_json, meta_description,
+            meta_descriptions_json, canonical_url, canonical_urls_json,
+            headings_json, h1_count, h2_count, h3_count, meta_robots_json,
+            robots_directives_json, images_json, images_count,
+            images_missing_alt_count, images_empty_alt_count, hreflangs_json,
+            open_graph_json, twitter_card_json, lang, charset, viewport,
+            base_href, text_content, word_count, text_sample
+        ) VALUES (
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?, ?
+        );
+        """
+
+        params = (
+            metadata.page_id,
+            metadata.audit_run_id,
+            metadata.title,
+            json.dumps(metadata.titles),
+            metadata.meta_description,
+            json.dumps(metadata.meta_descriptions),
+            metadata.canonical_url,
+            json.dumps(metadata.canonical_urls),
+            json.dumps(metadata.headings),
+            metadata.h1_count,
+            metadata.h2_count,
+            metadata.h3_count,
+            json.dumps(metadata.meta_robots),
+            json.dumps(metadata.robots_directives),
+            json.dumps(metadata.images),
+            metadata.images_count,
+            metadata.images_missing_alt_count,
+            metadata.images_empty_alt_count,
+            json.dumps(metadata.hreflangs),
+            json.dumps(metadata.open_graph),
+            json.dumps(metadata.twitter_card),
+            metadata.lang,
+            metadata.charset,
+            metadata.viewport,
+            metadata.base_href,
+            metadata.text_content,
+            metadata.word_count,
+            metadata.text_sample,
+        )
+
+        with self._write_conn() as conn:
+            conn.execute(sql, params)
+
+        return metadata
+
+    def insert_metadata_bulk(self, records: Sequence[PageSeoMetadata]) -> None:
+        """Bulk insert SEO metadata records inside a single transaction."""
+        if not records:
+            return
+
+        sql = """
+        INSERT INTO page_seo_metadata (
+            page_id, audit_run_id, title, titles_json, meta_description,
+            meta_descriptions_json, canonical_url, canonical_urls_json,
+            headings_json, h1_count, h2_count, h3_count, meta_robots_json,
+            robots_directives_json, images_json, images_count,
+            images_missing_alt_count, images_empty_alt_count, hreflangs_json,
+            open_graph_json, twitter_card_json, lang, charset, viewport,
+            base_href, text_content, word_count, text_sample
+        ) VALUES (
+            ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+            ?, ?, ?, ?, ?, ?, ?
+        );
+        """
+
+        with self._write_conn() as conn:
+            for m in records:
+                params = (
+                    m.page_id,
+                    m.audit_run_id,
+                    m.title,
+                    json.dumps(m.titles),
+                    m.meta_description,
+                    json.dumps(m.meta_descriptions),
+                    m.canonical_url,
+                    json.dumps(m.canonical_urls),
+                    json.dumps(m.headings),
+                    m.h1_count,
+                    m.h2_count,
+                    m.h3_count,
+                    json.dumps(m.meta_robots),
+                    json.dumps(m.robots_directives),
+                    json.dumps(m.images),
+                    m.images_count,
+                    m.images_missing_alt_count,
+                    m.images_empty_alt_count,
+                    json.dumps(m.hreflangs),
+                    json.dumps(m.open_graph),
+                    json.dumps(m.twitter_card),
+                    m.lang,
+                    m.charset,
+                    m.viewport,
+                    m.base_href,
+                    m.text_content,
+                    m.word_count,
+                    m.text_sample,
+                )
+                conn.execute(sql, params)
+
+    def get_metadata_by_page_id(self, page_id: int) -> PageSeoMetadata | None:
+        """Retrieve SEO metadata for a page by page_id."""
+        sql = "SELECT * FROM page_seo_metadata WHERE page_id = ?;"
+        with self._read_conn() as conn:
+            row = conn.execute(sql, (page_id,)).fetchone()
+            if row is None:
+                return None
+            return PageSeoMetadata.from_row(row)
+
+    def get_metadata_by_audit_and_page(
+        self,
+        audit_run_id: str,
+        page_id: int,
+    ) -> PageSeoMetadata | None:
+        """Retrieve SEO metadata enforcing composite audit/page lookup."""
+        sql = "SELECT * FROM page_seo_metadata WHERE audit_run_id = ? AND page_id = ?;"
+        with self._read_conn() as conn:
+            row = conn.execute(sql, (audit_run_id, page_id)).fetchone()
+            if row is None:
+                return None
+            return PageSeoMetadata.from_row(row)
+
+    def list_metadata_for_audit(self, audit_run_id: str) -> list[PageSeoMetadata]:
+        """Retrieve all SEO metadata records for an audit run."""
+        sql = "SELECT * FROM page_seo_metadata WHERE audit_run_id = ? ORDER BY page_id ASC;"
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, (audit_run_id,)).fetchall()
+            return [PageSeoMetadata.from_row(r) for r in rows]
+
+
+class LinkRepository(_RepositoryBase):
+    """Repository managing hyperlink persistence, lookups, and target resolution."""
+
+    def insert_link(self, link: LinkRecord) -> LinkRecord:
+        """Insert a single link. Preserves duplicates; sets link.id."""
+        if not link.audit_run_id.strip():
+            raise ValueError("audit_run_id cannot be empty")
+        if not link.url.strip():
+            raise ValueError("url cannot be empty")
+
+        sql = """
+        INSERT INTO links (
+            audit_run_id, source_page_id, target_page_id, url, raw_href,
+            anchor_text, rel, target_attr, is_internal, is_nofollow,
+            is_sponsored, is_ugc
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+
+        with self._write_conn() as conn:
+            cursor = conn.execute(
+                sql,
+                (
+                    link.audit_run_id,
+                    link.source_page_id,
+                    link.target_page_id,
+                    link.url,
+                    link.raw_href,
+                    link.anchor_text,
+                    link.rel,
+                    link.target_attr,
+                    1 if link.is_internal else 0,
+                    1 if link.is_nofollow else 0,
+                    1 if link.is_sponsored else 0,
+                    1 if link.is_ugc else 0,
+                ),
+            )
+            link.id = cursor.lastrowid
+
+        return link
+
+    def insert_links_bulk(self, links: Sequence[LinkRecord]) -> list[LinkRecord]:
+        """Bulk insert links inside a single transaction. Sets link.id on each."""
+        if not links:
+            return []
+
+        sql = """
+        INSERT INTO links (
+            audit_run_id, source_page_id, target_page_id, url, raw_href,
+            anchor_text, rel, target_attr, is_internal, is_nofollow,
+            is_sponsored, is_ugc
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+
+        inserted: list[LinkRecord] = []
+        with self._write_conn() as conn:
+            for lk in links:
+                if not lk.audit_run_id.strip():
+                    raise ValueError("audit_run_id cannot be empty")
+                if not lk.url.strip():
+                    raise ValueError("url cannot be empty")
+
+                cursor = conn.execute(
+                    sql,
+                    (
+                        lk.audit_run_id,
+                        lk.source_page_id,
+                        lk.target_page_id,
+                        lk.url,
+                        lk.raw_href,
+                        lk.anchor_text,
+                        lk.rel,
+                        lk.target_attr,
+                        1 if lk.is_internal else 0,
+                        1 if lk.is_nofollow else 0,
+                        1 if lk.is_sponsored else 0,
+                        1 if lk.is_ugc else 0,
+                    ),
+                )
+                lk.id = cursor.lastrowid
+                inserted.append(lk)
+
+        return inserted
+
+    def get_links_by_source_page(
+        self,
+        audit_run_id: str,
+        source_page_id: int,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[LinkRecord]:
+        """Retrieve all links originating from a source page."""
+        if limit is not None:
+            sql = """
+            SELECT * FROM links
+            WHERE audit_run_id = ? AND source_page_id = ?
+            ORDER BY id ASC LIMIT ? OFFSET ?;
+            """
+            params: tuple[Any, ...] = (audit_run_id, source_page_id, max(0, limit), max(0, offset))
+        else:
+            sql = """
+            SELECT * FROM links
+            WHERE audit_run_id = ? AND source_page_id = ?
+            ORDER BY id ASC;
+            """
+            params = (audit_run_id, source_page_id)
+
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [LinkRecord.from_row(r) for r in rows]
+
+    def get_links_for_audit(
+        self,
+        audit_run_id: str,
+        *,
+        is_internal: bool | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[LinkRecord]:
+        """List links for an audit run with optional internal/external filter."""
+        conditions = ["audit_run_id = ?"]
+        params_list: list[Any] = [audit_run_id]
+
+        if is_internal is not None:
+            conditions.append("is_internal = ?")
+            params_list.append(1 if is_internal else 0)
+
+        where_clause = " AND ".join(conditions)
+        if limit is not None:
+            sql = f"SELECT * FROM links WHERE {where_clause} ORDER BY id ASC LIMIT ? OFFSET ?;"
+            params_list.extend([max(0, limit), max(0, offset)])
+        else:
+            sql = f"SELECT * FROM links WHERE {where_clause} ORDER BY id ASC;"
+
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, tuple(params_list)).fetchall()
+            return [LinkRecord.from_row(r) for r in rows]
+
+    def count_links(
+        self,
+        audit_run_id: str,
+        *,
+        is_internal: bool | None = None,
+    ) -> int:
+        """Count total links recorded for an audit run."""
+        if is_internal is not None:
+            sql = "SELECT COUNT(*) FROM links WHERE audit_run_id = ? AND is_internal = ?;"
+            params = (audit_run_id, 1 if is_internal else 0)
+        else:
+            sql = "SELECT COUNT(*) FROM links WHERE audit_run_id = ?;"
+            params = (audit_run_id,)
+
+        with self._read_conn() as conn:
+            return int(conn.execute(sql, params).fetchone()[0])
+
+    def link_internal_targets(self, audit_run_id: str) -> int:
+        """Resolve target_page_id for internal links to pages within the same audit run.
+
+        Matches target page by matching either initial url or final_url.
+        Returns the number of link rows updated.
+        """
+        sql = """
+        UPDATE links
+        SET target_page_id = (
+            SELECT p.id FROM pages p
+            WHERE p.audit_run_id = links.audit_run_id
+              AND (p.url = links.url OR p.final_url = links.url)
+            LIMIT 1
+        )
+        WHERE links.audit_run_id = ?
+          AND links.is_internal = 1
+          AND links.target_page_id IS NULL;
+        """
+
+        with self._write_conn() as conn:
+            cursor = conn.execute(sql, (audit_run_id,))
+            return cursor.rowcount
+
+
+class IssueRepository(_RepositoryBase):
+    """Repository managing SEO diagnostic findings and issue violations."""
+
+    def create_issue(
+        self,
+        audit_run_id: str,
+        code: str,
+        category: str,
+        severity: str,
+        message: str,
+        *,
+        page_id: int | None = None,
+        details: dict[str, Any] | None = None,
+        created_at: str | None = None,
+    ) -> IssueRecord:
+        """Create and persist a diagnostic issue record."""
+        clean_code = code.strip()
+        if not clean_code:
+            raise ValueError("code cannot be empty")
+
+        clean_cat = category.strip()
+        if not clean_cat:
+            raise ValueError("category cannot be empty")
+
+        clean_sev = severity.strip().lower()
+        if clean_sev not in ("critical", "warning", "info"):
+            raise ValueError("severity must be one of: 'critical', 'warning', 'info'")
+
+        clean_msg = message.strip()
+        if not clean_msg:
+            raise ValueError("message cannot be empty")
+
+        ts = created_at or _now_utc_iso()
+        details_dict = details or {}
+        details_json = json.dumps(details_dict)
+
+        sql = """
+        INSERT INTO issues (
+            audit_run_id, page_id, code, category, severity, message,
+            details_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+        """
+
+        with self._write_conn() as conn:
+            cursor = conn.execute(
+                sql,
+                (
+                    audit_run_id,
+                    page_id,
+                    clean_code,
+                    clean_cat,
+                    clean_sev,
+                    clean_msg,
+                    details_json,
+                    ts,
+                ),
+            )
+            issue_id = cursor.lastrowid
+
+        return IssueRecord(
+            id=issue_id,
+            audit_run_id=audit_run_id,
+            page_id=page_id,
+            code=clean_code,
+            category=clean_cat,
+            severity=clean_sev,
+            message=clean_msg,
+            details=details_dict,
+            created_at=ts,
+        )
+
+    def create_issues_bulk(self, issues: Sequence[IssueRecord]) -> list[IssueRecord]:
+        """Bulk insert issues inside a single transaction. Sets issue.id on each."""
+        if not issues:
+            return []
+
+        sql = """
+        INSERT INTO issues (
+            audit_run_id, page_id, code, category, severity, message,
+            details_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+        """
+
+        now = _now_utc_iso()
+        inserted: list[IssueRecord] = []
+
+        with self._write_conn() as conn:
+            for iss in issues:
+                if not iss.code.strip():
+                    raise ValueError("code cannot be empty")
+                if not iss.category.strip():
+                    raise ValueError("category cannot be empty")
+                clean_sev = iss.severity.strip().lower()
+                if clean_sev not in ("critical", "warning", "info"):
+                    raise ValueError("severity must be one of: 'critical', 'warning', 'info'")
+                if not iss.message.strip():
+                    raise ValueError("message cannot be empty")
+
+                ts = iss.created_at or now
+                cursor = conn.execute(
+                    sql,
+                    (
+                        iss.audit_run_id,
+                        iss.page_id,
+                        iss.code.strip(),
+                        iss.category.strip(),
+                        clean_sev,
+                        iss.message.strip(),
+                        json.dumps(iss.details),
+                        ts,
+                    ),
+                )
+                iss.id = cursor.lastrowid
+                iss.created_at = ts
+                inserted.append(iss)
+
+        return inserted
+
+    def get_issue_by_id(self, issue_id: int) -> IssueRecord | None:
+        """Fetch an issue by its primary key ID."""
+        sql = "SELECT * FROM issues WHERE id = ?;"
+        with self._read_conn() as conn:
+            row = conn.execute(sql, (issue_id,)).fetchone()
+            if row is None:
+                return None
+            return IssueRecord.from_row(row)
+
+    def list_issues_for_audit(
+        self,
+        audit_run_id: str,
+        *,
+        page_id: int | None = None,
+        category: str | None = None,
+        severity: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[IssueRecord]:
+        """List issues for an audit run with optional filtering."""
+        conditions = ["audit_run_id = ?"]
+        params_list: list[Any] = [audit_run_id]
+
+        if page_id is not None:
+            conditions.append("page_id = ?")
+            params_list.append(page_id)
+        if category is not None:
+            conditions.append("category = ?")
+            params_list.append(category)
+        if severity is not None:
+            conditions.append("severity = ?")
+            params_list.append(severity.strip().lower())
+
+        where_clause = " AND ".join(conditions)
+        if limit is not None:
+            sql = f"SELECT * FROM issues WHERE {where_clause} ORDER BY id ASC LIMIT ? OFFSET ?;"
+            params_list.extend([max(0, limit), max(0, offset)])
+        else:
+            sql = f"SELECT * FROM issues WHERE {where_clause} ORDER BY id ASC;"
+
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, tuple(params_list)).fetchall()
+            return [IssueRecord.from_row(r) for r in rows]
+
+    def count_issues(
+        self,
+        audit_run_id: str,
+        *,
+        page_id: int | None = None,
+        category: str | None = None,
+        severity: str | None = None,
+    ) -> int:
+        """Count issues matching filter criteria."""
+        conditions = ["audit_run_id = ?"]
+        params_list: list[Any] = [audit_run_id]
+
+        if page_id is not None:
+            conditions.append("page_id = ?")
+            params_list.append(page_id)
+        if category is not None:
+            conditions.append("category = ?")
+            params_list.append(category)
+        if severity is not None:
+            conditions.append("severity = ?")
+            params_list.append(severity.strip().lower())
+
+        sql = f"SELECT COUNT(*) FROM issues WHERE {' AND '.join(conditions)};"
+        with self._read_conn() as conn:
+            return int(conn.execute(sql, tuple(params_list)).fetchone()[0])
+

@@ -1,0 +1,260 @@
+"""Indexability SEO analysis rules.
+
+Evaluates title tags, meta descriptions, noindex directives,
+and canonical link configurations.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from engine.analyzer.base import BaseRule
+from engine.analyzer.models import Finding, IssueCategory, IssueSeverity
+from engine.common.url_utils import is_valid_url
+
+if TYPE_CHECKING:
+    from engine.analyzer.models import AuditAnalysisContext
+
+
+class TitleMissingRule(BaseRule):
+    """Flags HTML pages that lack a <title> element."""
+
+    code = "title_missing"
+    name = "Missing Title Tag"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.CRITICAL
+    description = "Page is missing a <title> tag, which is essential for indexing."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or meta.title is None or len(meta.titles) == 0:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page is missing a <title> tag",
+                        page_id=page.id,
+                        affected_url=page.url,
+                    )
+                )
+        return findings
+
+
+class MetaDescriptionMissingRule(BaseRule):
+    """Flags HTML pages that lack a meta description tag."""
+
+    code = "meta_description_missing"
+    name = "Missing Meta Description"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = "Page is missing a meta description used for search snippets."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            is_missing = (
+                meta is None
+                or meta.meta_description is None
+                or not meta.meta_descriptions
+                or not meta.meta_description.strip()
+            )
+            if is_missing:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page is missing a meta description",
+                        page_id=page.id,
+                        affected_url=page.url,
+                    )
+                )
+        return findings
+
+
+class NoindexDirectiveRule(BaseRule):
+    """Flags pages containing a 'noindex' robots directive."""
+
+    code = "noindex_directive"
+    name = "Noindex Directive Detected"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = "Page defines a 'noindex' directive instructing crawlers not to index it."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None:
+                directs = {d.strip().lower() for d in meta.robots_directives}
+                if "noindex" in directs:
+                    msg = "Page specifies a 'noindex' directive preventing search engine indexing"
+                    findings.append(
+                        Finding(
+                            code=self.code,
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=msg,
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={
+                                "directives": meta.robots_directives,
+                                "meta_robots": meta.meta_robots,
+                            },
+                        )
+                    )
+        return findings
+
+
+class CanonicalMissingRule(BaseRule):
+    """Flags HTML pages that do not declare a canonical URL tag."""
+
+    code = "canonical_missing"
+    name = "Missing Canonical Tag"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = "Page is missing a rel='canonical' tag to define preferred URL."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.canonical_urls or meta.canonical_url is None:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page is missing a canonical URL tag",
+                        page_id=page.id,
+                        affected_url=page.url,
+                    )
+                )
+        return findings
+
+
+class CanonicalMultipleRule(BaseRule):
+    """Flags HTML pages with more than one canonical link tag."""
+
+    code = "canonical_multiple"
+    name = "Multiple Canonical Tags"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.CRITICAL
+    description = "Page specifies multiple canonical tags, causing search engines to ignore them."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None and len(meta.canonical_urls) > 1:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page specifies {len(meta.canonical_urls)} conflicting canonicals",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "canonical_urls": meta.canonical_urls,
+                            "count": len(meta.canonical_urls),
+                        },
+                    )
+                )
+        return findings
+
+
+class CanonicalInvalidRule(BaseRule):
+    """Flags canonical URLs that are malformed or use invalid schemes."""
+
+    code = "canonical_invalid"
+    name = "Invalid Canonical URL"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.CRITICAL
+    description = "Canonical tag contains an invalid URL scheme, bad syntax, or cannot be resolved."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None and meta.canonical_url is not None:
+                c_url = meta.canonical_url.strip()
+                is_http = c_url.startswith("http://") or c_url.startswith("https://")
+                if not is_valid_url(c_url) or not is_http:
+                    findings.append(
+                        Finding(
+                            code=self.code,
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=f"Canonical URL is malformed or invalid: '{c_url}'",
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={"canonical_url": c_url},
+                        )
+                    )
+        return findings
+
+
+class CanonicalConflictingRule(BaseRule):
+    """Flags canonical tags pointing to error pages or redirecting URLs."""
+
+    code = "canonical_conflicting"
+    name = "Conflicting Canonical Target"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = "Canonical URL points to a target page that returns an error code or redirect."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None and meta.canonical_url is not None:
+                c_url = meta.canonical_url.strip()
+                target_page = (
+                    context.pages_by_url.get(c_url) or context.pages_by_final_url.get(c_url)
+                )
+                if target_page is not None:
+                    err_status = (
+                        target_page.status_code is not None and target_page.status_code >= 400
+                    )
+                    if err_status or not target_page.success:
+                        msg = f"Canonical points to an error page (HTTP {target_page.status_code})"
+                        findings.append(
+                            Finding(
+                                code=self.code,
+                                category=self.category,
+                                severity=self.default_severity,
+                                message=msg,
+                                page_id=page.id,
+                                affected_url=page.url,
+                                details={
+                                    "canonical_url": c_url,
+                                    "target_status": target_page.status_code,
+                                },
+                            )
+                        )
+                    elif target_page.is_redirect or (
+                        target_page.status_code is not None
+                        and 300 <= target_page.status_code < 400
+                    ):
+                        msg = f"Canonical points to a redirect (HTTP {target_page.status_code})"
+                        findings.append(
+                            Finding(
+                                code=self.code,
+                                category=self.category,
+                                severity=self.default_severity,
+                                message=msg,
+                                page_id=page.id,
+                                affected_url=page.url,
+                                details={
+                                    "canonical_url": c_url,
+                                    "target_status": target_page.status_code,
+                                    "final_url": target_page.final_url,
+                                },
+                            )
+                        )
+        return findings

@@ -1,0 +1,199 @@
+"""Hyperlink and HTTP response status analysis rules.
+
+Evaluates broken internal links, internal links pointing to redirects,
+redirect chains (>1 hop), and pages returning HTTP error codes.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from engine.analyzer.base import BaseRule
+from engine.analyzer.models import Finding, IssueCategory, IssueSeverity
+
+if TYPE_CHECKING:
+    from engine.analyzer.models import AuditAnalysisContext
+
+
+class BrokenInternalLinkRule(BaseRule):
+    """Flags internal links pointing to pages that return HTTP 4xx/5xx or network errors."""
+
+    code = "broken_internal_link"
+    name = "Broken Internal Link"
+    category = IssueCategory.LINKS
+    default_severity = IssueSeverity.CRITICAL
+    description = "An internal link points to a target URL that returned an error or failed."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        seen: set[tuple[int, str]] = set()
+
+        for link in context.internal_links:
+            # Resolve target page by target_page_id or URL
+            target_page = None
+            if link.target_page_id is not None:
+                target_page = context.pages_by_id.get(link.target_page_id)
+            if target_page is None:
+                target_page = (
+                    context.pages_by_url.get(link.url)
+                    or context.pages_by_final_url.get(link.url)
+                )
+
+            if target_page is not None:
+                is_broken = not target_page.success or (
+                    target_page.status_code is not None and target_page.status_code >= 400
+                )
+                if is_broken:
+                    dedup_key = (link.source_page_id, link.url)
+                    if dedup_key not in seen:
+                        seen.add(dedup_key)
+                        source_page = context.pages_by_id.get(link.source_page_id)
+                        source_url = source_page.url if source_page else link.url
+                        status_str = (
+                            f"HTTP {target_page.status_code}"
+                            if target_page.status_code
+                            else "Connection error"
+                        )
+                        msg = f"Broken internal link to '{link.url}' ({status_str})"
+                        findings.append(
+                            Finding(
+                                code=self.code,
+                                category=self.category,
+                                severity=self.default_severity,
+                                message=msg,
+                                page_id=link.source_page_id,
+                                affected_url=source_url,
+                                details={
+                                    "target_url": link.url,
+                                    "target_status": target_page.status_code,
+                                    "target_error": target_page.error,
+                                    "anchor_text": link.anchor_text,
+                                    "raw_href": link.raw_href,
+                                },
+                            )
+                        )
+        return findings
+
+
+class InternalLinkRedirectRule(BaseRule):
+    """Flags internal links pointing to pages that return HTTP 3xx redirects."""
+
+    code = "internal_link_to_redirect"
+    name = "Internal Link Points to Redirect"
+    category = IssueCategory.LINKS
+    default_severity = IssueSeverity.WARNING
+    description = "Internal link points to a redirected URL instead of its direct final URL."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        seen: set[tuple[int, str]] = set()
+
+        for link in context.internal_links:
+            target_page = None
+            if link.target_page_id is not None:
+                target_page = context.pages_by_id.get(link.target_page_id)
+            if target_page is None:
+                target_page = context.pages_by_url.get(link.url)
+
+            if target_page is not None:
+                is_redir = target_page.is_redirect or (
+                    target_page.status_code is not None and 300 <= target_page.status_code < 400
+                )
+                if is_redir:
+                    dedup_key = (link.source_page_id, link.url)
+                    if dedup_key not in seen:
+                        seen.add(dedup_key)
+                        source_page = context.pages_by_id.get(link.source_page_id)
+                        source_url = source_page.url if source_page else link.url
+                        msg = (
+                            f"Internal link points to redirect "
+                            f"(HTTP {target_page.status_code}): '{link.url}'"
+                        )
+                        findings.append(
+                            Finding(
+                                code=self.code,
+                                category=self.category,
+                                severity=self.default_severity,
+                                message=msg,
+                                page_id=link.source_page_id,
+                                affected_url=source_url,
+                                details={
+                                    "target_url": link.url,
+                                    "redirect_status": target_page.status_code,
+                                    "final_url": target_page.final_url,
+                                    "anchor_text": link.anchor_text,
+                                    "raw_href": link.raw_href,
+                                },
+                            )
+                        )
+        return findings
+
+
+class RedirectChainRule(BaseRule):
+    """Flags pages that went through more than one redirect hop."""
+
+    code = "redirect_chain"
+    name = "Redirect Chain Detected"
+    category = IssueCategory.HTTP
+    default_severity = IssueSeverity.WARNING
+    description = "URL redirects through 2+ hops, causing latency and crawl budget waste."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.pages:
+            hops = len(page.redirect_history)
+            if hops > 1 or page.redirect_count > 1:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page redirected through {hops} hops to '{page.final_url}'",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "hops_count": hops,
+                            "final_url": page.final_url,
+                            "redirect_history": page.redirect_history,
+                        },
+                    )
+                )
+        return findings
+
+
+class HttpErrorStatusRule(BaseRule):
+    """Flags any crawled page that returned an HTTP 4xx/5xx or network failure."""
+
+    code = "http_error_status"
+    name = "HTTP Error Status"
+    category = IssueCategory.HTTP
+    default_severity = IssueSeverity.CRITICAL
+    description = "Page returned client error (4xx), server error (5xx), or connection failure."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.pages:
+            has_error = not page.success or (
+                page.status_code is not None and page.status_code >= 400
+            )
+            if has_error:
+                status_str = (
+                    f"HTTP {page.status_code}" if page.status_code else "Connection failure"
+                )
+                err_msg = page.error or "Page request failed"
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page returned {status_str}: {err_msg}",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "status_code": page.status_code,
+                            "error": page.error,
+                            "error_type": page.error_type,
+                        },
+                    )
+                )
+        return findings
