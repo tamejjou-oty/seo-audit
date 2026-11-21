@@ -7,7 +7,9 @@ name = "seo-audit"
 version = "0.1.0"
 description = "Local Windows Desktop SEO Audit Application"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "reportlab>=5.0.0",
+]
 
 [project.optional-dependencies]
 dev = [
