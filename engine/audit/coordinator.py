@@ -7,11 +7,13 @@ resilient execution pipeline that guarantees data persistence before finalizatio
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING
+import threading
+from typing import TYPE_CHECKING, Any, Callable
 
 from engine.crawler.crawler import (
     CancellationToken,
     CrawlConfig,
+    CrawledPage,
     Crawler,
     CrawlResult,
     CrawlStatus,
@@ -39,6 +41,7 @@ def run_audit(
     http_client: HttpClient | None = None,
     cancellation_token: CancellationToken | None = None,
     batch_size: int = 50,
+    on_progress: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[str, CrawlResult]:
     """Execute a complete audit run with real-time streaming batch persistence.
 
@@ -93,12 +96,40 @@ def run_audit(
     # 5. Transition audit run to 'running'
     audit_repo.update_status(audit_run_id, AuditStatus.RUNNING)
 
-    # 6. Instantiate crawler with shared token and batch writer callback
+    # 6. Instantiate crawler with shared token, writer callback, and optional progress
+    crawled_count = 0
+    progress_lock = threading.Lock()
+
+    def _page_crawled_callback(page: CrawledPage) -> None:
+        writer.on_page_crawled(page)
+        if on_progress is not None:
+            nonlocal crawled_count
+            with progress_lock:
+                crawled_count += 1
+                current_count = crawled_count
+            try:
+                on_progress({
+                    "audit_run_id": audit_run_id,
+                    "crawled_count": current_count,
+                    "url": page.url,
+                    "final_url": page.final_url,
+                    "status_code": page.status_code,
+                    "depth": page.depth,
+                    "content_type": page.content_type,
+                    "response_time_ms": page.response_time_ms,
+                    "success": page.success,
+                    "error": page.error,
+                })
+            except Exception as cb_err:
+                logger.warning("on_progress callback raised exception: %s", cb_err)
+
     crawler = Crawler(
         config=config,
         http_client=http_client,
         cancellation_token=token,
-        on_page_crawled=writer.on_page_crawled,
+        on_page_crawled=(
+            _page_crawled_callback if on_progress is not None else writer.on_page_crawled
+        ),
     )
 
     # 7. Execute crawl run
