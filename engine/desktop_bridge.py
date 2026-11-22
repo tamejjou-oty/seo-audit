@@ -19,18 +19,28 @@ import logging
 import sys
 import threading
 import time
+from dataclasses import asdict
 from typing import Any, TextIO
 from urllib.parse import urlparse
 
 from engine.analyzer.engine import AnalysisEngine
+from engine.analyzer.models import IssueCategory, IssueSeverity
 from engine.audit.coordinator import run_audit
-from engine.crawler.crawler import CancellationToken, CrawlConfig
+from engine.crawler.crawler import CancellationToken, CrawlConfig, CrawlStats
 from engine.reports.data_loader import ReportDataLoader
 from engine.reports.models import ReportType
 from engine.reports.service import generate_client_report, generate_developer_report
 from engine.storage.database import DatabaseManager
 from engine.storage.migrations import MigrationRunner
-from engine.storage.repositories import AuditRunRepository, ProjectRepository
+from engine.storage.models import AuditRun, IssueRecord, PageRecord, PageSeoMetadata
+from engine.storage.repositories import (
+    AuditRunRepository,
+    IssueRepository,
+    LinkRepository,
+    PageRepository,
+    PageSeoMetadataRepository,
+    ProjectRepository,
+)
 
 PROTOCOL_VERSION = "1.0"
 
@@ -264,7 +274,1013 @@ class DesktopBridge:
                 logger.warning("Could not read project count for status: %s", exc)
                 status_data["projects_count"] = None
 
+            try:
+                with self.db.get_connection() as conn:
+                    row = conn.execute(
+                        "SELECT COUNT(*) FROM audit_runs WHERE status IN ('completed', 'max_pages_reached');"
+                    ).fetchone()
+                    status_data["completed_audits_count"] = int(row[0]) if row else 0
+            except Exception as exc:
+                logger.warning("Could not read completed audits count for status: %s", exc)
+                status_data["completed_audits_count"] = None
+
         self.emit_ack(request_id, "get_system_status", "ok", data=status_data)
+
+    def _handle_list_projects(self, request_id: str, cmd: dict[str, Any]) -> None:
+        """List stored projects with their audit run counts."""
+        if self.db is None:
+            self.emit_error(
+                request_id,
+                "NOT_INITIALIZED",
+                "Database not initialized. Call init first.",
+            )
+            return
+
+        # Validate optional limit parameter
+        raw_limit = cmd.get("limit")
+        limit: int | None = None
+        if raw_limit is not None:
+            if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 0:
+                self.emit_error(
+                    request_id,
+                    "INVALID_PARAMETER",
+                    "Parameter 'limit' must be a non-negative integer.",
+                )
+                return
+            limit = raw_limit
+
+        # Validate optional offset parameter
+        raw_offset = cmd.get("offset")
+        offset = 0
+        if raw_offset is not None:
+            if isinstance(raw_offset, bool) or not isinstance(raw_offset, int) or raw_offset < 0:
+                self.emit_error(
+                    request_id,
+                    "INVALID_PARAMETER",
+                    "Parameter 'offset' must be a non-negative integer.",
+                )
+                return
+            offset = raw_offset
+
+        try:
+            proj_repo = ProjectRepository(self.db)
+            audit_repo = AuditRunRepository(self.db)
+            projects = proj_repo.list_projects(limit=limit, offset=offset)
+
+            projects_data: list[dict[str, Any]] = []
+            for p in projects:
+                p_dict = p.to_dict()
+                p_dict["audit_count"] = len(audit_repo.list_audit_runs_for_project(p.id))
+                projects_data.append(p_dict)
+
+            self.emit_ack(
+                request_id,
+                "list_projects",
+                "ok",
+                data={"projects": projects_data, "count": len(projects_data)},
+            )
+        except Exception as exc:
+            logger.exception("Failed to list projects: %s", exc)
+            self.emit_error(
+                request_id,
+                "QUERY_FAILED",
+                f"Failed to list projects: {exc}",
+            )
+
+    def _handle_list_audit_runs(self, request_id: str, cmd: dict[str, Any]) -> None:
+        """List audit history with optional project filtering and pagination."""
+        if self.db is None:
+            self.emit_error(
+                request_id,
+                "NOT_INITIALIZED",
+                "Database not initialized. Call init first.",
+            )
+            return
+
+        project_id = cmd.get("project_id")
+        if project_id is not None:
+            if not isinstance(project_id, str) or not project_id.strip():
+                self.emit_error(
+                    request_id,
+                    "INVALID_PARAMETER",
+                    "Parameter 'project_id' must be a non-empty string.",
+                )
+                return
+            project_id = project_id.strip()
+
+        # Validate optional limit parameter (default 50)
+        raw_limit = cmd.get("limit")
+        limit: int = 50
+        if raw_limit is not None:
+            if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 0:
+                self.emit_error(
+                    request_id,
+                    "INVALID_PARAMETER",
+                    "Parameter 'limit' must be a non-negative integer.",
+                )
+                return
+            limit = raw_limit
+
+        # Validate optional offset parameter (default 0)
+        raw_offset = cmd.get("offset")
+        offset = 0
+        if raw_offset is not None:
+            if isinstance(raw_offset, bool) or not isinstance(raw_offset, int) or raw_offset < 0:
+                self.emit_error(
+                    request_id,
+                    "INVALID_PARAMETER",
+                    "Parameter 'offset' must be a non-negative integer.",
+                )
+                return
+            offset = raw_offset
+
+        try:
+            audit_repo = AuditRunRepository(self.db)
+            if project_id is not None:
+                audit_runs = audit_repo.list_audit_runs_for_project(
+                    project_id,
+                    limit=limit,
+                    offset=offset,
+                )
+            else:
+                with self.db.get_connection() as conn:
+                    sql = (
+                        "SELECT * FROM audit_runs ORDER BY started_at DESC, rowid DESC "
+                        "LIMIT ? OFFSET ?;"
+                    )
+                    rows = conn.execute(sql, (limit, offset)).fetchall()
+                    audit_runs = [AuditRun.from_row(r) for r in rows]
+
+            summaries: list[dict[str, Any]] = []
+            for run in audit_runs:
+                stats_data = (
+                    asdict(run.stats)
+                    if isinstance(run.stats, CrawlStats)
+                    else (run.stats or {})
+                )
+                status_str = (
+                    run.status.value
+                    if hasattr(run.status, "value")
+                    else str(run.status)
+                )
+                summaries.append({
+                    "id": run.id,
+                    "project_id": run.project_id,
+                    "seed_url": run.seed_url,
+                    "status": status_str,
+                    "started_at": run.started_at,
+                    "completed_at": run.completed_at,
+                    "stats": stats_data,
+                    "pages_crawled": stats_data.get("pages_crawled", 0),
+                    "discovered_count": (
+                        len(run.discovered_urls)
+                        if isinstance(run.discovered_urls, list)
+                        else 0
+                    ),
+                    "errors_count": (
+                        len(run.errors)
+                        if isinstance(run.errors, list)
+                        else 0
+                    ),
+                })
+
+            self.emit_ack(
+                request_id,
+                "list_audit_runs",
+                "ok",
+                data={"audit_runs": summaries, "count": len(summaries)},
+            )
+        except Exception as exc:
+            logger.exception("Failed to list audit runs: %s", exc)
+            self.emit_error(
+                request_id,
+                "QUERY_FAILED",
+                f"Failed to list audit runs: {exc}",
+            )
+
+    def _handle_get_audit_details(self, request_id: str, cmd: dict[str, Any]) -> None:
+        """Retrieve complete metadata, statistics, and issue counts for a specific audit run."""
+        if self.db is None:
+            self.emit_error(
+                request_id,
+                "NOT_INITIALIZED",
+                "Database not initialized. Call init first.",
+            )
+            return
+
+        audit_run_id = cmd.get("audit_run_id")
+        if not audit_run_id or not isinstance(audit_run_id, str) or not audit_run_id.strip():
+            self.emit_error(request_id, "MISSING_FIELD", "Missing or invalid 'audit_run_id'.")
+            return
+        audit_run_id = audit_run_id.strip()
+
+        try:
+            audit_repo = AuditRunRepository(self.db)
+            audit_run = audit_repo.get_audit_run_by_id(audit_run_id)
+            if audit_run is None:
+                self.emit_error(
+                    request_id,
+                    "AUDIT_NOT_FOUND",
+                    f"Audit run '{audit_run_id}' not found.",
+                    audit_run_id=audit_run_id,
+                )
+                return
+
+            # Associated project lookup
+            proj_repo = ProjectRepository(self.db)
+            project = proj_repo.get_project_by_id(audit_run.project_id)
+            project_data = project.to_dict() if project else None
+
+            # Model serialization
+            stats_data = (
+                asdict(audit_run.stats)
+                if isinstance(audit_run.stats, CrawlStats)
+                else (audit_run.stats or {})
+            )
+            config_data = (
+                asdict(audit_run.config)
+                if isinstance(audit_run.config, CrawlConfig)
+                else (audit_run.config or {})
+            )
+            status_str = (
+                audit_run.status.value
+                if hasattr(audit_run.status, "value")
+                else str(audit_run.status)
+            )
+
+            # Page count via PageRepository
+            page_repo = PageRepository(self.db)
+            pages_count = page_repo.count_pages(audit_run_id)
+
+            # Link counts via LinkRepository
+            link_repo = LinkRepository(self.db)
+            total_links = link_repo.count_links(audit_run_id)
+            internal_links = link_repo.count_links(audit_run_id, is_internal=True)
+            external_links = link_repo.count_links(audit_run_id, is_internal=False)
+
+            # Issue counts via IssueRepository
+            issue_repo = IssueRepository(self.db)
+            total_issues = issue_repo.count_issues(audit_run_id)
+            critical_issues = issue_repo.count_issues(audit_run_id, severity="critical")
+            warning_issues = issue_repo.count_issues(audit_run_id, severity="warning")
+            info_issues = issue_repo.count_issues(audit_run_id, severity="info")
+
+            # Category issue counts via lightweight SQL GROUP BY
+            with self.db.get_connection() as conn:
+                cat_rows = conn.execute(
+                    "SELECT category, COUNT(*) FROM issues WHERE audit_run_id = ? GROUP BY category;",
+                    (audit_run_id,),
+                ).fetchall()
+                by_category = {str(r[0]): int(r[1]) for r in cat_rows}
+
+            details_data: dict[str, Any] = {
+                "audit_run": {
+                    "id": audit_run.id,
+                    "project_id": audit_run.project_id,
+                    "seed_url": audit_run.seed_url,
+                    "status": status_str,
+                    "started_at": audit_run.started_at,
+                    "completed_at": audit_run.completed_at,
+                    "config": config_data,
+                    "stats": stats_data,
+                    "errors": audit_run.errors,
+                    "discovered_urls_count": (
+                        len(audit_run.discovered_urls)
+                        if isinstance(audit_run.discovered_urls, list)
+                        else 0
+                    ),
+                },
+                "project": project_data,
+                "pages_count": pages_count,
+                "links_count": {
+                    "total": total_links,
+                    "internal": internal_links,
+                    "external": external_links,
+                },
+                "issues_count": {
+                    "total": total_issues,
+                    "by_severity": {
+                        "critical": critical_issues,
+                        "warning": warning_issues,
+                        "info": info_issues,
+                    },
+                    "by_category": by_category,
+                },
+            }
+
+            self.emit_ack(
+                request_id,
+                "get_audit_details",
+                "ok",
+                audit_run_id=audit_run_id,
+                data=details_data,
+            )
+        except Exception as exc:
+            logger.exception("Failed to get audit details for %s: %s", audit_run_id, exc)
+            self.emit_error(
+                request_id,
+                "QUERY_FAILED",
+                f"Failed to get audit details: {exc}",
+                audit_run_id=audit_run_id,
+            )
+
+    def _handle_list_pages(self, request_id: str, cmd: dict[str, Any]) -> None:
+        """Retrieve paginated crawled page records for a specific audit run."""
+        if self.db is None:
+            self.emit_error(
+                request_id,
+                "NOT_INITIALIZED",
+                "Database not initialized. Call init first.",
+            )
+            return
+
+        audit_run_id = cmd.get("audit_run_id")
+        if not audit_run_id or not isinstance(audit_run_id, str) or not audit_run_id.strip():
+            self.emit_error(request_id, "MISSING_FIELD", "Missing or invalid 'audit_run_id'.")
+            return
+        audit_run_id = audit_run_id.strip()
+
+        try:
+            audit_repo = AuditRunRepository(self.db)
+            audit_run = audit_repo.get_audit_run_by_id(audit_run_id)
+            if audit_run is None:
+                self.emit_error(
+                    request_id,
+                    "AUDIT_NOT_FOUND",
+                    f"Audit run '{audit_run_id}' not found.",
+                    audit_run_id=audit_run_id,
+                )
+                return
+
+            # Validate limit parameter (default 50, range 1-200)
+            raw_limit = cmd.get("limit")
+            limit = 50
+            if raw_limit is not None:
+                if (
+                    isinstance(raw_limit, bool)
+                    or not isinstance(raw_limit, int)
+                    or raw_limit < 1
+                    or raw_limit > 200
+                ):
+                    self.emit_error(
+                        request_id,
+                        "INVALID_PARAMETER",
+                        "Parameter 'limit' must be an integer between 1 and 200.",
+                        audit_run_id=audit_run_id,
+                    )
+                    return
+                limit = raw_limit
+
+            # Validate offset parameter (default 0, non-negative)
+            raw_offset = cmd.get("offset")
+            offset = 0
+            if raw_offset is not None:
+                if (
+                    isinstance(raw_offset, bool)
+                    or not isinstance(raw_offset, int)
+                    or raw_offset < 0
+                ):
+                    self.emit_error(
+                        request_id,
+                        "INVALID_PARAMETER",
+                        "Parameter 'offset' must be a non-negative integer.",
+                        audit_run_id=audit_run_id,
+                    )
+                    return
+                offset = raw_offset
+
+            # Validate optional status_code filter
+            raw_status_code = cmd.get("status_code")
+            status_code: int | None = None
+            if raw_status_code is not None:
+                if (
+                    isinstance(raw_status_code, bool)
+                    or not isinstance(raw_status_code, int)
+                    or raw_status_code < 100
+                    or raw_status_code > 599
+                ):
+                    self.emit_error(
+                        request_id,
+                        "INVALID_PARAMETER",
+                        "Parameter 'status_code' must be a valid HTTP status code integer (100-599).",
+                        audit_run_id=audit_run_id,
+                    )
+                    return
+                status_code = raw_status_code
+
+            # Validate optional search filter
+            raw_search = cmd.get("search")
+            search: str | None = None
+            if raw_search is not None:
+                if not isinstance(raw_search, str):
+                    self.emit_error(
+                        request_id,
+                        "INVALID_PARAMETER",
+                        "Parameter 'search' must be a string.",
+                        audit_run_id=audit_run_id,
+                    )
+                    return
+                search_cleaned = raw_search.strip()
+                if search_cleaned:
+                    search = search_cleaned
+
+            # Query database
+            if status_code is None and search is None:
+                page_repo = PageRepository(self.db)
+                total = page_repo.count_pages(audit_run_id)
+                pages = page_repo.list_pages(audit_run_id, limit=limit, offset=offset)
+                page_records = [
+                    {
+                        "id": p.id,
+                        "audit_run_id": p.audit_run_id,
+                        "url": p.url,
+                        "final_url": p.final_url,
+                        "status_code": p.status_code,
+                        "depth": p.depth,
+                        "content_type": p.content_type,
+                        "response_time_ms": p.response_time_ms,
+                        "content_length": p.content_length,
+                        "success": p.success,
+                        "is_html": p.is_html,
+                        "is_redirect": p.is_redirect,
+                        "redirect_count": p.redirect_count,
+                        "error": p.error,
+                        "error_type": p.error_type,
+                        "crawled_at": p.crawled_at,
+                    }
+                    for p in pages
+                ]
+            else:
+                conditions = ["audit_run_id = ?"]
+                params: list[Any] = [audit_run_id]
+
+                if status_code is not None:
+                    conditions.append("status_code = ?")
+                    params.append(status_code)
+
+                if search is not None:
+                    conditions.append("(url LIKE ? OR final_url LIKE ?)")
+                    pattern = f"%{search}%"
+                    params.extend([pattern, pattern])
+
+                where_clause = " AND ".join(conditions)
+
+                with self.db.get_connection() as conn:
+                    count_sql = f"SELECT COUNT(*) FROM pages WHERE {where_clause};"
+                    total = int(conn.execute(count_sql, tuple(params)).fetchone()[0])
+
+                    select_sql = f"""
+                        SELECT id, audit_run_id, url, final_url, status_code, depth,
+                               content_type, response_time_ms, content_length, success,
+                               is_html, is_redirect, redirect_count, error, error_type, crawled_at
+                        FROM pages
+                        WHERE {where_clause}
+                        ORDER BY id ASC
+                        LIMIT ? OFFSET ?;
+                    """
+                    rows = conn.execute(select_sql, tuple(params + [limit, offset])).fetchall()
+                    page_records = [
+                        {
+                            "id": r[0],
+                            "audit_run_id": r[1],
+                            "url": r[2],
+                            "final_url": r[3],
+                            "status_code": r[4],
+                            "depth": r[5],
+                            "content_type": r[6],
+                            "response_time_ms": r[7],
+                            "content_length": r[8],
+                            "success": bool(r[9]),
+                            "is_html": bool(r[10]),
+                            "is_redirect": bool(r[11]),
+                            "redirect_count": r[12],
+                            "error": r[13],
+                            "error_type": r[14],
+                            "crawled_at": r[15],
+                        }
+                        for r in rows
+                    ]
+
+            self.emit_ack(
+                request_id,
+                "list_pages",
+                "ok",
+                audit_run_id=audit_run_id,
+                data={
+                    "audit_run_id": audit_run_id,
+                    "pages": page_records,
+                    "total": total,
+                    "limit": limit,
+                    "offset": offset,
+                },
+            )
+        except Exception as exc:
+            logger.exception("Failed to list pages for audit %s: %s", audit_run_id, exc)
+            self.emit_error(
+                request_id,
+                "QUERY_FAILED",
+                f"Failed to list pages: {exc}",
+                audit_run_id=audit_run_id,
+            )
+
+    def _handle_list_issues(self, request_id: str, cmd: dict[str, Any]) -> None:
+        """Retrieve paginated issues for a specific audit run with optional filtering."""
+        if self.db is None:
+            self.emit_error(
+                request_id,
+                "NOT_INITIALIZED",
+                "Database not initialized. Call init first.",
+            )
+            return
+
+        audit_run_id = cmd.get("audit_run_id")
+        if not audit_run_id or not isinstance(audit_run_id, str) or not audit_run_id.strip():
+            self.emit_error(request_id, "MISSING_FIELD", "Missing or invalid 'audit_run_id'.")
+            return
+        audit_run_id = audit_run_id.strip()
+
+        try:
+            audit_repo = AuditRunRepository(self.db)
+            audit_run = audit_repo.get_audit_run_by_id(audit_run_id)
+            if audit_run is None:
+                self.emit_error(
+                    request_id,
+                    "AUDIT_NOT_FOUND",
+                    f"Audit run '{audit_run_id}' not found.",
+                    audit_run_id=audit_run_id,
+                )
+                return
+
+            # Validate limit parameter (default 50, range 1-500)
+            raw_limit = cmd.get("limit")
+            limit = 50
+            if raw_limit is not None:
+                if (
+                    isinstance(raw_limit, bool)
+                    or not isinstance(raw_limit, int)
+                    or raw_limit < 1
+                    or raw_limit > 500
+                ):
+                    self.emit_error(
+                        request_id,
+                        "INVALID_PARAMETER",
+                        "Parameter 'limit' must be an integer between 1 and 500.",
+                        audit_run_id=audit_run_id,
+                    )
+                    return
+                limit = raw_limit
+
+            # Validate offset parameter (default 0, non-negative)
+            raw_offset = cmd.get("offset")
+            offset = 0
+            if raw_offset is not None:
+                if (
+                    isinstance(raw_offset, bool)
+                    or not isinstance(raw_offset, int)
+                    or raw_offset < 0
+                ):
+                    self.emit_error(
+                        request_id,
+                        "INVALID_PARAMETER",
+                        "Parameter 'offset' must be a non-negative integer.",
+                        audit_run_id=audit_run_id,
+                    )
+                    return
+                offset = raw_offset
+
+            # Validate optional category filter
+            raw_category = cmd.get("category")
+            category: str | None = None
+            if raw_category is not None:
+                if not isinstance(raw_category, str):
+                    self.emit_error(
+                        request_id,
+                        "INVALID_PARAMETER",
+                        "Parameter 'category' must be a string.",
+                        audit_run_id=audit_run_id,
+                    )
+                    return
+                cat_cleaned = raw_category.strip().lower()
+                valid_categories = {c.value for c in IssueCategory}
+                if cat_cleaned not in valid_categories:
+                    self.emit_error(
+                        request_id,
+                        "INVALID_PARAMETER",
+                        f"Invalid category '{raw_category}'. Must be one of: {', '.join(sorted(valid_categories))}.",
+                        audit_run_id=audit_run_id,
+                    )
+                    return
+                category = cat_cleaned
+
+            # Validate optional severity filter
+            raw_severity = cmd.get("severity")
+            severity: str | None = None
+            if raw_severity is not None:
+                if not isinstance(raw_severity, str):
+                    self.emit_error(
+                        request_id,
+                        "INVALID_PARAMETER",
+                        "Parameter 'severity' must be a string.",
+                        audit_run_id=audit_run_id,
+                    )
+                    return
+                sev_cleaned = raw_severity.strip().lower()
+                valid_severities = {s.value for s in IssueSeverity}
+                if sev_cleaned not in valid_severities:
+                    self.emit_error(
+                        request_id,
+                        "INVALID_PARAMETER",
+                        f"Invalid severity '{raw_severity}'. Must be one of: {', '.join(sorted(valid_severities))}.",
+                        audit_run_id=audit_run_id,
+                    )
+                    return
+                severity = sev_cleaned
+
+            # Validate optional page_id filter
+            raw_page_id = cmd.get("page_id")
+            page_id: int | None = None
+            if raw_page_id is not None:
+                if (
+                    isinstance(raw_page_id, bool)
+                    or not isinstance(raw_page_id, int)
+                    or raw_page_id < 1
+                ):
+                    self.emit_error(
+                        request_id,
+                        "INVALID_PARAMETER",
+                        "Parameter 'page_id' must be a positive integer.",
+                        audit_run_id=audit_run_id,
+                    )
+                    return
+                page_id = raw_page_id
+
+            # Query issues
+            conditions = ["audit_run_id = ?"]
+            params_list: list[Any] = [audit_run_id]
+
+            if page_id is not None:
+                conditions.append("page_id = ?")
+                params_list.append(page_id)
+            if category is not None:
+                conditions.append("LOWER(category) = ?")
+                params_list.append(category)
+            if severity is not None:
+                conditions.append("LOWER(severity) = ?")
+                params_list.append(severity)
+
+            where_clause = " AND ".join(conditions)
+            with self.db.get_connection() as conn:
+                count_sql = f"SELECT COUNT(*) FROM issues WHERE {where_clause};"
+                total = int(conn.execute(count_sql, tuple(params_list)).fetchone()[0])
+
+                select_sql = f"""
+                    SELECT * FROM issues
+                    WHERE {where_clause}
+                    ORDER BY id ASC
+                    LIMIT ? OFFSET ?;
+                """
+                rows = conn.execute(select_sql, tuple(params_list + [limit, offset])).fetchall()
+                issues = [IssueRecord.from_row(r) for r in rows]
+
+            self.emit_ack(
+                request_id,
+                "list_issues",
+                "ok",
+                audit_run_id=audit_run_id,
+                data={
+                    "audit_run_id": audit_run_id,
+                    "issues": [iss.to_dict() for iss in issues],
+                    "total": total,
+                    "limit": limit,
+                    "offset": offset,
+                },
+            )
+        except Exception as exc:
+            logger.exception("Failed to list issues for audit %s: %s", audit_run_id, exc)
+            self.emit_error(
+                request_id,
+                "QUERY_FAILED",
+                f"Failed to list issues: {exc}",
+                audit_run_id=audit_run_id,
+            )
+
+    def _handle_get_page_details(self, request_id: str, cmd: dict[str, Any]) -> None:
+        """Retrieve complete details for a page including metadata, issues, and link counts."""
+        if self.db is None:
+            self.emit_error(
+                request_id,
+                "NOT_INITIALIZED",
+                "Database not initialized. Call init first.",
+            )
+            return
+
+        audit_run_id = cmd.get("audit_run_id")
+        if not audit_run_id or not isinstance(audit_run_id, str) or not audit_run_id.strip():
+            self.emit_error(request_id, "MISSING_FIELD", "Missing or invalid 'audit_run_id'.")
+            return
+        audit_run_id = audit_run_id.strip()
+
+        # Validate page_id
+        raw_page_id = cmd.get("page_id")
+        if raw_page_id is None:
+            self.emit_error(
+                request_id,
+                "MISSING_FIELD",
+                "Missing required field 'page_id'.",
+                audit_run_id=audit_run_id,
+            )
+            return
+
+        if isinstance(raw_page_id, bool):
+            self.emit_error(
+                request_id,
+                "INVALID_PARAMETER",
+                "Parameter 'page_id' must be a positive integer.",
+                audit_run_id=audit_run_id,
+            )
+            return
+
+        page_id: int
+        if isinstance(raw_page_id, int):
+            page_id = raw_page_id
+        elif isinstance(raw_page_id, str) and raw_page_id.strip().isdigit():
+            page_id = int(raw_page_id.strip())
+        else:
+            self.emit_error(
+                request_id,
+                "INVALID_PARAMETER",
+                "Parameter 'page_id' must be a positive integer.",
+                audit_run_id=audit_run_id,
+            )
+            return
+
+        if page_id < 1:
+            self.emit_error(
+                request_id,
+                "INVALID_PARAMETER",
+                "Parameter 'page_id' must be a positive integer.",
+                audit_run_id=audit_run_id,
+            )
+            return
+
+        try:
+            audit_repo = AuditRunRepository(self.db)
+            audit_run = audit_repo.get_audit_run_by_id(audit_run_id)
+            if audit_run is None:
+                self.emit_error(
+                    request_id,
+                    "AUDIT_NOT_FOUND",
+                    f"Audit run '{audit_run_id}' not found.",
+                    audit_run_id=audit_run_id,
+                )
+                return
+
+            page_repo = PageRepository(self.db)
+            page = page_repo.get_page_by_id(page_id)
+            if page is None:
+                self.emit_error(
+                    request_id,
+                    "PAGE_NOT_FOUND",
+                    f"Page '{page_id}' not found.",
+                    audit_run_id=audit_run_id,
+                )
+                return
+
+            if page.audit_run_id != audit_run_id:
+                self.emit_error(
+                    request_id,
+                    "PAGE_NOT_FOUND",
+                    f"Page '{page_id}' does not belong to audit run '{audit_run_id}'.",
+                    audit_run_id=audit_run_id,
+                )
+                return
+
+            meta_repo = PageSeoMetadataRepository(self.db)
+            metadata = meta_repo.get_metadata_by_audit_and_page(audit_run_id, page_id)
+
+            issue_repo = IssueRepository(self.db)
+            issues = issue_repo.list_issues_for_audit(audit_run_id, page_id=page_id)
+
+            with self.db.get_connection() as conn:
+                inlinks_count = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM links WHERE audit_run_id = ? AND target_page_id = ?;",
+                        (audit_run_id, page_id),
+                    ).fetchone()[0]
+                )
+                outlinks_count = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM links WHERE audit_run_id = ? AND source_page_id = ?;",
+                        (audit_run_id, page_id),
+                    ).fetchone()[0]
+                )
+
+            details_data = {
+                "audit_run_id": audit_run_id,
+                "page_id": page.id,
+                "page": page.to_dict(),
+                "seo_metadata": metadata.to_dict() if metadata is not None else None,
+                "issues": [iss.to_dict() for iss in issues],
+                "inlinks_count": inlinks_count,
+                "outlinks_count": outlinks_count,
+                "links_count": {
+                    "inlinks": inlinks_count,
+                    "outlinks": outlinks_count,
+                },
+            }
+
+            self.emit_ack(
+                request_id,
+                "get_page_details",
+                "ok",
+                audit_run_id=audit_run_id,
+                data=details_data,
+            )
+        except Exception as exc:
+            logger.exception(
+                "Failed to get page details for audit %s, page %s: %s",
+                audit_run_id,
+                page_id,
+                exc,
+            )
+            self.emit_error(
+                request_id,
+                "QUERY_FAILED",
+                f"Failed to get page details: {exc}",
+                audit_run_id=audit_run_id,
+            )
+
+    def _handle_list_links(self, request_id: str, cmd: dict[str, Any]) -> None:
+        """Retrieve paginated link records for a specific audit run with optional filtering."""
+        if self.db is None:
+            self.emit_error(
+                request_id,
+                "NOT_INITIALIZED",
+                "Database not initialized. Call init first.",
+            )
+            return
+
+        audit_run_id = cmd.get("audit_run_id")
+        if not audit_run_id or not isinstance(audit_run_id, str) or not audit_run_id.strip():
+            self.emit_error(request_id, "MISSING_FIELD", "Missing or invalid 'audit_run_id'.")
+            return
+        audit_run_id = audit_run_id.strip()
+
+        try:
+            audit_repo = AuditRunRepository(self.db)
+            audit_run = audit_repo.get_audit_run_by_id(audit_run_id)
+            if audit_run is None:
+                self.emit_error(
+                    request_id,
+                    "AUDIT_NOT_FOUND",
+                    f"Audit run '{audit_run_id}' not found.",
+                    audit_run_id=audit_run_id,
+                )
+                return
+
+            # Validate limit parameter (default 50, range 1-200)
+            raw_limit = cmd.get("limit")
+            limit = 50
+            if raw_limit is not None:
+                if (
+                    isinstance(raw_limit, bool)
+                    or not isinstance(raw_limit, int)
+                    or raw_limit < 1
+                    or raw_limit > 200
+                ):
+                    self.emit_error(
+                        request_id,
+                        "INVALID_PARAMETER",
+                        "Parameter 'limit' must be an integer between 1 and 200.",
+                        audit_run_id=audit_run_id,
+                    )
+                    return
+                limit = raw_limit
+
+            # Validate offset parameter (default 0, non-negative)
+            raw_offset = cmd.get("offset")
+            offset = 0
+            if raw_offset is not None:
+                if (
+                    isinstance(raw_offset, bool)
+                    or not isinstance(raw_offset, int)
+                    or raw_offset < 0
+                ):
+                    self.emit_error(
+                        request_id,
+                        "INVALID_PARAMETER",
+                        "Parameter 'offset' must be a non-negative integer.",
+                        audit_run_id=audit_run_id,
+                    )
+                    return
+                offset = raw_offset
+
+            # Validate optional source_page_id filter
+            raw_source_page_id = cmd.get("source_page_id")
+            source_page_id: int | None = None
+            if raw_source_page_id is not None:
+                if (
+                    isinstance(raw_source_page_id, bool)
+                    or not isinstance(raw_source_page_id, int)
+                    or raw_source_page_id < 1
+                ):
+                    self.emit_error(
+                        request_id,
+                        "INVALID_PARAMETER",
+                        "Parameter 'source_page_id' must be a positive integer.",
+                        audit_run_id=audit_run_id,
+                    )
+                    return
+                source_page_id = raw_source_page_id
+
+            # Validate optional target_page_id filter
+            raw_target_page_id = cmd.get("target_page_id")
+            target_page_id: int | None = None
+            if raw_target_page_id is not None:
+                if (
+                    isinstance(raw_target_page_id, bool)
+                    or not isinstance(raw_target_page_id, int)
+                    or raw_target_page_id < 1
+                ):
+                    self.emit_error(
+                        request_id,
+                        "INVALID_PARAMETER",
+                        "Parameter 'target_page_id' must be a positive integer.",
+                        audit_run_id=audit_run_id,
+                    )
+                    return
+                target_page_id = raw_target_page_id
+
+            # Validate optional boolean filters
+            bool_filters: dict[str, bool | None] = {}
+            for field_name in ("is_internal", "is_nofollow", "is_sponsored", "is_ugc"):
+                raw_val = cmd.get(field_name)
+                if raw_val is not None:
+                    if not isinstance(raw_val, bool):
+                        self.emit_error(
+                            request_id,
+                            "INVALID_PARAMETER",
+                            f"Parameter '{field_name}' must be a boolean.",
+                            audit_run_id=audit_run_id,
+                        )
+                        return
+                    bool_filters[field_name] = raw_val
+                else:
+                    bool_filters[field_name] = None
+
+            # Validate optional search filter
+            raw_search = cmd.get("search")
+            search: str | None = None
+            if raw_search is not None:
+                if not isinstance(raw_search, str):
+                    self.emit_error(
+                        request_id,
+                        "INVALID_PARAMETER",
+                        "Parameter 'search' must be a string.",
+                        audit_run_id=audit_run_id,
+                    )
+                    return
+                search_cleaned = raw_search.strip()
+                if search_cleaned:
+                    search = search_cleaned
+
+            # Query database
+            link_repo = LinkRepository(self.db)
+            items, total = link_repo.list_links(
+                audit_run_id=audit_run_id,
+                limit=limit,
+                offset=offset,
+                source_page_id=source_page_id,
+                target_page_id=target_page_id,
+                is_internal=bool_filters["is_internal"],
+                is_nofollow=bool_filters["is_nofollow"],
+                is_sponsored=bool_filters["is_sponsored"],
+                is_ugc=bool_filters["is_ugc"],
+                search=search,
+            )
+
+            self.emit_ack(
+                request_id,
+                "list_links",
+                "ok",
+                audit_run_id=audit_run_id,
+                data={
+                    "audit_run_id": audit_run_id,
+                    "items": items,
+                    "links": items,
+                    "total": total,
+                    "limit": limit,
+                    "offset": offset,
+                },
+            )
+        except Exception as exc:
+            logger.exception("Failed to list links for audit %s: %s", audit_run_id, exc)
+            self.emit_error(
+                request_id,
+                "QUERY_FAILED",
+                f"Failed to list links: {exc}",
+                audit_run_id=audit_run_id,
+            )
 
     def _handle_start_audit(self, request_id: str, cmd: dict[str, Any]) -> None:
         """Start a new crawl and analysis in a background worker thread."""

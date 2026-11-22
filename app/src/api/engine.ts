@@ -1,0 +1,1015 @@
+/**
+ * Typed React Engine API Client for SEO TOP AUDIT.
+ *
+ * Provides a type-safe interface to the Tauri IPC commands and real-time
+ * NDJSON event stream emitted by the supervised Python desktop bridge.
+ */
+
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import type { UnlistenFn } from '@tauri-apps/api/event';
+
+export type { UnlistenFn };
+
+// ---------------------------------------------------------------------------
+// Crawl Configuration Model
+// ---------------------------------------------------------------------------
+
+export interface CrawlConfig {
+  max_pages?: number;
+  max_depth?: number;
+  timeout?: number;
+  concurrency?: number;
+  user_agent?: string;
+  allow_subdomains?: boolean;
+  respect_robots_txt?: boolean;
+  request_delay?: number;
+  crawl_non_html?: boolean;
+  verify_ssl?: boolean;
+  excluded_patterns?: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Engine Protocol Events & Payloads
+// ---------------------------------------------------------------------------
+
+export interface ReadyEvent {
+  type: 'ready';
+  request_id: string;
+  db_path: string;
+  recovered_audits: number;
+  protocol_version: string;
+}
+
+export interface ActiveAuditInfo {
+  audit_run_id: string | null;
+  is_running: boolean;
+}
+
+export interface SystemStatusData {
+  initialized: boolean;
+  db_path: string | null;
+  protocol_version: string;
+  active_audit: ActiveAuditInfo | null;
+  projects_count?: number | null;
+  completed_audits_count?: number | null;
+}
+
+export interface AckEvent {
+  type: 'ack';
+  request_id: string;
+  action: string;
+  status: string;
+  audit_run_id?: string;
+  data?: unknown;
+}
+
+export interface StartAuditAck extends AckEvent {
+  action: 'start_audit';
+  status: 'starting';
+}
+
+export interface CancelAuditAck extends AckEvent {
+  action: 'cancel_audit';
+  status: 'cancelling';
+  audit_run_id?: string;
+}
+
+export interface SystemStatusEvent extends AckEvent {
+  action: 'get_system_status';
+  status: 'ok';
+  data: SystemStatusData;
+}
+
+export interface ProgressEvent {
+  type: 'progress';
+  request_id: string;
+  audit_run_id: string | null;
+  crawled_count: number;
+  current_url: string | null;
+  status_code: number | null;
+  response_time_ms: number | null;
+  success: boolean;
+}
+
+export interface AnalysisProgressEvent {
+  type: 'analysis_progress';
+  request_id?: string;
+  audit_run_id?: string;
+  rule?: string;
+  issues_count?: number;
+}
+
+export type AuditStatus =
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'max_pages_reached'
+  | 'cancelled'
+  | 'failed'
+  | 'interrupted';
+
+export interface FinishedEvent {
+  type: 'finished';
+  request_id: string;
+  audit_run_id: string | null;
+  status: AuditStatus;
+  pages_crawled: number;
+  discovered_count: number;
+  errors_count: number;
+  health_score: number | null;
+}
+
+export type ReportType = 'client' | 'developer';
+
+export interface ReportGeneratedEvent {
+  type: 'report_generated';
+  request_id: string;
+  audit_run_id: string;
+  report_type: ReportType;
+  output_path: string;
+  page_count: number;
+  domain: string;
+}
+
+// ---------------------------------------------------------------------------
+// Project & Audit History Models
+// ---------------------------------------------------------------------------
+
+export interface ProjectInfo {
+  id: string;
+  name: string;
+  domain: string;
+  created_at: string;
+  updated_at: string;
+  settings: Record<string, unknown>;
+}
+
+export interface ProjectSummary extends ProjectInfo {
+  audit_count: number;
+}
+
+export interface ListProjectsData {
+  projects: ProjectSummary[];
+  count: number;
+}
+
+export interface ListProjectsAck extends AckEvent {
+  action: 'list_projects';
+  status: 'ok';
+  data: ListProjectsData;
+}
+
+export interface AuditRunSummary {
+  id: string;
+  project_id: string;
+  seed_url: string;
+  status: AuditStatus;
+  started_at: string;
+  completed_at: string | null;
+  stats: Record<string, unknown>;
+  pages_crawled: number;
+  discovered_count: number;
+  errors_count: number;
+}
+
+export interface ListAuditRunsData {
+  audit_runs: AuditRunSummary[];
+  count: number;
+}
+
+export interface ListAuditRunsAck extends AckEvent {
+  action: 'list_audit_runs';
+  status: 'ok';
+  data: ListAuditRunsData;
+}
+
+export interface AuditRunRecord {
+  id: string;
+  project_id: string;
+  seed_url: string;
+  status: AuditStatus;
+  started_at: string;
+  completed_at: string | null;
+  config: CrawlConfig | Record<string, unknown>;
+  stats: Record<string, unknown>;
+  errors: string[];
+  discovered_urls_count: number;
+}
+
+export interface LinksCountSummary {
+  total: number;
+  internal: number;
+  external: number;
+}
+
+export interface IssuesSeveritySummary {
+  critical: number;
+  warning: number;
+  info: number;
+}
+
+export interface IssuesCountSummary {
+  total: number;
+  by_severity: IssuesSeveritySummary;
+  by_category: Record<string, number>;
+}
+
+export interface AuditRunDetailsData {
+  audit_run: AuditRunRecord;
+  project: ProjectInfo | null;
+  pages_count: number;
+  links_count: LinksCountSummary;
+  issues_count: IssuesCountSummary;
+}
+
+export interface GetAuditDetailsAck extends AckEvent {
+  action: 'get_audit_details';
+  status: 'ok';
+  audit_run_id: string;
+  data: AuditRunDetailsData;
+}
+
+export interface GenerateReportAck extends AckEvent {
+  action: 'generate_report';
+  status: 'generating';
+  audit_run_id: string;
+}
+
+// ---------------------------------------------------------------------------
+// Site Audit Models (Pages, Issues, Page Details)
+// ---------------------------------------------------------------------------
+
+export interface PageItemRecord {
+  id: number | null;
+  audit_run_id: string;
+  url: string;
+  final_url: string;
+  status_code: number | null;
+  depth: number;
+  content_type: string;
+  response_time_ms: number;
+  content_length: number;
+  success: boolean;
+  is_html: boolean;
+  is_redirect: boolean;
+  redirect_count: number;
+  error: string | null;
+  error_type: string | null;
+  crawled_at: string;
+}
+
+export interface ListPagesOptions {
+  limit?: number;
+  offset?: number;
+  statusCode?: number;
+  search?: string;
+}
+
+export interface ListPagesData {
+  audit_run_id: string;
+  pages: PageItemRecord[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface ListPagesAck extends AckEvent {
+  action: 'list_pages';
+  status: 'ok';
+  audit_run_id: string;
+  data: ListPagesData;
+}
+
+export type IssueSeverity = 'critical' | 'warning' | 'info';
+
+export interface IssueItemRecord {
+  id: number | null;
+  audit_run_id: string;
+  page_id: number | null;
+  code: string;
+  category: string;
+  severity: IssueSeverity | string;
+  message: string;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface ListIssuesOptions {
+  limit?: number;
+  offset?: number;
+  category?: string;
+  severity?: IssueSeverity | string;
+  pageId?: number;
+}
+
+export interface ListIssuesData {
+  audit_run_id: string;
+  issues: IssueItemRecord[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface ListIssuesAck extends AckEvent {
+  action: 'list_issues';
+  status: 'ok';
+  audit_run_id: string;
+  data: ListIssuesData;
+}
+
+export interface PageRecordFull extends PageItemRecord {
+  headers: Record<string, string>;
+  redirect_history: Array<Record<string, unknown>>;
+  discovered_links: string[];
+}
+
+export interface PageSeoMetadataRecord {
+  page_id: number;
+  audit_run_id: string;
+  title: string | null;
+  titles: string[];
+  meta_description: string | null;
+  meta_descriptions: string[];
+  canonical_url: string | null;
+  canonical_urls: string[];
+  headings: Array<Record<string, unknown>>;
+  h1_count: number;
+  h2_count: number;
+  h3_count: number;
+  meta_robots: string[];
+  robots_directives: string[];
+  images: Array<Record<string, unknown>>;
+  images_count: number;
+  images_missing_alt_count: number;
+  images_empty_alt_count: number;
+  hreflangs: Array<Record<string, unknown>>;
+  open_graph: Record<string, string>;
+  twitter_card: Record<string, string>;
+  lang: string | null;
+  charset: string | null;
+  viewport: string | null;
+  base_href: string | null;
+  text_content: string;
+  word_count: number;
+  text_sample: string;
+}
+
+export interface PageLinksCountSummary {
+  inlinks: number;
+  outlinks: number;
+}
+
+export interface PageDetailsData {
+  audit_run_id: string;
+  page_id: number;
+  page: PageRecordFull;
+  seo_metadata: PageSeoMetadataRecord | null;
+  issues: IssueItemRecord[];
+  inlinks_count: number;
+  outlinks_count: number;
+  links_count: PageLinksCountSummary;
+}
+
+export interface GetPageDetailsAck extends AckEvent {
+  action: 'get_page_details';
+  status: 'ok';
+  audit_run_id: string;
+  data: PageDetailsData;
+}
+
+// ---------------------------------------------------------------------------
+// Link Explorer Models
+// ---------------------------------------------------------------------------
+
+export interface LinkItemRecord {
+  id: number;
+  audit_run_id: string;
+  source_page_id: number;
+  source_url: string;
+  target_page_id: number | null;
+  url: string;
+  target_url: string;
+  raw_href: string;
+  anchor_text: string;
+  rel: string | null;
+  target_attr: string | null;
+  is_internal: boolean;
+  is_nofollow: boolean;
+  is_sponsored: boolean;
+  is_ugc: boolean;
+  target_status_code: number | null;
+  target_final_url: string | null;
+}
+
+export interface ListLinksOptions {
+  limit?: number;
+  offset?: number;
+  sourcePageId?: number;
+  targetPageId?: number;
+  isInternal?: boolean;
+  isNofollow?: boolean;
+  isSponsored?: boolean;
+  isUgc?: boolean;
+  search?: string;
+}
+
+export interface ListLinksData {
+  audit_run_id: string;
+  items: LinkItemRecord[];
+  links?: LinkItemRecord[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface ListLinksAck extends AckEvent {
+  action: 'list_links';
+  status: 'ok';
+  audit_run_id: string;
+  data: ListLinksData;
+}
+
+export interface EngineErrorEvent {
+  type: 'error';
+  request_id: string | null;
+  error_code: string;
+  message: string;
+  audit_run_id?: string;
+}
+
+export interface ProcessTerminatedEvent {
+  type: 'process_terminated';
+}
+
+export type EngineEvent =
+  | ReadyEvent
+  | AckEvent
+  | StartAuditAck
+  | CancelAuditAck
+  | GenerateReportAck
+  | SystemStatusEvent
+  | ListProjectsAck
+  | ListAuditRunsAck
+  | GetAuditDetailsAck
+  | ListPagesAck
+  | ListIssuesAck
+  | GetPageDetailsAck
+  | ListLinksAck
+  | ProgressEvent
+  | AnalysisProgressEvent
+  | FinishedEvent
+  | ReportGeneratedEvent
+  | EngineErrorEvent
+  | ProcessTerminatedEvent;
+
+// ---------------------------------------------------------------------------
+// Type Guards
+// ---------------------------------------------------------------------------
+
+/**
+ * Type guard to check if an EngineEvent is a SystemStatusEvent.
+ */
+export function isSystemStatusEvent(event: EngineEvent): event is SystemStatusEvent {
+  return event.type === 'ack' && (event as AckEvent).action === 'get_system_status';
+}
+
+/**
+ * Type guard to check if an EngineEvent is a StartAuditAck.
+ */
+export function isStartAuditAck(event: EngineEvent): event is StartAuditAck {
+  return event.type === 'ack' && (event as AckEvent).action === 'start_audit';
+}
+
+/**
+ * Type guard to check if an EngineEvent is a CancelAuditAck.
+ */
+export function isCancelAuditAck(event: EngineEvent): event is CancelAuditAck {
+  return event.type === 'ack' && (event as AckEvent).action === 'cancel_audit';
+}
+
+/**
+ * Type guard to check if an EngineEvent is a ListProjectsAck.
+ */
+export function isListProjectsAck(event: EngineEvent): event is ListProjectsAck {
+  return event.type === 'ack' && (event as AckEvent).action === 'list_projects';
+}
+
+/**
+ * Type guard to check if an EngineEvent is a ListAuditRunsAck.
+ */
+export function isListAuditRunsAck(event: EngineEvent): event is ListAuditRunsAck {
+  return event.type === 'ack' && (event as AckEvent).action === 'list_audit_runs';
+}
+
+/**
+ * Type guard to check if an EngineEvent is a GetAuditDetailsAck.
+ */
+export function isGetAuditDetailsAck(event: EngineEvent): event is GetAuditDetailsAck {
+  return event.type === 'ack' && (event as AckEvent).action === 'get_audit_details';
+}
+
+/**
+ * Type guard to check if an EngineEvent is a ListPagesAck.
+ */
+export function isListPagesAck(event: EngineEvent): event is ListPagesAck {
+  return event.type === 'ack' && (event as AckEvent).action === 'list_pages';
+}
+
+/**
+ * Type guard to check if an EngineEvent is a ListIssuesAck.
+ */
+export function isListIssuesAck(event: EngineEvent): event is ListIssuesAck {
+  return event.type === 'ack' && (event as AckEvent).action === 'list_issues';
+}
+
+/**
+ * Type guard to check if an EngineEvent is a GetPageDetailsAck.
+ */
+export function isGetPageDetailsAck(event: EngineEvent): event is GetPageDetailsAck {
+  return event.type === 'ack' && (event as AckEvent).action === 'get_page_details';
+}
+
+/**
+ * Type guard to check if an EngineEvent is a ListLinksAck.
+ */
+export function isListLinksAck(event: EngineEvent): event is ListLinksAck {
+  return event.type === 'ack' && (event as AckEvent).action === 'list_links';
+}
+
+/**
+ * Type guard to check if an EngineEvent is a GenerateReportAck.
+ */
+export function isGenerateReportAck(event: EngineEvent): event is GenerateReportAck {
+  return event.type === 'ack' && (event as AckEvent).action === 'generate_report';
+}
+
+/**
+ * Type guard to check if an unknown value is a valid ReportGeneratedEvent.
+ */
+export function isReportGeneratedEvent(value: unknown): value is ReportGeneratedEvent {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  return (
+    candidate.type === 'report_generated' &&
+    typeof candidate.request_id === 'string' &&
+    candidate.request_id.length > 0 &&
+    typeof candidate.audit_run_id === 'string' &&
+    candidate.audit_run_id.length > 0 &&
+    (candidate.report_type === 'client' || candidate.report_type === 'developer') &&
+    typeof candidate.output_path === 'string' &&
+    candidate.output_path.length > 0 &&
+    typeof candidate.page_count === 'number' &&
+    !Number.isNaN(candidate.page_count) &&
+    typeof candidate.domain === 'string'
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Typed Command Wrappers (@tauri-apps/api/core)
+// ---------------------------------------------------------------------------
+
+/**
+ * Initializes the SQLite database, applies pending schema migrations,
+ * and recovers any interrupted audits from previous sessions.
+ *
+ * @param dbPath Optional path to the SQLite database file. If omitted, the native
+ *               Windows %LOCALAPPDATA%\com.seoaudit.desktop\seo_audit.db is resolved.
+ * @returns ReadyEvent containing initialization details.
+ */
+export async function initEngine(dbPath?: string): Promise<ReadyEvent> {
+  const args = dbPath !== undefined && dbPath.trim().length > 0 ? { dbPath } : {};
+  return invoke<ReadyEvent>('init_engine', args);
+}
+
+/**
+ * Queries current engine state, database initialization status,
+ * active audit run state, and project counts.
+ *
+ * @returns SystemStatusEvent containing status data.
+ */
+export async function getSystemStatus(): Promise<SystemStatusEvent> {
+  return invoke<SystemStatusEvent>('get_system_status');
+}
+
+/**
+ * Starts a new crawl and SEO analysis run in a background worker thread.
+ *
+ * @param seedUrl The initial URL to begin crawling.
+ * @param projectId Optional target project ID (created/inferred from domain if omitted).
+ * @param config Optional crawler configuration overrides.
+ * @returns StartAuditAck confirming audit launch initiation.
+ */
+export async function startAudit(
+  seedUrl: string,
+  projectId?: string,
+  config?: CrawlConfig
+): Promise<StartAuditAck> {
+  const args: Record<string, unknown> = { seedUrl };
+  if (projectId !== undefined) {
+    args.projectId = projectId;
+  }
+  if (config !== undefined) {
+    args.config = config;
+  }
+  return invoke<StartAuditAck>('start_audit', args);
+}
+
+/**
+ * Requests cancellation of the currently active audit.
+ *
+ * @param auditRunId Optional audit run ID to cancel (fails if mismatched).
+ * @returns CancelAuditAck confirming cancellation has been requested.
+ */
+export async function cancelAudit(auditRunId?: string): Promise<CancelAuditAck> {
+  const args: Record<string, unknown> = {};
+  if (auditRunId !== undefined) {
+    args.auditRunId = auditRunId;
+  }
+  return invoke<CancelAuditAck>('cancel_audit', args);
+}
+
+/**
+ * Lists projects stored in the SQLite database with pagination.
+ *
+ * @param limit Optional maximum number of projects to return.
+ * @param offset Optional offset for pagination.
+ * @returns ListProjectsAck containing projects array and total count.
+ */
+export async function listProjects(
+  limit?: number,
+  offset?: number
+): Promise<ListProjectsAck> {
+  const args: Record<string, unknown> = {};
+  if (limit !== undefined) {
+    args.limit = limit;
+  }
+  if (offset !== undefined) {
+    args.offset = offset;
+  }
+  return invoke<ListProjectsAck>('list_projects', args);
+}
+
+/**
+ * Lists audit runs across all projects or filtered by a specific project ID, with pagination.
+ *
+ * @param projectId Optional project ID to filter audit runs.
+ * @param limit Optional maximum number of audit runs to return.
+ * @param offset Optional offset for pagination.
+ * @returns ListAuditRunsAck containing audit runs array and total count.
+ */
+export async function listAuditRuns(
+  projectId?: string,
+  limit?: number,
+  offset?: number
+): Promise<ListAuditRunsAck> {
+  const args: Record<string, unknown> = {};
+  if (projectId !== undefined) {
+    args.projectId = projectId;
+  }
+  if (limit !== undefined) {
+    args.limit = limit;
+  }
+  if (offset !== undefined) {
+    args.offset = offset;
+  }
+  return invoke<ListAuditRunsAck>('list_audit_runs', args);
+}
+
+/**
+ * Retrieves detailed audit metadata, crawl statistics, page count,
+ * link counts, and issue breakdowns for a specific audit run.
+ *
+ * @param auditRunId The unique identifier of the audit run.
+ * @returns GetAuditDetailsAck containing the full audit run details.
+ */
+export async function getAuditDetails(
+  auditRunId: string
+): Promise<GetAuditDetailsAck> {
+  return invoke<GetAuditDetailsAck>('get_audit_details', { auditRunId });
+}
+
+/**
+ * Retrieves paginated crawled page records for a specific audit run with optional filtering.
+ *
+ * @param auditRunId The unique identifier of the target audit run.
+ * @param options Optional pagination (limit, offset) and filter (statusCode, search) parameters.
+ * @returns ListPagesAck containing the pages array, pagination metadata, and total count.
+ */
+export async function listPages(
+  auditRunId: string,
+  options?: ListPagesOptions
+): Promise<ListPagesAck> {
+  const trimmedId = auditRunId.trim();
+  if (trimmedId.length === 0) {
+    throw new Error('MISSING_FIELD: auditRunId cannot be empty');
+  }
+
+  const args: Record<string, unknown> = {
+    auditRunId: trimmedId,
+  };
+
+  if (options) {
+    if (options.limit !== undefined) {
+      args.limit = options.limit;
+    }
+    if (options.offset !== undefined) {
+      args.offset = options.offset;
+    }
+    if (options.statusCode !== undefined) {
+      args.statusCode = options.statusCode;
+    }
+    if (options.search !== undefined) {
+      const trimmedSearch = options.search.trim();
+      if (trimmedSearch.length > 0) {
+        args.search = trimmedSearch;
+      }
+    }
+  }
+
+  return invoke<ListPagesAck>('list_pages', args);
+}
+
+/**
+ * Retrieves paginated diagnostic issues for a specific audit run with optional filtering.
+ *
+ * @param auditRunId The unique identifier of the target audit run.
+ * @param options Optional pagination (limit, offset) and filter (category, severity, pageId) parameters.
+ * @returns ListIssuesAck containing the issues array, pagination metadata, and total count.
+ */
+export async function listIssues(
+  auditRunId: string,
+  options?: ListIssuesOptions
+): Promise<ListIssuesAck> {
+  const trimmedId = auditRunId.trim();
+  if (trimmedId.length === 0) {
+    throw new Error('MISSING_FIELD: auditRunId cannot be empty');
+  }
+
+  const args: Record<string, unknown> = {
+    auditRunId: trimmedId,
+  };
+
+  if (options) {
+    if (options.limit !== undefined) {
+      args.limit = options.limit;
+    }
+    if (options.offset !== undefined) {
+      args.offset = options.offset;
+    }
+    if (options.category !== undefined) {
+      const trimmedCategory = options.category.trim();
+      if (trimmedCategory.length > 0) {
+        args.category = trimmedCategory;
+      }
+    }
+    if (options.severity !== undefined) {
+      const trimmedSeverity = options.severity.trim();
+      if (trimmedSeverity.length > 0) {
+        args.severity = trimmedSeverity;
+      }
+    }
+    if (options.pageId !== undefined) {
+      args.pageId = options.pageId;
+    }
+  }
+
+  return invoke<ListIssuesAck>('list_issues', args);
+}
+
+/**
+ * Retrieves comprehensive page details including crawled page attributes,
+ * extracted on-page SEO metadata, page-specific issues, and inlink/outlink counts.
+ *
+ * @param auditRunId The unique identifier of the audit run.
+ * @param pageId The positive integer identifier of the target page.
+ * @returns GetPageDetailsAck containing complete page details.
+ */
+export async function getPageDetails(
+  auditRunId: string,
+  pageId: number
+): Promise<GetPageDetailsAck> {
+  const trimmedId = auditRunId.trim();
+  if (trimmedId.length === 0) {
+    throw new Error('MISSING_FIELD: auditRunId cannot be empty');
+  }
+
+  if (typeof pageId !== 'number' || Number.isNaN(pageId) || !Number.isInteger(pageId) || pageId <= 0) {
+    throw new Error('INVALID_PARAMETER: pageId must be a positive integer');
+  }
+
+  return invoke<GetPageDetailsAck>('get_page_details', {
+    auditRunId: trimmedId,
+    pageId,
+  });
+}
+
+/**
+ * Retrieves paginated link records for a specific audit run with optional filtering.
+ *
+ * @param auditRunId The unique identifier of the target audit run.
+ * @param options Optional pagination (limit, offset) and filter (sourcePageId, targetPageId,
+ *                isInternal, isNofollow, isSponsored, isUgc, search) parameters.
+ * @returns ListLinksAck containing the items array, pagination metadata, and total count.
+ */
+export async function listLinks(
+  auditRunId: string,
+  options?: ListLinksOptions
+): Promise<ListLinksAck> {
+  const trimmedId = auditRunId.trim();
+  if (trimmedId.length === 0) {
+    throw new Error('MISSING_FIELD: auditRunId cannot be empty');
+  }
+
+  const args: Record<string, unknown> = {
+    auditRunId: trimmedId,
+  };
+
+  if (options) {
+    if (options.limit !== undefined) {
+      if (
+        typeof options.limit !== 'number' ||
+        Number.isNaN(options.limit) ||
+        !Number.isInteger(options.limit) ||
+        options.limit < 1 ||
+        options.limit > 200
+      ) {
+        throw new Error('INVALID_PARAMETER: limit must be an integer between 1 and 200');
+      }
+      args.limit = options.limit;
+    }
+
+    if (options.offset !== undefined) {
+      if (
+        typeof options.offset !== 'number' ||
+        Number.isNaN(options.offset) ||
+        !Number.isInteger(options.offset) ||
+        options.offset < 0
+      ) {
+        throw new Error('INVALID_PARAMETER: offset must be a non-negative integer');
+      }
+      args.offset = options.offset;
+    }
+
+    if (options.sourcePageId !== undefined) {
+      if (
+        typeof options.sourcePageId !== 'number' ||
+        Number.isNaN(options.sourcePageId) ||
+        !Number.isInteger(options.sourcePageId) ||
+        options.sourcePageId <= 0
+      ) {
+        throw new Error('INVALID_PARAMETER: sourcePageId must be a positive integer');
+      }
+      args.sourcePageId = options.sourcePageId;
+    }
+
+    if (options.targetPageId !== undefined) {
+      if (
+        typeof options.targetPageId !== 'number' ||
+        Number.isNaN(options.targetPageId) ||
+        !Number.isInteger(options.targetPageId) ||
+        options.targetPageId <= 0
+      ) {
+        throw new Error('INVALID_PARAMETER: targetPageId must be a positive integer');
+      }
+      args.targetPageId = options.targetPageId;
+    }
+
+    if (options.isInternal !== undefined) {
+      if (typeof options.isInternal !== 'boolean') {
+        throw new Error('INVALID_PARAMETER: isInternal must be a boolean');
+      }
+      args.isInternal = options.isInternal;
+    }
+
+    if (options.isNofollow !== undefined) {
+      if (typeof options.isNofollow !== 'boolean') {
+        throw new Error('INVALID_PARAMETER: isNofollow must be a boolean');
+      }
+      args.isNofollow = options.isNofollow;
+    }
+
+    if (options.isSponsored !== undefined) {
+      if (typeof options.isSponsored !== 'boolean') {
+        throw new Error('INVALID_PARAMETER: isSponsored must be a boolean');
+      }
+      args.isSponsored = options.isSponsored;
+    }
+
+    if (options.isUgc !== undefined) {
+      if (typeof options.isUgc !== 'boolean') {
+        throw new Error('INVALID_PARAMETER: isUgc must be a boolean');
+      }
+      args.isUgc = options.isUgc;
+    }
+
+    if (options.search !== undefined) {
+      const trimmedSearch = options.search.trim();
+      if (trimmedSearch.length > 0) {
+        args.search = trimmedSearch;
+      }
+    }
+  }
+
+  return invoke<ListLinksAck>('list_links', args);
+}
+
+/**
+ * Initiates generation of an executive Client or technical Developer PDF report
+ * for an audit run in a background worker thread.
+ *
+ * @param auditRunId Unique identifier of the target audit run.
+ * @param reportType Optional report type ('client' or 'developer'). Defaults to 'client' on the engine.
+ * @param outputPath Optional custom file destination path for the generated PDF.
+ * @returns GenerateReportAck confirming report generation initiation.
+ */
+export async function generateReport(
+  auditRunId: string,
+  reportType?: ReportType,
+  outputPath?: string
+): Promise<GenerateReportAck> {
+  const trimmedId = auditRunId.trim();
+  if (trimmedId.length === 0) {
+    throw new Error('MISSING_FIELD: auditRunId cannot be empty');
+  }
+
+  const args: Record<string, unknown> = {
+    auditRunId: trimmedId,
+  };
+
+  if (reportType !== undefined) {
+    args.reportType = reportType;
+  }
+
+  if (outputPath !== undefined) {
+    const trimmedPath = outputPath.trim();
+    if (trimmedPath.length > 0) {
+      args.outputPath = trimmedPath;
+    }
+  }
+
+  return invoke<GenerateReportAck>('generate_report', args);
+}
+
+/**
+ * Opens a generated report file using the host operating system's default viewer.
+ *
+ * @param path The filesystem path to the report PDF.
+ * @returns Promise that resolves once the OS launcher command has executed.
+ */
+export async function openReportFile(path: string): Promise<void> {
+  const trimmedPath = path.trim();
+  if (trimmedPath.length === 0) {
+    throw new Error('INVALID_PATH: Report path cannot be empty');
+  }
+
+  return invoke<void>('open_report_file', { path: trimmedPath });
+}
+
+// ---------------------------------------------------------------------------
+// Typed Subscription Helper (@tauri-apps/api/event)
+// ---------------------------------------------------------------------------
+
+/**
+ * Subscribes to the "engine-event" stream emitted by the Tauri supervisor.
+ *
+ * Starts asynchronous event listener registration internally and returns an
+ * UnlistenFn synchronously for idiomatic use in React useEffect cleanups.
+ * If teardown occurs before listener registration resolves, the resolved
+ * listener is torn down immediately and subsequent callbacks are prevented.
+ *
+ * @param callback Handler invoked whenever a typed EngineEvent is emitted.
+ * @returns Synchronous UnlistenFn that tears down the subscription.
+ */
+export function subscribeToEngineEvents(
+  callback: (event: EngineEvent) => void
+): UnlistenFn {
+  let isCleanedUp = false;
+  let rawUnlisten: UnlistenFn | null = null;
+
+  listen<EngineEvent>('engine-event', (event) => {
+    if (!isCleanedUp) {
+      callback(event.payload);
+    }
+  })
+    .then((unlisten) => {
+      if (isCleanedUp) {
+        unlisten();
+      } else {
+        rawUnlisten = unlisten;
+      }
+    })
+    .catch((err: unknown) => {
+      console.error('Failed to subscribe to engine-event:', err);
+    });
+
+  return () => {
+    isCleanedUp = true;
+    if (rawUnlisten) {
+      rawUnlisten();
+      rawUnlisten = null;
+    }
+  };
+}

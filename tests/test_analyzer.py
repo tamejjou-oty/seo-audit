@@ -35,13 +35,16 @@ from engine.analyzer.rules.content import (
     LanguageMissingRule,
     MetaDescriptionDuplicateRule,
     MetaDescriptionLengthRule,
+    OversizedHtmlRule,
     TitleDuplicateRule,
     TitleEmptyRule,
     TitleLengthRule,
 )
+from engine.analyzer.rules.http import SlowResponseRule
 from engine.analyzer.rules.images import (
     ImageEmptyAltRule,
     ImageMissingAltRule,
+    InsecureImageRule,
 )
 from engine.analyzer.rules.indexability import (
     CanonicalConflictingRule,
@@ -51,14 +54,17 @@ from engine.analyzer.rules.indexability import (
     MetaDescriptionMissingRule,
     NoindexDirectiveRule,
     TitleMissingRule,
+    XRobotsTagNoindexRule,
 )
 from engine.analyzer.rules.links_http import (
     BrokenInternalLinkRule,
     HttpErrorStatusRule,
+    InsecureInternalLinkRule,
     InternalLinkRedirectRule,
     RedirectChainRule,
 )
 from engine.crawler.crawler import CrawlConfig
+from engine.crawler.html_parser import parse_html
 from engine.storage.database import DatabaseManager
 from engine.storage.models import (
     AuditStatus,
@@ -119,6 +125,9 @@ def _make_page(
     redirect_history: list[dict[str, Any]] | None = None,
     error: str | None = None,
     final_url: str | None = None,
+    content_length: int = 0,
+    headers: dict[str, Any] | None = None,
+    response_time_ms: float = 0.0,
 ) -> PageRecord:
     return PageRecord(
         id=page_id,
@@ -132,6 +141,9 @@ def _make_page(
         redirect_count=redirect_count,
         redirect_history=redirect_history or [],
         error=error,
+        content_length=content_length,
+        headers=headers or {},
+        response_time_ms=response_time_ms,
     )
 
 
@@ -166,12 +178,12 @@ def test_rule_registry_filter_by_category() -> None:
     links_rules = registry.get_rules_by_category(IssueCategory.LINKS)
     http_rules = registry.get_rules_by_category(IssueCategory.HTTP)
 
-    assert len(indexability_rules) == 7
-    assert len(content_rules) == 8
-    assert len(images_rules) == 2
-    assert len(links_rules) == 2
-    assert len(http_rules) == 2
-    assert len(registry) == 21
+    assert len(indexability_rules) == 8
+    assert len(content_rules) == 9
+    assert len(images_rules) == 3
+    assert len(links_rules) == 3
+    assert len(http_rules) == 3
+    assert len(registry) == 26
 
 
 def test_selective_rule_execution() -> None:
@@ -345,6 +357,191 @@ def test_noindex_directive_rule() -> None:
     assert len(findings) == 1
     assert findings[0].code == "noindex_directive"
     assert "noindex" in findings[0].details["directives"]
+
+
+def test_x_robots_noindex_rule_directives_detection() -> None:
+    """Verifies directive token parsing for XRobotsTagNoindexRule across variations."""
+    rule = XRobotsTagNoindexRule()
+
+    # 1. Standard noindex
+    p1 = _make_page(1, "https://example.com/p1", headers={"x-robots-tag": "noindex"})
+    f1 = rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p1]))
+    assert len(f1) == 1
+    assert f1[0].code == "x_robots_noindex"
+    assert f1[0].severity == IssueSeverity.WARNING
+    assert f1[0].category == IssueCategory.INDEXABILITY
+    assert f1[0].details["matched_directives"] == ["noindex"]
+    assert f1[0].details["user_agents"] == []
+
+    # 2. Combined noarchive, noindex, nofollow
+    p2 = _make_page(2, "https://example.com/p2", headers={"X-Robots-Tag": "noarchive, noindex, nofollow"})
+    f2 = rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p2]))
+    assert len(f2) == 1
+    assert f2[0].details["matched_directives"] == ["noindex"]
+
+    # 3. none directive (equivalent to noindex + nofollow)
+    p3 = _make_page(3, "https://example.com/p3", headers={"x-robots-tag": "none"})
+    f3 = rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p3]))
+    assert len(f3) == 1
+    assert f3[0].details["matched_directives"] == ["none"]
+
+    # 4. Case-insensitive NoIndex
+    p4 = _make_page(4, "https://example.com/p4", headers={"X-ROBOTS-TAG": "NoIndex"})
+    f4 = rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p4]))
+    assert len(f4) == 1
+    assert f4[0].details["matched_directives"] == ["NoIndex"]
+
+    # 5. googlebot: noindex
+    p5 = _make_page(5, "https://example.com/p5", headers={"x-robots-tag": "googlebot: noindex"})
+    f5 = rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p5]))
+    assert len(f5) == 1
+    assert f5[0].details["matched_directives"] == ["googlebot: noindex"]
+    assert f5[0].details["user_agents"] == ["googlebot"]
+
+    # 6. bingbot: noindex
+    p6 = _make_page(6, "https://example.com/p6", headers={"x-robots-tag": "bingbot: noindex"})
+    f6 = rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p6]))
+    assert len(f6) == 1
+    assert f6[0].details["user_agents"] == ["bingbot"]
+
+    # 7. User-agent-prefixed none (googlebot: none)
+    p7 = _make_page(7, "https://example.com/p7", headers={"x-robots-tag": "googlebot: none"})
+    f7 = rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p7]))
+    assert len(f7) == 1
+    assert f7[0].details["matched_directives"] == ["googlebot: none"]
+    assert f7[0].details["user_agents"] == ["googlebot"]
+
+    # 17. Multiple header values in list (if client preserves multiple headers)
+    p17 = _make_page(
+        17,
+        "https://example.com/p17",
+        headers={"x-robots-tag": ["noarchive", "googlebot: noindex"]},
+    )
+    f17 = rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p17]))
+    assert len(f17) == 1
+    assert f17[0].details["matched_directives"] == ["googlebot: noindex"]
+    assert f17[0].details["user_agents"] == ["googlebot"]
+
+
+def test_x_robots_noindex_rule_non_matching_cases() -> None:
+    """Verifies that non-noindex headers and substrings do not trigger findings."""
+    rule = XRobotsTagNoindexRule()
+
+    # 8. nofollow alone
+    p8 = _make_page(8, "https://example.com/p8", headers={"x-robots-tag": "nofollow"})
+    assert rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p8])) == []
+
+    # 9. noarchive alone
+    p9 = _make_page(9, "https://example.com/p9", headers={"x-robots-tag": "noarchive"})
+    assert rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p9])) == []
+
+    # 10. all alone
+    p10 = _make_page(10, "https://example.com/p10", headers={"x-robots-tag": "all"})
+    assert rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p10])) == []
+
+    # 11. Missing header
+    p11 = _make_page(11, "https://example.com/p11", headers={})
+    assert rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p11])) == []
+
+    # 12. Empty header
+    p12 = _make_page(12, "https://example.com/p12", headers={"x-robots-tag": ""})
+    assert rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p12])) == []
+
+    # 13. Substring trap: text containing "noindex" as part of a larger token
+    p13_a = _make_page(13, "https://example.com/a", headers={"x-robots-tag": "noindex_custom"})
+    p13_b = _make_page(14, "https://example.com/b", headers={"x-robots-tag": "x-noindex"})
+    p13_c = _make_page(15, "https://example.com/c", headers={"x-robots-tag": "noindex-directive"})
+    ctx13 = AuditAnalysisContext(audit_run_id="a1", pages=[p13_a, p13_b, p13_c])
+    assert rule.analyze(ctx13) == []
+
+
+def test_x_robots_noindex_rule_non_html_and_details() -> None:
+    """Verifies non-HTML resource detection and detailed Finding payload."""
+    rule = XRobotsTagNoindexRule()
+
+    # 14. Non-HTML resource (e.g. PDF) with X-Robots-Tag: noindex
+    pdf_page = _make_page(
+        99,
+        "https://example.com/whitepaper.pdf",
+        is_html=False,
+        headers={"x-robots-tag": "noindex"},
+    )
+    ctx = AuditAnalysisContext(audit_run_id="a1", pages=[pdf_page])
+    findings = rule.analyze(ctx)
+
+    assert len(findings) == 1
+    f = findings[0]
+    assert f.code == "x_robots_noindex"
+    assert f.category == IssueCategory.INDEXABILITY
+    assert f.severity == IssueSeverity.WARNING
+    assert f.page_id == 99
+    assert f.affected_url == "https://example.com/whitepaper.pdf"
+    assert f.message == "HTTP X-Robots-Tag header contains a noindex directive."
+
+    # 19. Structured details contain accurate source and matched directives
+    assert f.details["x_robots_tag"] == "noindex"
+    assert f.details["matched_directives"] == ["noindex"]
+    assert f.details["header_source"] == "HTTP Response Header"
+    assert f.details["user_agents"] == []
+
+
+def test_x_robots_noindex_and_meta_robots_separation_and_coexistence(
+    db: DatabaseManager, audit_run_id: str
+) -> None:
+    """Verifies that meta robots and X-Robots-Tag rules remain independent and co-exist."""
+    # 15. Meta robots noindex without HTTP header does not trigger XRobotsTagNoindexRule
+    p_meta = _make_page(1, "https://example.com/meta-only", headers={})
+    m_meta = PageSeoMetadata(page_id=1, audit_run_id="a1", robots_directives=["noindex"])
+
+    ctx_meta = AuditAnalysisContext(
+        audit_run_id="a1", pages=[p_meta], metadata_by_page_id={1: m_meta}
+    )
+    assert XRobotsTagNoindexRule().analyze(ctx_meta) == []
+    assert len(NoindexDirectiveRule().analyze(ctx_meta)) == 1
+
+    # 16. Both HTTP header and meta robots noindex produce distinct findings without duplication
+    p_repo = PageRepository(db)
+    m_repo = PageSeoMetadataRepository(db)
+    i_repo = IssueRepository(db)
+
+    both_page = p_repo.insert_page(
+        PageRecord(
+            audit_run_id=audit_run_id,
+            url="https://example.com/both-noindex",
+            final_url="https://example.com/both-noindex",
+            status_code=200,
+            is_html=True,
+            success=True,
+            headers={"x-robots-tag": "noindex"},
+        )
+    )
+    assert both_page.id is not None
+    m_repo.insert_metadata(
+        PageSeoMetadata(
+            page_id=both_page.id,
+            audit_run_id=audit_run_id,
+            robots_directives=["noindex"],
+        )
+    )
+
+    # 18 & 20. Run analysis, verify registration and database persistence
+    registry = create_default_registry()
+    matching_x = [r for r in registry.list_rules() if r.code == "x_robots_noindex"]
+    assert len(matching_x) == 1
+    assert isinstance(matching_x[0], XRobotsTagNoindexRule)
+
+    engine = AnalysisEngine(db, registry)
+    issues = engine.run_analysis(audit_run_id, persist=True)
+
+    # Both findings must be generated and persisted independently
+    codes = {iss.code for iss in issues if iss.page_id == both_page.id}
+    assert "noindex_directive" in codes
+    assert "x_robots_noindex" in codes
+
+    persisted = i_repo.list_issues_for_audit(audit_run_id)
+    persisted_codes = {iss.code for iss in persisted if iss.page_id == both_page.id}
+    assert "noindex_directive" in persisted_codes
+    assert "x_robots_noindex" in persisted_codes
 
 
 def test_canonical_missing_rule() -> None:
@@ -567,6 +764,174 @@ def test_language_missing_rule() -> None:
     assert findings[0].code == "language_missing"
 
 
+def test_oversized_html_rule_thresholds_and_eligibility() -> None:
+    """Verifies threshold evaluation and eligibility conditions for OversizedHtmlRule."""
+    rule = OversizedHtmlRule(max_size_bytes=1_000_000)
+
+    # 1. Successful HTML page with 1,500,000 bytes produces 1 finding
+    p1 = _make_page(1, "https://example.com/oversized", content_length=1_500_000)
+    ctx1 = AuditAnalysisContext(audit_run_id="a1", pages=[p1])
+    f1 = rule.analyze(ctx1)
+    assert len(f1) == 1
+    assert f1[0].code == "oversized_html"
+    assert f1[0].severity == IssueSeverity.WARNING
+    assert f1[0].category == IssueCategory.CONTENT
+
+    # 2. Successful HTML page with 85,000 bytes produces no finding
+    p2 = _make_page(2, "https://example.com/normal", content_length=85_000)
+    ctx2 = AuditAnalysisContext(audit_run_id="a1", pages=[p2])
+    assert rule.analyze(ctx2) == []
+
+    # 3. Exactly 1,000,000 bytes (threshold boundary) produces no finding
+    p3 = _make_page(3, "https://example.com/exact", content_length=1_000_000)
+    ctx3 = AuditAnalysisContext(audit_run_id="a1", pages=[p3])
+    assert rule.analyze(ctx3) == []
+
+    # 4. 1,000,001 bytes (boundary + 1) produces one finding
+    p4 = _make_page(4, "https://example.com/boundary-plus-one", content_length=1_000_001)
+    ctx4 = AuditAnalysisContext(audit_run_id="a1", pages=[p4])
+    f4 = rule.analyze(ctx4)
+    assert len(f4) == 1
+    assert f4[0].code == "oversized_html"
+
+    # 5. A 5 MB PDF (non-HTML) produces no finding
+    p5 = _make_page(
+        5,
+        "https://example.com/doc.pdf",
+        is_html=False,
+        content_length=5_000_000,
+    )
+    ctx5 = AuditAnalysisContext(audit_run_id="a1", pages=[p5])
+    assert rule.analyze(ctx5) == []
+
+    # 6. A failed HTML crawl produces no finding
+    p6 = _make_page(
+        6,
+        "https://example.com/failed",
+        is_html=True,
+        success=False,
+        content_length=2_000_000,
+        error="Connection timeout",
+    )
+    ctx6 = AuditAnalysisContext(audit_run_id="a1", pages=[p6])
+    assert rule.analyze(ctx6) == []
+
+    # 7. An HTML page with HTTP 500 error produces no finding
+    p7 = _make_page(
+        7,
+        "https://example.com/server-error",
+        is_html=True,
+        success=True,
+        status_code=500,
+        content_length=2_000_000,
+    )
+    ctx7 = AuditAnalysisContext(audit_run_id="a1", pages=[p7])
+    assert rule.analyze(ctx7) == []
+
+    # 8. An HTML page with zero content length produces no finding
+    p8 = _make_page(8, "https://example.com/empty", content_length=0)
+    ctx8 = AuditAnalysisContext(audit_run_id="a1", pages=[p8])
+    assert rule.analyze(ctx8) == []
+
+
+def test_oversized_html_rule_details_and_structure() -> None:
+    """Verifies structured details and message in OversizedHtmlRule finding."""
+    rule = OversizedHtmlRule(max_size_bytes=1_000_000)
+    page = _make_page(
+        42,
+        "https://example.com/heavy-page",
+        content_length=1_500_000,
+    )
+    ctx = AuditAnalysisContext(audit_run_id="a1", pages=[page])
+    findings = rule.analyze(ctx)
+
+    assert len(findings) == 1
+    f = findings[0]
+    assert f.code == "oversized_html"
+    assert f.category == IssueCategory.CONTENT
+    assert f.severity == IssueSeverity.WARNING
+    assert f.page_id == 42
+    assert f.affected_url == "https://example.com/heavy-page"
+    assert f.message == "HTML document exceeds the recommended size threshold."
+
+    # Validate structured details and rounding
+    assert f.details["content_length_bytes"] == 1_500_000
+    assert f.details["content_length_kb"] == round(1_500_000 / 1024.0, 1)
+    assert f.details["content_length_kb"] == 1464.8
+    assert f.details["max_size_bytes"] == 1_000_000
+    assert f.details["max_size_kb"] == round(1_000_000 / 1024.0, 1)
+    assert f.details["max_size_kb"] == 976.6
+
+
+def test_oversized_html_rule_multiple_pages() -> None:
+    """Verifies that multiple oversized pages produce independent findings."""
+    rule = OversizedHtmlRule(max_size_bytes=1_000_000)
+    p1 = _make_page(101, "https://example.com/page-1", content_length=1_200_000)
+    p2 = _make_page(102, "https://example.com/page-2", content_length=800_000)
+    p3 = _make_page(103, "https://example.com/page-3", content_length=2_500_000)
+
+    ctx = AuditAnalysisContext(audit_run_id="a1", pages=[p1, p2, p3])
+    findings = rule.analyze(ctx)
+
+    assert len(findings) == 2
+    assert [f.page_id for f in findings] == [101, 103]
+    assert [f.affected_url for f in findings] == [
+        "https://example.com/page-1",
+        "https://example.com/page-3",
+    ]
+
+
+def test_oversized_html_rule_registration_and_persistence(
+    db: DatabaseManager, audit_run_id: str
+) -> None:
+    """Verifies single registration in registry, persistence to DB, and deduplication."""
+    registry = create_default_registry()
+
+    # Verify registered exactly once
+    matching_rules = [r for r in registry.list_rules() if r.code == "oversized_html"]
+    assert len(matching_rules) == 1
+    assert isinstance(matching_rules[0], OversizedHtmlRule)
+
+    p_repo = PageRepository(db)
+    i_repo = IssueRepository(db)
+
+    # Insert page with oversized content length
+    page = p_repo.insert_page(
+        PageRecord(
+            audit_run_id=audit_run_id,
+            url="https://example.com/big-page",
+            final_url="https://example.com/big-page",
+            status_code=200,
+            is_html=True,
+            success=True,
+            content_length=1_800_000,
+        )
+    )
+    assert page.id is not None
+
+    # Run analysis selectively for oversized_html
+    engine = AnalysisEngine(db, registry)
+    issues = engine.run_analysis(audit_run_id, rule_codes=["oversized_html"], persist=True)
+
+    assert len(issues) == 1
+    assert issues[0].code == "oversized_html"
+    assert issues[0].page_id == page.id
+    assert issues[0].severity == "warning"
+    assert issues[0].category == "content"
+    assert issues[0].details["content_length_bytes"] == 1_800_000
+
+    # Verify persisted in database
+    persisted = i_repo.list_issues_for_audit(audit_run_id)
+    assert len(persisted) == 1
+    assert persisted[0].code == "oversized_html"
+
+    # Re-running analysis does not produce duplicate persisted records
+    issues_second = engine.run_analysis(
+        audit_run_id, rule_codes=["oversized_html"], persist=False
+    )
+    assert len(issues_second) == 1
+
+
 # =============================================================================
 # 5. Image Accessibility & SEO Rules Tests
 # =============================================================================
@@ -612,6 +977,299 @@ def test_image_empty_alt_rule() -> None:
     assert findings[0].code == "image_empty_alt"
     assert findings[0].severity == IssueSeverity.INFO
     assert findings[0].details["empty_alt_count"] == 1
+
+
+def test_insecure_image_rule_positives_and_exclusions() -> None:
+    """Verifies InsecureImageRule positive detections and exclusion conditions."""
+    rule = InsecureImageRule()
+
+    # 1. HTTPS page with HTTP image supplied by src (POSITIVE)
+    p_https = _make_page(1, "https://example.com/page")
+    m_https = PageSeoMetadata(
+        page_id=1,
+        audit_run_id="a1",
+        images=[
+            {
+                "src": "http://example.com/insecure-internal.png",
+                "raw_src": "http://example.com/insecure-internal.png",
+                "source_attribute": "src",
+                "alt": "Internal HTTP",
+            },
+            # 2. External HTTP image on HTTPS page (POSITIVE)
+            {
+                "src": "http://cdn.external.org/tracker.jpg",
+                "raw_src": "http://cdn.external.org/tracker.jpg",
+                "source_attribute": "src",
+                "alt": "External HTTP",
+            },
+            # 3. Third insecure image on the same page (POSITIVE)
+            {
+                "src": "http://example.com/banner.gif",
+                "raw_src": "http://example.com/banner.gif",
+                "source_attribute": "src",
+                "alt": "Banner",
+            },
+            # 5. HTTPS image on HTTPS page (EXCLUSION)
+            {
+                "src": "https://example.com/secure.png",
+                "raw_src": "https://example.com/secure.png",
+                "source_attribute": "src",
+                "alt": "Secure",
+            },
+            # 6. Relative image resolved against HTTPS (EXCLUSION)
+            {
+                "src": "https://example.com/relative.png",
+                "raw_src": "/relative.png",
+                "source_attribute": "src",
+                "alt": "Relative",
+            },
+            # 7. Protocol-relative image resolved against HTTPS (EXCLUSION)
+            {
+                "src": "https://cdn.example.com/proto.png",
+                "raw_src": "//cdn.example.com/proto.png",
+                "source_attribute": "src",
+                "alt": "Protocol-relative",
+            },
+            # 8. data: image URL (EXCLUSION)
+            {
+                "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+                "raw_src": "data:image/png;base64,...",
+                "source_attribute": "src",
+                "alt": "Pixel",
+            },
+            # 9. blob: image URL (EXCLUSION)
+            {
+                "src": "blob:https://example.com/uuid-1234",
+                "raw_src": "blob:https://example.com/uuid-1234",
+                "source_attribute": "src",
+                "alt": "Blob",
+            },
+            # 10. HTTP URL supplied only by data-src (EXCLUSION)
+            {
+                "src": "http://example.com/lazy-http.png",
+                "raw_src": "http://example.com/lazy-http.png",
+                "source_attribute": "data-src",
+                "alt": "Lazy HTTP",
+            },
+        ],
+    )
+
+    # 4. HTTP page with HTTP image (EXCLUSION)
+    p_http = _make_page(2, "http://example.com/insecure-page")
+    m_http = PageSeoMetadata(
+        page_id=2,
+        audit_run_id="a1",
+        images=[
+            {
+                "src": "http://example.com/on-http-page.png",
+                "raw_src": "http://example.com/on-http-page.png",
+                "source_attribute": "src",
+                "alt": "HTTP on HTTP page",
+            }
+        ],
+    )
+
+    # 11. Ordinary HTTP anchor link on HTTPS page (EXCLUSION)
+    link_anchor = LinkRecord(
+        audit_run_id="a1",
+        source_page_id=1,
+        target_page_id=None,
+        url="http://example.com/ordinary-link",
+        raw_href="http://example.com/ordinary-link",
+        anchor_text="Anchor",
+        is_internal=True,
+    )
+
+    ctx = AuditAnalysisContext(
+        audit_run_id="a1",
+        pages=[p_https, p_http],
+        metadata_by_page_id={1: m_https, 2: m_http},
+        links=[link_anchor],
+    )
+
+    findings = rule.analyze(ctx)
+
+    # Only 3 findings (the 3 positive insecure images on HTTPS page 1)
+    assert len(findings) == 3
+    found_urls = {f.details["image_url"] for f in findings}
+    assert found_urls == {
+        "http://example.com/insecure-internal.png",
+        "http://cdn.external.org/tracker.jpg",
+        "http://example.com/banner.gif",
+    }
+
+    # Verify structured fields
+    f0 = next(
+        f for f in findings if f.details["image_url"] == "http://example.com/insecure-internal.png"
+    )
+    assert f0.code == "insecure_image"
+    assert f0.category == IssueCategory.IMAGES
+    assert f0.severity == IssueSeverity.WARNING
+    assert f0.page_id == 1
+    assert f0.affected_url == "https://example.com/page"
+    assert "Insecure image referenced over HTTP on HTTPS page" in f0.message
+    assert f0.details["image_url"] == "http://example.com/insecure-internal.png"
+    assert f0.details["raw_src"] == "http://example.com/insecure-internal.png"
+    assert f0.details["source_attribute"] == "src"
+    assert f0.details["source_url"] == "https://example.com/page"
+
+
+def test_insecure_image_rule_deduplication_and_multi_page() -> None:
+    """Verifies deduplication per page and independent reporting across pages."""
+    rule = InsecureImageRule()
+
+    # 12. Duplicate references to the same insecure image on page 1
+    p1 = _make_page(1, "https://example.com/p1")
+    m1 = PageSeoMetadata(
+        page_id=1,
+        audit_run_id="a1",
+        images=[
+            {
+                "src": "http://example.com/dup.png",
+                "raw_src": "http://example.com/dup.png",
+                "source_attribute": "src",
+            },
+            {
+                "src": "http://example.com/dup.png",
+                "raw_src": "http://example.com/dup.png",
+                "source_attribute": "src",
+            },
+            {
+                "src": "http://example.com/dup.png",
+                "raw_src": "http://example.com/dup.png",
+                "source_attribute": "src",
+            },
+        ],
+    )
+
+    # 13. Same image URL on page 2
+    p2 = _make_page(2, "https://example.com/p2")
+    m2 = PageSeoMetadata(
+        page_id=2,
+        audit_run_id="a1",
+        images=[
+            {
+                "src": "http://example.com/dup.png",
+                "raw_src": "http://example.com/dup.png",
+                "source_attribute": "src",
+            }
+        ],
+    )
+
+    ctx = AuditAnalysisContext(
+        audit_run_id="a1",
+        pages=[p1, p2],
+        metadata_by_page_id={1: m1, 2: m2},
+    )
+
+    findings = rule.analyze(ctx)
+
+    # Exactly 2 findings: 1 on page 1, 1 on page 2
+    assert len(findings) == 2
+    keys = {(f.page_id, f.details["image_url"]) for f in findings}
+    assert keys == {
+        (1, "http://example.com/dup.png"),
+        (2, "http://example.com/dup.png"),
+    }
+
+
+def test_insecure_image_rule_backward_compatibility() -> None:
+    """Verifies that older image dictionaries without source_attribute do not trigger findings."""
+    rule = InsecureImageRule()
+    p = _make_page(1, "https://example.com/page")
+
+    # 14. Older image dictionaries without source_attribute
+    m = PageSeoMetadata(
+        page_id=1,
+        audit_run_id="a1",
+        images=[
+            {
+                "src": "http://example.com/old-insecure.png",
+                "raw_src": "http://example.com/old-insecure.png",
+                # Note: 'source_attribute' key is intentionally omitted
+                "alt": "Legacy Image",
+            }
+        ],
+    )
+
+    ctx = AuditAnalysisContext(audit_run_id="a1", pages=[p], metadata_by_page_id={1: m})
+    findings = rule.analyze(ctx)
+
+    # Must NOT flag because source_attribute is not confirmed as 'src'
+    assert len(findings) == 0
+
+
+def test_insecure_image_rule_pipeline_persistence_and_registration(
+    db: DatabaseManager, audit_run_id: str
+) -> None:
+    """Verifies end-to-end extraction, persistence via SQLite, and rule registration in default registry."""
+    # 16. Rule registration in default registry
+    registry = create_default_registry()
+    matching = [r for r in registry.list_rules() if r.code == "insecure_image"]
+    assert len(matching) == 1
+    assert isinstance(matching[0], InsecureImageRule)
+
+    # 15. End-to-end pipeline: parse HTML -> extract metadata -> write to DB -> load context -> run analysis
+    html = """
+    <!DOCTYPE html>
+    <html>
+      <head><title>Test Page</title></head>
+      <body>
+        <h1>Title</h1>
+        <img src="http://example.com/pipeline-insecure.jpg" alt="Insecure Image">
+        <img data-src="http://example.com/lazy-insecure.jpg" alt="Lazy Image">
+      </body>
+    </html>
+    """
+    parsed = parse_html(html, base_url="https://example.com/test")
+
+    p_repo = PageRepository(db)
+    m_repo = PageSeoMetadataRepository(db)
+    i_repo = IssueRepository(db)
+
+    p = p_repo.insert_page(
+        PageRecord(
+            audit_run_id=audit_run_id,
+            url="https://example.com/test",
+            final_url="https://example.com/test",
+            status_code=200,
+            is_html=True,
+            success=True,
+        )
+    )
+    assert p.id is not None
+
+    meta = PageSeoMetadata.from_parsed_html(
+        page_id=p.id,
+        audit_run_id=audit_run_id,
+        html_data=parsed,
+    )
+    m_repo.insert_metadata(meta)
+
+    # Verify source_attribute survived in persisted SQLite JSON
+    persisted_meta = m_repo.get_metadata_by_page_id(p.id)
+    assert persisted_meta is not None
+    assert len(persisted_meta.images) == 2
+    assert persisted_meta.images[0]["source_attribute"] == "src"
+    assert persisted_meta.images[1]["source_attribute"] == "data-src"
+
+    # Run AnalysisEngine selectively for insecure_image
+    engine = AnalysisEngine(db, registry)
+    issues = engine.run_analysis(audit_run_id, rule_codes=["insecure_image"], persist=True)
+
+    assert len(issues) == 1
+    assert issues[0].code == "insecure_image"
+    assert issues[0].category == "images"
+    assert issues[0].severity == "warning"
+    assert issues[0].page_id == p.id
+    assert issues[0].details["image_url"] == "http://example.com/pipeline-insecure.jpg"
+    assert issues[0].details["source_attribute"] == "src"
+    assert issues[0].details["url"] == "https://example.com/test"
+
+    # Verify persisted in issues table
+    persisted_issues = i_repo.list_issues_for_audit(audit_run_id)
+    assert len(persisted_issues) == 1
+    assert persisted_issues[0].code == "insecure_image"
 
 
 # =============================================================================
@@ -675,6 +1333,295 @@ def test_internal_link_redirect_rule() -> None:
     assert findings[0].details["final_url"] == "https://example.com/new"
 
 
+def test_insecure_internal_link_rule_detection_and_exclusions() -> None:
+    """Verifies InsecureInternalLinkRule triggers for HTTPS source -> HTTP internal target,
+    and excludes HTTP source, HTTPS target, external targets, and relative targets."""
+    # 1. HTTPS source -> HTTP internal target (TRIGGERS)
+    p_https_src = _make_page(1, "https://example.com/services")
+    p_http_tgt = _make_page(2, "http://example.com/contact")
+    link_insecure = LinkRecord(
+        audit_run_id="a1",
+        source_page_id=1,
+        target_page_id=2,
+        url="http://example.com/contact",
+        raw_href="http://example.com/contact",
+        anchor_text="Contact Us",
+        is_internal=True,
+    )
+
+    # 2. HTTP source -> HTTP internal target (EXCLUDED)
+    p_http_src = _make_page(3, "http://example.com/insecure-source")
+    link_http_to_http = LinkRecord(
+        audit_run_id="a1",
+        source_page_id=3,
+        target_page_id=2,
+        url="http://example.com/contact",
+        raw_href="http://example.com/contact",
+        anchor_text="Contact",
+        is_internal=True,
+    )
+
+    # 3. HTTPS source -> HTTPS internal target (EXCLUDED)
+    p_https_tgt = _make_page(4, "https://example.com/about")
+    link_https_to_https = LinkRecord(
+        audit_run_id="a1",
+        source_page_id=1,
+        target_page_id=4,
+        url="https://example.com/about",
+        raw_href="/about",
+        anchor_text="About Us",
+        is_internal=True,
+    )
+
+    # 4. HTTPS source -> HTTP external target (EXCLUDED)
+    link_external_http = LinkRecord(
+        audit_run_id="a1",
+        source_page_id=1,
+        target_page_id=None,
+        url="http://external.example.org/partners",
+        raw_href="http://external.example.org/partners",
+        anchor_text="Partners",
+        is_internal=False,
+    )
+
+    # 5. Relative link resolved to HTTPS (EXCLUDED)
+    link_relative_https = LinkRecord(
+        audit_run_id="a1",
+        source_page_id=1,
+        target_page_id=4,
+        url="https://example.com/pricing",
+        raw_href="/pricing",
+        anchor_text="Pricing",
+        is_internal=True,
+    )
+
+    # 6. Protocol-relative link resolved to HTTPS (EXCLUDED)
+    link_proto_relative = LinkRecord(
+        audit_run_id="a1",
+        source_page_id=1,
+        target_page_id=4,
+        url="https://example.com/team",
+        raw_href="//example.com/team",
+        anchor_text="Team",
+        is_internal=True,
+    )
+
+    ctx = AuditAnalysisContext(
+        audit_run_id="a1",
+        pages=[p_https_src, p_http_tgt, p_http_src, p_https_tgt],
+        links=[
+            link_insecure,
+            link_http_to_http,
+            link_https_to_https,
+            link_external_http,
+            link_relative_https,
+            link_proto_relative,
+        ],
+    )
+
+    findings = InsecureInternalLinkRule().analyze(ctx)
+
+    assert len(findings) == 1
+    f = findings[0]
+    assert f.code == "insecure_internal_link"
+    assert f.category == IssueCategory.LINKS
+    assert f.severity == IssueSeverity.WARNING
+    assert f.page_id == 1
+    assert f.affected_url == "https://example.com/services"
+    assert "Insecure internal link to 'http://example.com/contact' on HTTPS page" in f.message
+    assert f.details["target_url"] == "http://example.com/contact"
+    assert f.details["raw_href"] == "http://example.com/contact"
+    assert f.details["anchor_text"] == "Contact Us"
+    assert f.details["source_url"] == "https://example.com/services"
+    assert f.details["target_status"] == 200
+
+
+def test_insecure_internal_link_rule_uncrawled_and_redirect_targets() -> None:
+    """Verifies detection for uncrawled targets and targets redirecting to HTTPS."""
+    # Source page
+    p_src = _make_page(1, "https://example.com/page")
+
+    # 7. Uncrawled internal HTTP target (target_page_id is None)
+    link_uncrawled = LinkRecord(
+        audit_run_id="a1",
+        source_page_id=1,
+        target_page_id=None,
+        url="http://example.com/uncrawled",
+        raw_href="http://example.com/uncrawled",
+        anchor_text="Uncrawled Link",
+        is_internal=True,
+    )
+
+    # 8. Target redirects from HTTP to HTTPS (target_page exists with final_url=https://...)
+    p_redirect = _make_page(
+        2,
+        "http://example.com/redirected",
+        final_url="https://example.com/redirected",
+        status_code=301,
+        is_redirect=True,
+    )
+    link_redirect = LinkRecord(
+        audit_run_id="a1",
+        source_page_id=1,
+        target_page_id=2,
+        url="http://example.com/redirected",
+        raw_href="http://example.com/redirected",
+        anchor_text="Redirect Link",
+        is_internal=True,
+    )
+
+    ctx = AuditAnalysisContext(
+        audit_run_id="a1",
+        pages=[p_src, p_redirect],
+        links=[link_uncrawled, link_redirect],
+    )
+
+    findings = InsecureInternalLinkRule().analyze(ctx)
+
+    assert len(findings) == 2
+    by_url = {f.details["target_url"]: f for f in findings}
+
+    f_uncrawled = by_url["http://example.com/uncrawled"]
+    assert f_uncrawled.page_id == 1
+    assert "target_status" not in f_uncrawled.details
+
+    f_redir = by_url["http://example.com/redirected"]
+    assert f_redir.page_id == 1
+    assert f_redir.details["target_status"] == 301
+    assert f_redir.details["target_final_url"] == "https://example.com/redirected"
+
+
+def test_insecure_internal_link_rule_deduplication_and_missing_source() -> None:
+    """Verifies duplicate handling, multiple targets, cross-page occurrences, and missing source."""
+    p_src1 = _make_page(1, "https://example.com/page1")
+    p_src2 = _make_page(2, "https://example.com/page2")
+
+    # 9. Duplicate anchors to the same target on one source page
+    link_dup1 = LinkRecord(
+        audit_run_id="a1",
+        source_page_id=1,
+        target_page_id=None,
+        url="http://example.com/contact",
+        raw_href="http://example.com/contact",
+        anchor_text="Contact Nav",
+        is_internal=True,
+    )
+    link_dup2 = LinkRecord(
+        audit_run_id="a1",
+        source_page_id=1,
+        target_page_id=None,
+        url="http://example.com/contact",
+        raw_href="http://example.com/contact",
+        anchor_text="Contact Footer",
+        is_internal=True,
+    )
+
+    # 10. Different insecure target on the same source page (page 1)
+    link_diff_target = LinkRecord(
+        audit_run_id="a1",
+        source_page_id=1,
+        target_page_id=None,
+        url="http://example.com/blog",
+        raw_href="http://example.com/blog",
+        anchor_text="Blog",
+        is_internal=True,
+    )
+
+    # 11. Same insecure target on a different source page (page 2)
+    link_page2 = LinkRecord(
+        audit_run_id="a1",
+        source_page_id=2,
+        target_page_id=None,
+        url="http://example.com/contact",
+        raw_href="http://example.com/contact",
+        anchor_text="Contact from Page 2",
+        is_internal=True,
+    )
+
+    # 12. Missing source page (source_page_id 999 not in pages)
+    link_orphan = LinkRecord(
+        audit_run_id="a1",
+        source_page_id=999,
+        target_page_id=None,
+        url="http://example.com/orphan",
+        raw_href="http://example.com/orphan",
+        anchor_text="Orphan Link",
+        is_internal=True,
+    )
+
+    ctx = AuditAnalysisContext(
+        audit_run_id="a1",
+        pages=[p_src1, p_src2],
+        links=[link_dup1, link_dup2, link_diff_target, link_page2, link_orphan],
+    )
+
+    findings = InsecureInternalLinkRule().analyze(ctx)
+
+    assert len(findings) == 3
+
+    keys = {(f.page_id, f.details["target_url"]) for f in findings}
+    assert keys == {
+        (1, "http://example.com/contact"),
+        (1, "http://example.com/blog"),
+        (2, "http://example.com/contact"),
+    }
+
+
+def test_insecure_internal_link_rule_registration_and_engine(
+    db: DatabaseManager, audit_run_id: str
+) -> None:
+    """Verifies rule registration in ALL_RULES, default registry, and end-to-end analysis execution."""
+    registry = create_default_registry()
+
+    # 13. Verify registered exactly once
+    matching_rules = [r for r in registry.list_rules() if r.code == "insecure_internal_link"]
+    assert len(matching_rules) == 1
+    assert isinstance(matching_rules[0], InsecureInternalLinkRule)
+
+    # Database execution via engine
+    p_repo = PageRepository(db)
+    l_repo = LinkRepository(db)
+    i_repo = IssueRepository(db)
+
+    p_src = p_repo.insert_page(
+        PageRecord(
+            audit_run_id=audit_run_id,
+            url="https://example.com/home",
+            final_url="https://example.com/home",
+            status_code=200,
+            is_html=True,
+            success=True,
+        )
+    )
+    assert p_src.id is not None
+
+    l_repo.insert_link(
+        LinkRecord(
+            audit_run_id=audit_run_id,
+            source_page_id=p_src.id,
+            url="http://example.com/insecure-target",
+            raw_href="http://example.com/insecure-target",
+            anchor_text="Insecure Target",
+            is_internal=True,
+        )
+    )
+
+    engine = AnalysisEngine(db, registry)
+    issues = engine.run_analysis(audit_run_id, rule_codes=["insecure_internal_link"], persist=True)
+
+    assert len(issues) == 1
+    assert issues[0].code == "insecure_internal_link"
+    assert issues[0].severity == "warning"
+    assert issues[0].category == "links"
+    assert issues[0].page_id == p_src.id
+    assert issues[0].details["url"] == "https://example.com/home"
+    assert issues[0].details["source_url"] == "https://example.com/home"
+
+    persisted = i_repo.list_issues_for_audit(audit_run_id)
+    assert len(persisted) == 1
+    assert persisted[0].code == "insecure_internal_link"
+
+
 def test_redirect_chain_rule() -> None:
     """Verifies detection of multi-hop redirect chains."""
     chain = [
@@ -718,6 +1665,162 @@ def test_http_error_status_rule() -> None:
     assert findings[0].code == "http_error_status"
     assert findings[0].severity == IssueSeverity.CRITICAL
     assert findings[0].details["status_code"] == 500
+
+
+def test_slow_response_rule_thresholds_and_eligibility() -> None:
+    """Verifies threshold evaluation and eligibility conditions for SlowResponseRule."""
+    rule = SlowResponseRule(threshold_ms=2000.0)
+
+    # 1. HTML page with 2500 ms -> finding
+    p1 = _make_page(1, "https://example.com/slow", response_time_ms=2500.0)
+    ctx1 = AuditAnalysisContext(audit_run_id="a1", pages=[p1])
+    f1 = rule.analyze(ctx1)
+    assert len(f1) == 1
+    assert f1[0].code == "slow_response"
+    assert f1[0].severity == IssueSeverity.WARNING
+    assert f1[0].category == IssueCategory.HTTP
+
+    # 2. HTML page with 2000 ms (exact threshold) -> no finding
+    p2 = _make_page(2, "https://example.com/exact", response_time_ms=2000.0)
+    assert rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p2])) == []
+
+    # 3. HTML page with 1999 ms -> no finding
+    p3 = _make_page(3, "https://example.com/fast", response_time_ms=1999.0)
+    assert rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p3])) == []
+
+    # 4. HTML page with 0 ms -> no finding
+    p4 = _make_page(4, "https://example.com/zero", response_time_ms=0.0)
+    assert rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p4])) == []
+
+    # 5. HTML page with missing/null timing -> no finding
+    p5 = _make_page(5, "https://example.com/none")
+    p5.response_time_ms = None  # type: ignore[assignment]
+    assert rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p5])) == []
+
+    # 6. HTML page with negative timing -> no finding
+    p6 = _make_page(6, "https://example.com/neg", response_time_ms=-150.0)
+    assert rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p6])) == []
+
+    # 7. Non-HTML PDF with 3000 ms -> no finding
+    p7 = _make_page(7, "https://example.com/file.pdf", is_html=False, response_time_ms=3000.0)
+    assert rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p7])) == []
+
+    # 8. Failed page with 3000 ms -> no finding
+    p8 = _make_page(
+        8,
+        "https://example.com/failed",
+        success=False,
+        error="Timeout",
+        response_time_ms=3000.0,
+    )
+    assert rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p8])) == []
+
+    # 9. HTTP 500 page with 3000 ms -> no finding
+    p9 = _make_page(9, "https://example.com/err500", status_code=500, response_time_ms=3000.0)
+    assert rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p9])) == []
+
+    # 10. HTTP 301 / redirect page -> no finding
+    p10 = _make_page(10, "https://example.com/redir", status_code=301, is_redirect=True, response_time_ms=3000.0)
+    assert rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p10])) == []
+
+
+def test_slow_response_rule_custom_threshold_and_boundary() -> None:
+    """Verifies configurable threshold and exact boundary behavior."""
+    custom_rule = SlowResponseRule(threshold_ms=1500.0)
+    assert custom_rule.threshold_ms == 1500.0
+
+    # 12 & 13. Exact boundary for custom threshold
+    p_exact = _make_page(1, "https://example.com/exact1500", response_time_ms=1500.0)
+    assert custom_rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p_exact])) == []
+
+    p_over = _make_page(2, "https://example.com/over1500", response_time_ms=1500.1)
+    f_over = custom_rule.analyze(AuditAnalysisContext(audit_run_id="a1", pages=[p_over]))
+    assert len(f_over) == 1
+    assert f_over[0].details["threshold_ms"] == 1500.0
+    assert f_over[0].details["response_time_ms"] == 1500.1
+
+
+def test_slow_response_rule_multiple_pages_and_details() -> None:
+    """Verifies multi-page evaluation, structured details, and message conventions."""
+    rule = SlowResponseRule(threshold_ms=2000.0)
+
+    p1 = _make_page(101, "https://example.com/p1", response_time_ms=2800.5)
+    p2 = _make_page(102, "https://example.com/p2", response_time_ms=850.0)
+    p3 = _make_page(103, "https://example.com/p3", response_time_ms=3200.0)
+
+    ctx = AuditAnalysisContext(audit_run_id="a1", pages=[p1, p2, p3])
+    findings = rule.analyze(ctx)
+
+    # 11. Only eligible slow pages flagged
+    assert len(findings) == 2
+    assert [f.page_id for f in findings] == [101, 103]
+
+    # 14 & 15. Correct category, severity, code, message, and structured details
+    f = findings[0]
+    assert f.code == "slow_response"
+    assert f.category == IssueCategory.HTTP
+    assert f.severity == IssueSeverity.WARNING
+    assert f.page_id == 101
+    assert f.affected_url == "https://example.com/p1"
+    assert f.message == "HTML response latency exceeds the recommended threshold."
+
+    assert f.details["response_time_ms"] == 2800.5
+    assert f.details["threshold_ms"] == 2000.0
+    assert f.details["measurement"] == "response_latency"
+    assert "Measurement reflects time to receive HTTP response headers" in f.details["note"]
+    assert "excludes response body download" in f.details["note"]
+
+
+def test_slow_response_rule_registration_and_persistence(
+    db: DatabaseManager, audit_run_id: str
+) -> None:
+    """Verifies single registration in registry, persistence to DB, and deduplication."""
+    registry = create_default_registry()
+
+    # 16. Verify registered exactly once
+    matching_rules = [r for r in registry.list_rules() if r.code == "slow_response"]
+    assert len(matching_rules) == 1
+    assert isinstance(matching_rules[0], SlowResponseRule)
+
+    p_repo = PageRepository(db)
+    i_repo = IssueRepository(db)
+
+    # Insert page with slow response latency
+    page = p_repo.insert_page(
+        PageRecord(
+            audit_run_id=audit_run_id,
+            url="https://example.com/laggy",
+            final_url="https://example.com/laggy",
+            status_code=200,
+            is_html=True,
+            success=True,
+            response_time_ms=2900.0,
+        )
+    )
+    assert page.id is not None
+
+    # 17. Run analysis selectively for slow_response and persist
+    engine = AnalysisEngine(db, registry)
+    issues = engine.run_analysis(audit_run_id, rule_codes=["slow_response"], persist=True)
+
+    assert len(issues) == 1
+    assert issues[0].code == "slow_response"
+    assert issues[0].page_id == page.id
+    assert issues[0].severity == "warning"
+    assert issues[0].category == "http"
+    assert issues[0].details["response_time_ms"] == 2900.0
+    assert issues[0].details["measurement"] == "response_latency"
+
+    # Verify persisted in database
+    persisted = i_repo.list_issues_for_audit(audit_run_id)
+    assert len(persisted) == 1
+    assert persisted[0].code == "slow_response"
+
+    # 18. Deduplication on repeat analysis
+    issues_second = engine.run_analysis(
+        audit_run_id, rule_codes=["slow_response"], persist=False
+    )
+    assert len(issues_second) == 1
 
 
 # =============================================================================

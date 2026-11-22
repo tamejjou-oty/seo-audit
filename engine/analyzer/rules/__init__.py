@@ -14,13 +14,16 @@ from engine.analyzer.rules.content import (
     LanguageMissingRule,
     MetaDescriptionDuplicateRule,
     MetaDescriptionLengthRule,
+    OversizedHtmlRule,
     TitleDuplicateRule,
     TitleEmptyRule,
     TitleLengthRule,
 )
+from engine.analyzer.rules.http import SlowResponseRule
 from engine.analyzer.rules.images import (
     ImageEmptyAltRule,
     ImageMissingAltRule,
+    InsecureImageRule,
 )
 from engine.analyzer.rules.indexability import (
     CanonicalConflictingRule,
@@ -30,10 +33,12 @@ from engine.analyzer.rules.indexability import (
     MetaDescriptionMissingRule,
     NoindexDirectiveRule,
     TitleMissingRule,
+    XRobotsTagNoindexRule,
 )
 from engine.analyzer.rules.links_http import (
     BrokenInternalLinkRule,
     HttpErrorStatusRule,
+    InsecureInternalLinkRule,
     InternalLinkRedirectRule,
     RedirectChainRule,
 )
@@ -43,6 +48,7 @@ ALL_RULES: Final[tuple[BaseRule, ...]] = (
     TitleMissingRule(),
     MetaDescriptionMissingRule(),
     NoindexDirectiveRule(),
+    XRobotsTagNoindexRule(),
     CanonicalMissingRule(),
     CanonicalMultipleRule(),
     CanonicalInvalidRule(),
@@ -56,14 +62,18 @@ ALL_RULES: Final[tuple[BaseRule, ...]] = (
     TitleLengthRule(),
     MetaDescriptionLengthRule(),
     LanguageMissingRule(),
+    OversizedHtmlRule(),
     # Images
     ImageMissingAltRule(),
     ImageEmptyAltRule(),
+    InsecureImageRule(),
     # Links & HTTP
     BrokenInternalLinkRule(),
     InternalLinkRedirectRule(),
+    InsecureInternalLinkRule(),
     RedirectChainRule(),
     HttpErrorStatusRule(),
+    SlowResponseRule(),
 )
 
 __all__ = [
@@ -79,15 +89,20 @@ __all__ = [
     "HttpErrorStatusRule",
     "ImageEmptyAltRule",
     "ImageMissingAltRule",
+    "InsecureImageRule",
+    "InsecureInternalLinkRule",
     "InternalLinkRedirectRule",
     "LanguageMissingRule",
     "MetaDescriptionDuplicateRule",
     "MetaDescriptionLengthRule",
     "MetaDescriptionMissingRule",
     "NoindexDirectiveRule",
+    "OversizedHtmlRule",
     "RedirectChainRule",
+    "SlowResponseRule",
     "TitleDuplicateRule",
     "TitleEmptyRule",
     "TitleLengthRule",
     "TitleMissingRule",
+    "XRobotsTagNoindexRule",
 ]

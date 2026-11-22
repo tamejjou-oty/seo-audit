@@ -7,7 +7,9 @@ from engine.crawler.html_parser import (
     HreflangInfo,
     ImageInfo,
     ParsedHtml,
+    SubresourceInfo,
     parse_html,
+    parse_srcset,
 )
 
 
@@ -242,6 +244,38 @@ class TestImagesAndAltAttributes:
         parsed = parse_html(html, base_url="https://example.com")
         assert len(parsed.images) == 1
         assert parsed.images[0].src == "https://example.com/images/lazy.webp"
+        assert parsed.images[0].source_attribute == "data-src"
+
+    def test_image_source_attribute_tracking(self):
+        """Verifies identification of whether URL was supplied by src or data-src."""
+        html = """
+        <img src="/img1.png" alt="src image">
+        <img data-src="/img2.png" alt="data-src image">
+        <img src="/img3.png" data-src="/img3-fallback.png" alt="both image">
+        <img alt="no source">
+        """
+        parsed = parse_html(html, base_url="https://example.com")
+        assert len(parsed.images) == 4
+
+        # 1. src attribute supplies the URL
+        assert parsed.images[0].source_attribute == "src"
+        assert parsed.images[0].src == "https://example.com/img1.png"
+        assert parsed.images[0].raw_src == "/img1.png"
+
+        # 2. data-src fallback supplies the URL
+        assert parsed.images[1].source_attribute == "data-src"
+        assert parsed.images[1].src == "https://example.com/img2.png"
+        assert parsed.images[1].raw_src == "/img2.png"
+
+        # 3. Both present: actual src takes precedence
+        assert parsed.images[2].source_attribute == "src"
+        assert parsed.images[2].src == "https://example.com/img3.png"
+        assert parsed.images[2].raw_src == "/img3.png"
+
+        # 4. Neither present
+        assert parsed.images[3].source_attribute is None
+        assert parsed.images[3].src == ""
+        assert parsed.images[3].raw_src == ""
 
 
 class TestLinksAndAnchorText:
@@ -440,3 +474,413 @@ class TestMalformedAndEdgeCaseHtml:
         parsed = parse_html(html_bytes)
         assert parsed.title == "Bytes Test"
         assert parsed.h1s == ["Hello"]
+
+
+class TestSrcsetTokenizer:
+    """Tests for the WHATWG-compliant parse_srcset tokenizer."""
+
+    def test_empty_and_whitespace(self):
+        assert parse_srcset("") == []
+        assert parse_srcset("   ") == []
+        assert parse_srcset(",") == []
+        assert parse_srcset(",,,") == []
+
+    def test_single_candidate_without_descriptor(self):
+        assert parse_srcset("pic.jpg") == [("pic.jpg", None)]
+        assert parse_srcset("  pic.jpg  ") == [("pic.jpg", None)]
+        assert parse_srcset("pic.jpg,") == [("pic.jpg", None)]
+
+    def test_single_candidate_with_descriptor(self):
+        assert parse_srcset("pic.jpg 1x") == [("pic.jpg", "1x")]
+        assert parse_srcset("pic.jpg 400w") == [("pic.jpg", "400w")]
+        assert parse_srcset("pic.jpg 1.5x") == [("pic.jpg", "1.5x")]
+
+    def test_multiple_candidates_with_density_descriptors(self):
+        result = parse_srcset("img-1x.jpg 1x, img-2x.jpg 2x")
+        assert result == [("img-1x.jpg", "1x"), ("img-2x.jpg", "2x")]
+
+    def test_multiple_candidates_with_width_descriptors(self):
+        result = parse_srcset("pic-320.jpg 320w, pic-480.jpg 480w, pic-800.jpg 800w")
+        assert result == [
+            ("pic-320.jpg", "320w"),
+            ("pic-480.jpg", "480w"),
+            ("pic-800.jpg", "800w"),
+        ]
+
+    def test_mixed_descriptors_and_no_descriptors(self):
+        result = parse_srcset("pic1.jpg, pic2.jpg 2x, pic3.jpg 3x")
+        assert result == [
+            ("pic1.jpg", None),
+            ("pic2.jpg", "2x"),
+            ("pic3.jpg", "3x"),
+        ]
+
+    def test_whitespace_and_newline_variations(self):
+        raw = "\n\tpic1.jpg\t100w ,\n\tpic2.jpg\t200w \n"
+        assert parse_srcset(raw) == [("pic1.jpg", "100w"), ("pic2.jpg", "200w")]
+
+    def test_irregular_commas(self):
+        assert parse_srcset(", a.jpg 1x, b.jpg 2x, ") == [("a.jpg", "1x"), ("b.jpg", "2x")]
+        assert parse_srcset("a.jpg 1x,, b.jpg 2x") == [("a.jpg", "1x"), ("b.jpg", "2x")]
+
+    def test_data_urls_with_descriptors(self):
+        data_uri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        raw = f"{data_uri} 1x, /img/hero.jpg 2x"
+        result = parse_srcset(raw)
+        assert len(result) == 2
+        assert result[0] == (data_uri, "1x")
+        assert result[1] == ("/img/hero.jpg", "2x")
+
+    def test_data_urls_without_descriptors(self):
+        data_uri = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        raw = f"{data_uri}, /img/hero.jpg"
+        result = parse_srcset(raw)
+        assert len(result) == 2
+        assert result[0] == (data_uri, None)
+        assert result[1] == ("/img/hero.jpg", None)
+
+
+class TestSubresourceExtraction:
+    """Tests for extracting embedded subresources into SubresourceInfo."""
+
+    def test_script_subresources(self):
+        html = """
+        <!DOCTYPE html>
+        <html>
+        <head>
+            <script src="/js/bundle.js"></script>
+            <script type="module" src="https://cdn.example.com/app.js"></script>
+            <script>console.log("inline script should not be extracted");</script>
+        </head>
+        <body>
+            <script src="http://insecure.example.com/tracker.js" async></script>
+        </body>
+        </html>
+        """
+        parsed = parse_html(html, base_url="https://example.com/page")
+        scripts = [r for r in parsed.subresources if r.resource_type == "script"]
+        assert len(scripts) == 3
+
+        assert scripts[0] == SubresourceInfo(
+            url="https://example.com/js/bundle.js",
+            raw_url="/js/bundle.js",
+            tag="script",
+            attribute="src",
+            resource_type="script",
+            content_class="active",
+            descriptor=None,
+        )
+        assert scripts[0].is_active is True
+
+        assert scripts[1] == SubresourceInfo(
+            url="https://cdn.example.com/app.js",
+            raw_url="https://cdn.example.com/app.js",
+            tag="script",
+            attribute="src",
+            resource_type="script",
+            content_class="active",
+            descriptor=None,
+        )
+
+        assert scripts[2] == SubresourceInfo(
+            url="http://insecure.example.com/tracker.js",
+            raw_url="http://insecure.example.com/tracker.js",
+            tag="script",
+            attribute="src",
+            resource_type="script",
+            content_class="active",
+            descriptor=None,
+        )
+
+    def test_stylesheet_subresources(self):
+        html = """
+        <html>
+        <head>
+            <link rel="stylesheet" href="/css/main.css">
+            <link rel="Stylesheet Alternate" href="https://fonts.example.com/roboto.css">
+            <link rel="canonical" href="https://example.com/page">
+            <link rel="alternate" hreflang="es" href="https://example.com/es/page">
+            <link rel="icon" href="/favicon.ico">
+        </head>
+        </html>
+        """
+        parsed = parse_html(html, base_url="https://example.com/page")
+        stylesheets = [r for r in parsed.subresources if r.resource_type == "stylesheet"]
+        assert len(stylesheets) == 2
+
+        assert stylesheets[0] == SubresourceInfo(
+            url="https://example.com/css/main.css",
+            raw_url="/css/main.css",
+            tag="link",
+            attribute="href",
+            resource_type="stylesheet",
+            content_class="active",
+            descriptor=None,
+        )
+        assert stylesheets[0].is_active is True
+
+        assert stylesheets[1] == SubresourceInfo(
+            url="https://fonts.example.com/roboto.css",
+            raw_url="https://fonts.example.com/roboto.css",
+            tag="link",
+            attribute="href",
+            resource_type="stylesheet",
+            content_class="active",
+            descriptor=None,
+        )
+
+    def test_iframe_object_and_embed_subresources(self):
+        html = """
+        <div>
+            <iframe src="/embedded-frame.html" title="Frame"></iframe>
+            <object data="http://insecure.example.com/widget.swf" type="application/x-shockwave-flash"></object>
+            <embed src="/media/plugin.pdf" type="application/pdf">
+        </div>
+        """
+        parsed = parse_html(html, base_url="https://example.com")
+        active_res = parsed.active_subresources
+        assert len(active_res) == 3
+
+        assert active_res[0] == SubresourceInfo(
+            url="https://example.com/embedded-frame.html",
+            raw_url="/embedded-frame.html",
+            tag="iframe",
+            attribute="src",
+            resource_type="iframe",
+            content_class="active",
+        )
+        assert active_res[1] == SubresourceInfo(
+            url="http://insecure.example.com/widget.swf",
+            raw_url="http://insecure.example.com/widget.swf",
+            tag="object",
+            attribute="data",
+            resource_type="object",
+            content_class="active",
+        )
+        assert active_res[2] == SubresourceInfo(
+            url="https://example.com/media/plugin.pdf",
+            raw_url="/media/plugin.pdf",
+            tag="embed",
+            attribute="src",
+            resource_type="embed",
+            content_class="active",
+        )
+
+    def test_image_src_and_srcset_subresources(self):
+        html = """
+        <img src="/img/logo.png" alt="Logo">
+        <img src="/img/hero.jpg" srcset="/img/hero-1x.jpg 1x, /img/hero-2x.jpg 2x" alt="Hero">
+        <img data-src="/img/lazy.jpg" alt="Lazy without src">
+        """
+        parsed = parse_html(html, base_url="https://example.com")
+        img_subresources = [r for r in parsed.subresources if r.tag == "img"]
+
+        # Logo: 1 (src)
+        # Hero: 3 (1 src + 2 srcset candidates)
+        # Lazy: 0 (data-src must NOT be extracted into subresources)
+        assert len(img_subresources) == 4
+
+        # Verify logo
+        assert img_subresources[0] == SubresourceInfo(
+            url="https://example.com/img/logo.png",
+            raw_url="/img/logo.png",
+            tag="img",
+            attribute="src",
+            resource_type="image",
+            content_class="passive",
+            descriptor=None,
+        )
+        assert img_subresources[0].is_active is False
+
+        # Verify hero src
+        assert img_subresources[1] == SubresourceInfo(
+            url="https://example.com/img/hero.jpg",
+            raw_url="/img/hero.jpg",
+            tag="img",
+            attribute="src",
+            resource_type="image",
+            content_class="passive",
+            descriptor=None,
+        )
+
+        # Verify hero srcset candidates
+        assert img_subresources[2] == SubresourceInfo(
+            url="https://example.com/img/hero-1x.jpg",
+            raw_url="/img/hero-1x.jpg",
+            tag="img",
+            attribute="srcset",
+            resource_type="image",
+            content_class="passive",
+            descriptor="1x",
+        )
+        assert img_subresources[3] == SubresourceInfo(
+            url="https://example.com/img/hero-2x.jpg",
+            raw_url="/img/hero-2x.jpg",
+            tag="img",
+            attribute="srcset",
+            resource_type="image",
+            content_class="passive",
+            descriptor="2x",
+        )
+
+        # Verify ImageInfo compatibility
+        assert len(parsed.images) == 3
+        assert parsed.images[2].source_attribute == "data-src"
+
+    def test_video_and_audio_subresources(self):
+        html = """
+        <video src="/videos/clip.mp4" poster="/images/poster.jpg">
+            <source src="/videos/fallback.webm" type="video/webm">
+        </video>
+        <audio src="/audio/intro.mp3">
+            <source src="/audio/intro.ogg" type="audio/ogg">
+        </audio>
+        """
+        parsed = parse_html(html, base_url="https://example.com")
+        assert len(parsed.subresources) == 5
+
+        # video src
+        assert parsed.subresources[0] == SubresourceInfo(
+            url="https://example.com/videos/clip.mp4",
+            raw_url="/videos/clip.mp4",
+            tag="video",
+            attribute="src",
+            resource_type="video",
+            content_class="passive",
+        )
+        # video poster (resource_type="image")
+        assert parsed.subresources[1] == SubresourceInfo(
+            url="https://example.com/images/poster.jpg",
+            raw_url="/images/poster.jpg",
+            tag="video",
+            attribute="poster",
+            resource_type="image",
+            content_class="passive",
+        )
+        # source inside video
+        assert parsed.subresources[2] == SubresourceInfo(
+            url="https://example.com/videos/fallback.webm",
+            raw_url="/videos/fallback.webm",
+            tag="source",
+            attribute="src",
+            resource_type="video",
+            content_class="passive",
+        )
+        # audio src
+        assert parsed.subresources[3] == SubresourceInfo(
+            url="https://example.com/audio/intro.mp3",
+            raw_url="/audio/intro.mp3",
+            tag="audio",
+            attribute="src",
+            resource_type="audio",
+            content_class="passive",
+        )
+        # source inside audio
+        assert parsed.subresources[4] == SubresourceInfo(
+            url="https://example.com/audio/intro.ogg",
+            raw_url="/audio/intro.ogg",
+            tag="source",
+            attribute="src",
+            resource_type="audio",
+            content_class="passive",
+        )
+
+    def test_picture_context_subresources(self):
+        html = """
+        <picture>
+            <source srcset="/img/banner-wide.webp 1200w, /img/banner-medium.webp 800w" type="image/webp">
+            <source srcset="/img/banner-wide.jpg" type="image/jpeg">
+            <img src="/img/banner-fallback.jpg" alt="Banner">
+        </picture>
+        """
+        parsed = parse_html(html, base_url="https://example.com")
+        assert len(parsed.subresources) == 4
+
+        # source 1, candidate 1
+        assert parsed.subresources[0] == SubresourceInfo(
+            url="https://example.com/img/banner-wide.webp",
+            raw_url="/img/banner-wide.webp",
+            tag="source",
+            attribute="srcset",
+            resource_type="image",
+            content_class="passive",
+            descriptor="1200w",
+        )
+        # source 1, candidate 2
+        assert parsed.subresources[1] == SubresourceInfo(
+            url="https://example.com/img/banner-medium.webp",
+            raw_url="/img/banner-medium.webp",
+            tag="source",
+            attribute="srcset",
+            resource_type="image",
+            content_class="passive",
+            descriptor="800w",
+        )
+        # source 2, candidate 1
+        assert parsed.subresources[2] == SubresourceInfo(
+            url="https://example.com/img/banner-wide.jpg",
+            raw_url="/img/banner-wide.jpg",
+            tag="source",
+            attribute="srcset",
+            resource_type="image",
+            content_class="passive",
+            descriptor=None,
+        )
+        # img fallback
+        assert parsed.subresources[3] == SubresourceInfo(
+            url="https://example.com/img/banner-fallback.jpg",
+            raw_url="/img/banner-fallback.jpg",
+            tag="img",
+            attribute="src",
+            resource_type="image",
+            content_class="passive",
+            descriptor=None,
+        )
+
+    def test_base_href_resolution(self):
+        html = """
+        <html>
+        <head>
+            <base href="https://cdn.example.org/assets/">
+            <script src="app.js"></script>
+            <link rel="stylesheet" href="style.css">
+        </head>
+        <body>
+            <img src="logo.png">
+        </body>
+        </html>
+        """
+        parsed = parse_html(html, base_url="https://example.com/page")
+        assert parsed.subresources[0].url == "https://cdn.example.org/assets/app.js"
+        assert parsed.subresources[0].raw_url == "app.js"
+        assert parsed.subresources[1].url == "https://cdn.example.org/assets/style.css"
+        assert parsed.subresources[1].raw_url == "style.css"
+        assert parsed.subresources[2].url == "https://cdn.example.org/assets/logo.png"
+        assert parsed.subresources[2].raw_url == "logo.png"
+
+    def test_protocol_relative_subresources(self):
+        html = """
+        <script src="//cdn.example.com/lib.js"></script>
+        <link rel="stylesheet" href="//cdn.example.com/theme.css">
+        """
+        parsed = parse_html(html, base_url="https://example.com")
+        assert parsed.subresources[0].url == "https://cdn.example.com/lib.js"
+        assert parsed.subresources[0].raw_url == "//cdn.example.com/lib.js"
+        assert parsed.subresources[1].url == "https://cdn.example.com/theme.css"
+        assert parsed.subresources[1].raw_url == "//cdn.example.com/theme.css"
+
+    def test_active_and_passive_properties(self):
+        html = """
+        <script src="/script.js"></script>
+        <link rel="stylesheet" href="/style.css">
+        <iframe src="/frame.html"></iframe>
+        <img src="/pic.jpg">
+        <video src="/vid.mp4"></video>
+        <audio src="/sound.mp3"></audio>
+        """
+        parsed = parse_html(html, base_url="https://example.com")
+        assert len(parsed.subresources) == 6
+        assert len(parsed.active_subresources) == 3
+        assert len(parsed.passive_subresources) == 3
+        assert {r.resource_type for r in parsed.active_subresources} == {"script", "stylesheet", "iframe"}
+        assert {r.resource_type for r in parsed.passive_subresources} == {"image", "video", "audio"}

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import gzip
 import io
+import os
 import socket
 import ssl
 import time
@@ -186,6 +187,61 @@ def _read_response_body(response: urllib.response.addinfourl, max_size: int) -> 
     return b"".join(chunks)
 
 
+def resolve_trusted_ca_bundle() -> str | None:
+    """Resolve the path to the system or bundled Mozilla CA certificate store.
+
+    Checks SSL_CERT_FILE environment variable, certifi package, and bundled
+    pip._vendor.certifi package.
+    """
+    env_ca = os.environ.get("SSL_CERT_FILE")
+    if env_ca and os.path.isfile(env_ca):
+        return env_ca
+
+    try:
+        import certifi
+
+        where_path = certifi.where()
+        if os.path.isfile(where_path):
+            return where_path
+    except ImportError:
+        pass
+
+    try:
+        import pip._vendor.certifi as pip_certifi  # type: ignore[import-not-found]
+
+        where_path = pip_certifi.where()
+        if os.path.isfile(where_path):
+            return where_path
+    except ImportError:
+        pass
+
+    return None
+
+
+def create_crawler_ssl_context(*, verify_ssl: bool = True) -> ssl.SSLContext:
+    """Create a securely configured SSLContext for the SEO crawler.
+
+    When verify_ssl is True:
+    - Loads the trusted CA bundle (Mozilla root certificates via certifi).
+    - Loads local platform certificates (Windows Crypt32 root/enterprise store).
+    - Enforces CERT_REQUIRED and hostname verification without weakening TLS.
+
+    When verify_ssl is False:
+    - Creates an unverified context (CERT_NONE) only when explicitly configured.
+    """
+    if not verify_ssl:
+        return ssl._create_unverified_context()
+
+    cafile = resolve_trusted_ca_bundle()
+    context = ssl.create_default_context(cafile=cafile)
+    try:
+        context.load_default_certs()
+    except Exception:
+        pass
+
+    return context
+
+
 class HttpClient:
     """Production-grade HTTP client optimized for SEO crawling."""
 
@@ -209,11 +265,7 @@ class HttpClient:
         self.max_response_size = max_response_size
         self.default_headers = default_headers or {}
         self._extra_handlers = list(_extra_handlers) if _extra_handlers else []
-
-        if verify_ssl:
-            self._ssl_context = ssl.create_default_context()
-        else:
-            self._ssl_context = ssl._create_unverified_context()
+        self._ssl_context = create_crawler_ssl_context(verify_ssl=verify_ssl)
 
     def get(
         self,
@@ -404,7 +456,11 @@ class HttpClient:
         except urllib.error.URLError as err:
             elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
             reason_str = str(err.reason)
-            if isinstance(err.reason, ssl.SSLError) or "ssl" in reason_str.lower():
+            if (
+                isinstance(err.reason, ssl.SSLError)
+                or "ssl" in reason_str.lower()
+                or "certificate verify failed" in reason_str.lower()
+            ):
                 err_type = "SSLError"
             elif (
                 isinstance(err.reason, (TimeoutError, socket.timeout))
@@ -461,4 +517,6 @@ __all__ = [
     "HttpResponse",
     "RedirectRecord",
     "TrackingRedirectHandler",
+    "create_crawler_ssl_context",
+    "resolve_trusted_ca_bundle",
 ]

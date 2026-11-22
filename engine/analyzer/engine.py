@@ -18,6 +18,7 @@ from engine.storage.repositories import (
     LinkRepository,
     PageRepository,
     PageSeoMetadataRepository,
+    SubresourceRepository,
 )
 
 if TYPE_CHECKING:
@@ -56,17 +57,20 @@ class AnalysisEngine:
         page_repo = PageRepository(self.db)
         meta_repo = PageSeoMetadataRepository(self.db)
         link_repo = LinkRepository(self.db)
+        subresource_repo = SubresourceRepository(self.db)
 
         pages = page_repo.list_pages(audit_run_id)
         metadata_list = meta_repo.list_metadata_for_audit(audit_run_id)
         metadata_map = {m.page_id: m for m in metadata_list}
         links = link_repo.get_links_for_audit(audit_run_id)
+        subresources = subresource_repo.get_subresources_for_audit(audit_run_id)
 
         return AuditAnalysisContext(
             audit_run_id=audit_run_id,
             pages=pages,
             metadata_by_page_id=metadata_map,
             links=links,
+            subresources=subresources,
         )
 
     def run_analysis(

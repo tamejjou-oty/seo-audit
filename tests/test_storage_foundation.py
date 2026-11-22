@@ -34,6 +34,7 @@ from engine.storage.migrations import (
     compute_migration_checksum,
 )
 from engine.storage.schema_v1 import MIGRATION_V1
+from engine.storage.schema_v2 import MIGRATION_V2
 
 # =============================================================================
 # 1. Path Classification Tests
@@ -331,17 +332,25 @@ def test_migration_runner_applies_v1_schema() -> None:
     try:
         runner = MigrationRunner(db)
         applied = runner.migrate()
-        assert applied == [1]
+        assert applied == [1, 2]
 
         # Verify schema_migrations record
         with db.get_connection() as conn:
-            row = conn.execute(
+            row1 = conn.execute(
                 "SELECT version, name, checksum FROM schema_migrations WHERE version = 1;"
             ).fetchone()
-            assert row is not None
-            assert row["version"] == 1
-            assert row["name"] == "initial_schema"
-            assert row["checksum"] == MIGRATION_V1.checksum
+            assert row1 is not None
+            assert row1["version"] == 1
+            assert row1["name"] == "initial_schema"
+            assert row1["checksum"] == MIGRATION_V1.checksum
+
+            row2 = conn.execute(
+                "SELECT version, name, checksum FROM schema_migrations WHERE version = 2;"
+            ).fetchone()
+            assert row2 is not None
+            assert row2["version"] == 2
+            assert row2["name"] == "subresources_schema"
+            assert row2["checksum"] == MIGRATION_V2.checksum
 
         # Subsequent run is a no-op
         applied_again = runner.migrate()

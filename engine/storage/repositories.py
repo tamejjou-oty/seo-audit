@@ -24,6 +24,8 @@ from engine.storage.models import (
     PageRecord,
     PageSeoMetadata,
     Project,
+    SubresourceRecord,
+    is_eligible_subresource_url,
 )
 
 
@@ -894,6 +896,136 @@ class LinkRepository(_RepositoryBase):
             cursor = conn.execute(sql, (audit_run_id,))
             return cursor.rowcount
 
+    def list_links(
+        self,
+        audit_run_id: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        source_page_id: int | None = None,
+        target_page_id: int | None = None,
+        is_internal: bool | None = None,
+        is_nofollow: bool | None = None,
+        is_sponsored: bool | None = None,
+        is_ugc: bool | None = None,
+        search: str | None = None,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Query links for an audit run with SQL filtering and pagination.
+
+        Joins source and target page records to provide source_url, target_status_code,
+        and target_final_url while preserving links with uncrawled or external targets.
+
+        Returns:
+            tuple[list[dict[str, Any]], int]: (paginated_link_records, total_matching_count)
+        """
+        if not audit_run_id or not audit_run_id.strip():
+            raise ValueError("audit_run_id cannot be empty")
+
+        clean_audit_id = audit_run_id.strip()
+        conditions = ["l.audit_run_id = ?"]
+        params: list[Any] = [clean_audit_id]
+
+        if source_page_id is not None:
+            conditions.append("l.source_page_id = ?")
+            params.append(source_page_id)
+
+        if target_page_id is not None:
+            conditions.append("l.target_page_id = ?")
+            params.append(target_page_id)
+
+        if is_internal is not None:
+            conditions.append("l.is_internal = ?")
+            params.append(1 if is_internal else 0)
+
+        if is_nofollow is not None:
+            conditions.append("l.is_nofollow = ?")
+            params.append(1 if is_nofollow else 0)
+
+        if is_sponsored is not None:
+            conditions.append("l.is_sponsored = ?")
+            params.append(1 if is_sponsored else 0)
+
+        if is_ugc is not None:
+            conditions.append("l.is_ugc = ?")
+            params.append(1 if is_ugc else 0)
+
+        if search is not None:
+            clean_search = search.strip()
+            if clean_search:
+                pattern = f"%{clean_search}%"
+                conditions.append(
+                    "(l.url LIKE ? OR l.anchor_text LIKE ? OR l.raw_href LIKE ? OR sp.url LIKE ?)"
+                )
+                params.extend([pattern, pattern, pattern, pattern])
+
+        where_clause = " AND ".join(conditions)
+
+        count_sql = f"""
+            SELECT COUNT(*)
+            FROM links l
+            LEFT JOIN pages sp ON sp.id = l.source_page_id AND sp.audit_run_id = l.audit_run_id
+            LEFT JOIN pages tp ON tp.id = l.target_page_id AND tp.audit_run_id = l.audit_run_id
+            WHERE {where_clause};
+        """
+
+        select_sql = f"""
+            SELECT
+                l.id,
+                l.audit_run_id,
+                l.source_page_id,
+                sp.url AS source_url,
+                l.target_page_id,
+                l.url AS target_url,
+                l.raw_href,
+                l.anchor_text,
+                l.rel,
+                l.target_attr,
+                l.is_internal,
+                l.is_nofollow,
+                l.is_sponsored,
+                l.is_ugc,
+                tp.status_code AS target_status_code,
+                tp.final_url AS target_final_url
+            FROM links l
+            LEFT JOIN pages sp ON sp.id = l.source_page_id AND sp.audit_run_id = l.audit_run_id
+            LEFT JOIN pages tp ON tp.id = l.target_page_id AND tp.audit_run_id = l.audit_run_id
+            WHERE {where_clause}
+            ORDER BY l.id ASC
+            LIMIT ? OFFSET ?;
+        """
+
+        safe_limit = max(1, limit)
+        safe_offset = max(0, offset)
+
+        with self._read_conn() as conn:
+            total = int(conn.execute(count_sql, tuple(params)).fetchone()[0])
+            rows = conn.execute(select_sql, tuple(params + [safe_limit, safe_offset])).fetchall()
+
+            link_records = [
+                {
+                    "id": r[0],
+                    "audit_run_id": r[1],
+                    "source_page_id": r[2],
+                    "source_url": r[3] or "",
+                    "target_page_id": r[4],
+                    "url": r[5],
+                    "target_url": r[5],
+                    "raw_href": r[6],
+                    "anchor_text": r[7],
+                    "rel": r[8],
+                    "target_attr": r[9],
+                    "is_internal": bool(r[10]),
+                    "is_nofollow": bool(r[11]),
+                    "is_sponsored": bool(r[12]),
+                    "is_ugc": bool(r[13]),
+                    "target_status_code": r[14],
+                    "target_final_url": r[15],
+                }
+                for r in rows
+            ]
+
+        return link_records, total
+
 
 class IssueRepository(_RepositoryBase):
     """Repository managing SEO diagnostic findings and issue violations."""
@@ -1082,4 +1214,193 @@ class IssueRepository(_RepositoryBase):
         sql = f"SELECT COUNT(*) FROM issues WHERE {' AND '.join(conditions)};"
         with self._read_conn() as conn:
             return int(conn.execute(sql, tuple(params_list)).fetchone()[0])
+
+
+class SubresourceRepository(_RepositoryBase):
+    """Repository managing SubresourceRecord persistence and queries."""
+
+    def insert_subresource(self, subresource: SubresourceRecord) -> SubresourceRecord:
+        """Insert a single subresource record. Skips invalid/ineligible URLs."""
+        if not subresource.audit_run_id.strip():
+            raise ValueError("audit_run_id cannot be empty")
+        if not subresource.url.strip():
+            raise ValueError("url cannot be empty")
+        if not is_eligible_subresource_url(subresource.url):
+            return subresource
+
+        sql = """
+        INSERT OR IGNORE INTO subresources (
+            audit_run_id, page_id, url, raw_url, tag, attribute,
+            resource_type, content_class, descriptor
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+
+        with self._write_conn() as conn:
+            cursor = conn.execute(
+                sql,
+                (
+                    subresource.audit_run_id,
+                    subresource.page_id,
+                    subresource.url,
+                    subresource.raw_url,
+                    subresource.tag,
+                    subresource.attribute,
+                    subresource.resource_type,
+                    subresource.content_class,
+                    subresource.descriptor,
+                ),
+            )
+            if cursor.rowcount > 0 and cursor.lastrowid:
+                subresource.id = cursor.lastrowid
+
+        return subresource
+
+    def insert_subresources_bulk(
+        self, subresources: Sequence[SubresourceRecord]
+    ) -> list[SubresourceRecord]:
+        """Bulk insert subresources inside a single transaction.
+
+        Deduplicates identical references via unique index and skips ineligible URLs.
+        Sets subresource.id on newly inserted records.
+        """
+        if not subresources:
+            return []
+
+        sql = """
+        INSERT OR IGNORE INTO subresources (
+            audit_run_id, page_id, url, raw_url, tag, attribute,
+            resource_type, content_class, descriptor
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """
+
+        inserted: list[SubresourceRecord] = []
+        with self._write_conn() as conn:
+            for sub in subresources:
+                if not sub.audit_run_id.strip():
+                    raise ValueError("audit_run_id cannot be empty")
+                if not sub.url.strip():
+                    raise ValueError("url cannot be empty")
+                if not is_eligible_subresource_url(sub.url):
+                    continue
+
+                cursor = conn.execute(
+                    sql,
+                    (
+                        sub.audit_run_id,
+                        sub.page_id,
+                        sub.url,
+                        sub.raw_url,
+                        sub.tag,
+                        sub.attribute,
+                        sub.resource_type,
+                        sub.content_class,
+                        sub.descriptor,
+                    ),
+                )
+                if cursor.rowcount > 0 and cursor.lastrowid:
+                    sub.id = cursor.lastrowid
+                    inserted.append(sub)
+
+        return inserted
+
+    def get_subresources_by_page(
+        self,
+        page_id: int,
+        *,
+        resource_type: str | None = None,
+        content_class: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[SubresourceRecord]:
+        """Retrieve all subresources associated with a specific page_id."""
+        conditions = ["page_id = ?"]
+        params: list[Any] = [page_id]
+
+        if resource_type is not None:
+            conditions.append("resource_type = ?")
+            params.append(resource_type.strip().lower())
+
+        if content_class is not None:
+            conditions.append("content_class = ?")
+            params.append(content_class.strip().lower())
+
+        where_clause = " AND ".join(conditions)
+        if limit is not None:
+            sql = f"SELECT * FROM subresources WHERE {where_clause} ORDER BY id ASC LIMIT ? OFFSET ?;"
+            params.extend([max(0, limit), max(0, offset)])
+        else:
+            sql = f"SELECT * FROM subresources WHERE {where_clause} ORDER BY id ASC;"
+
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+            return [SubresourceRecord.from_row(r) for r in rows]
+
+    def get_subresources_for_audit(
+        self,
+        audit_run_id: str,
+        *,
+        resource_type: str | None = None,
+        content_class: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[SubresourceRecord]:
+        """Retrieve all subresources belonging to an audit run (single query, avoiding N+1)."""
+        if not audit_run_id or not audit_run_id.strip():
+            raise ValueError("audit_run_id cannot be empty")
+
+        clean_audit_id = audit_run_id.strip()
+        conditions = ["audit_run_id = ?"]
+        params: list[Any] = [clean_audit_id]
+
+        if resource_type is not None:
+            conditions.append("resource_type = ?")
+            params.append(resource_type.strip().lower())
+
+        if content_class is not None:
+            conditions.append("content_class = ?")
+            params.append(content_class.strip().lower())
+
+        where_clause = " AND ".join(conditions)
+        if limit is not None:
+            sql = f"SELECT * FROM subresources WHERE {where_clause} ORDER BY id ASC LIMIT ? OFFSET ?;"
+            params.extend([max(0, limit), max(0, offset)])
+        else:
+            sql = f"SELECT * FROM subresources WHERE {where_clause} ORDER BY id ASC;"
+
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, tuple(params)).fetchall()
+            return [SubresourceRecord.from_row(r) for r in rows]
+
+    def count_subresources(
+        self,
+        audit_run_id: str,
+        *,
+        resource_type: str | None = None,
+        content_class: str | None = None,
+        page_id: int | None = None,
+    ) -> int:
+        """Count total subresources recorded for an audit run."""
+        if not audit_run_id or not audit_run_id.strip():
+            raise ValueError("audit_run_id cannot be empty")
+
+        conditions = ["audit_run_id = ?"]
+        params: list[Any] = [audit_run_id.strip()]
+
+        if page_id is not None:
+            conditions.append("page_id = ?")
+            params.append(page_id)
+
+        if resource_type is not None:
+            conditions.append("resource_type = ?")
+            params.append(resource_type.strip().lower())
+
+        if content_class is not None:
+            conditions.append("content_class = ?")
+            params.append(content_class.strip().lower())
+
+        where_clause = " AND ".join(conditions)
+        sql = f"SELECT COUNT(*) FROM subresources WHERE {where_clause};"
+
+        with self._read_conn() as conn:
+            return int(conn.execute(sql, tuple(params)).fetchone()[0])
 

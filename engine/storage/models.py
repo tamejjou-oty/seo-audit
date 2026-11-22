@@ -18,11 +18,12 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Mapping
 
+from engine.common.url_utils import is_valid_url
 from engine.crawler.crawler import CrawlConfig, CrawlStats
 
 if TYPE_CHECKING:
     from engine.crawler.crawler import CrawledPage
-    from engine.crawler.html_parser import LinkInfo, ParsedHtml
+    from engine.crawler.html_parser import LinkInfo, ParsedHtml, SubresourceInfo
 
 
 def _now_utc() -> str:
@@ -633,4 +634,82 @@ class IssueRecord:
             message=str(data["message"]),
             details=details,
             created_at=str(data.get("created_at", "")),
+        )
+
+
+def is_eligible_subresource_url(url: str) -> bool:
+    """Check if a subresource URL is an eligible, network-addressable HTTP(S) URL.
+
+    Excludes data:, blob:, javascript:, relative fallbacks, and invalid schemes.
+    """
+    if not isinstance(url, str) or not url.strip():
+        return False
+    return is_valid_url(url.strip())
+
+
+@dataclass(slots=True)
+class SubresourceRecord:
+    """Represents an embedded subresource stored in the subresources table."""
+
+    audit_run_id: str
+    page_id: int
+    url: str
+    raw_url: str
+    tag: str
+    attribute: str
+    resource_type: str
+    content_class: str
+    id: int | None = None
+    descriptor: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert subresource record to a dictionary."""
+        return {
+            "id": self.id,
+            "audit_run_id": self.audit_run_id,
+            "page_id": self.page_id,
+            "url": self.url,
+            "raw_url": self.raw_url,
+            "tag": self.tag,
+            "attribute": self.attribute,
+            "resource_type": self.resource_type,
+            "content_class": self.content_class,
+            "descriptor": self.descriptor,
+        }
+
+    @classmethod
+    def from_row(cls, row: Mapping[str, Any] | Any) -> SubresourceRecord:
+        """Construct SubresourceRecord from a database row or dictionary."""
+        data = dict(row)
+        return cls(
+            id=int(data["id"]) if data.get("id") is not None else None,
+            audit_run_id=str(data["audit_run_id"]),
+            page_id=int(data["page_id"]),
+            url=str(data["url"]),
+            raw_url=str(data["raw_url"]),
+            tag=str(data["tag"]),
+            attribute=str(data["attribute"]),
+            resource_type=str(data["resource_type"]),
+            content_class=str(data["content_class"]),
+            descriptor=str(data["descriptor"]) if data.get("descriptor") is not None else None,
+        )
+
+    @classmethod
+    def from_subresource_info(
+        cls,
+        audit_run_id: str,
+        page_id: int,
+        subresource: SubresourceInfo,
+    ) -> SubresourceRecord:
+        """Construct SubresourceRecord from a parser SubresourceInfo instance."""
+        return cls(
+            audit_run_id=audit_run_id,
+            page_id=page_id,
+            url=subresource.url,
+            raw_url=subresource.raw_url,
+            tag=subresource.tag,
+            attribute=subresource.attribute,
+            resource_type=subresource.resource_type,
+            content_class=subresource.content_class,
+            descriptor=subresource.descriptor,
         )

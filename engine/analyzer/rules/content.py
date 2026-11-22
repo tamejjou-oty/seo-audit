@@ -42,7 +42,6 @@ class H1MissingRule(BaseRule):
                 )
         return findings
 
-
 class H1MultipleRule(BaseRule):
     """Flags HTML pages with more than one <h1> heading."""
 
@@ -74,7 +73,6 @@ class H1MultipleRule(BaseRule):
                 )
         return findings
 
-
 class TitleEmptyRule(BaseRule):
     """Flags HTML pages where <title> exists but contains only whitespace."""
 
@@ -100,7 +98,6 @@ class TitleEmptyRule(BaseRule):
                     )
                 )
         return findings
-
 
 class TitleDuplicateRule(BaseRule):
     """Flags pages sharing duplicate title tags across the site."""
@@ -340,6 +337,47 @@ class LanguageMissingRule(BaseRule):
                         message="Page <html> element is missing a 'lang' attribute",
                         page_id=page.id,
                         affected_url=page.url,
+                    )
+                )
+        return findings
+
+class OversizedHtmlRule(BaseRule):
+    """Flags successfully crawled HTML pages whose uncompressed body exceeds the threshold."""
+
+    code = "oversized_html"
+    name = "Oversized HTML Document"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "HTML document exceeds recommended size threshold, which can "
+        "increase download, parsing, and rendering costs."
+    )
+
+    def __init__(self, max_size_bytes: int = 1_000_000) -> None:
+        self.max_size_bytes = max_size_bytes
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.pages:
+            if not (page.is_html and page.success and page.status_code == 200):
+                continue
+            if page.content_length > self.max_size_bytes:
+                content_length_kb = round(page.content_length / 1024.0, 1)
+                max_size_kb = round(self.max_size_bytes / 1024.0, 1)
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="HTML document exceeds the recommended size threshold.",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "content_length_bytes": page.content_length,
+                            "content_length_kb": content_length_kb,
+                            "max_size_bytes": self.max_size_bytes,
+                            "max_size_kb": max_size_kb,
+                        },
                     )
                 )
         return findings

@@ -77,6 +77,7 @@ class ImageInfo:
     loading: str | None = None
     width: str | None = None
     height: str | None = None
+    source_attribute: str | None = None
 
     @property
     def is_missing_alt(self) -> bool:
@@ -112,6 +113,82 @@ class HreflangInfo:
     href: str
 
 
+@dataclass(frozen=True, slots=True)
+class SubresourceInfo:
+    """Represents an embedded subresource reference extracted from HTML."""
+
+    url: str
+    raw_url: str
+    tag: str
+    attribute: str
+    resource_type: str
+    content_class: str
+    descriptor: str | None = None
+
+    @property
+    def is_active(self) -> bool:
+        """True if the subresource belongs to the active mixed content classification."""
+        return self.content_class == "active"
+
+
+def parse_srcset(srcset_str: str) -> list[tuple[str, str | None]]:
+    """Parse an HTML srcset attribute into a list of (url, descriptor) tuples.
+
+    Handles whitespace variations, width/density descriptors (e.g. '1x', '2x', '640w'),
+    and Data URLs containing commas in their payload.
+    """
+    candidates: list[tuple[str, str | None]] = []
+    if not srcset_str or not srcset_str.strip():
+        return candidates
+
+    pos = 0
+    n = len(srcset_str)
+
+    while pos < n:
+        # Skip leading whitespace and commas
+        while pos < n and (srcset_str[pos].isspace() or srcset_str[pos] == ","):
+            pos += 1
+        if pos >= n:
+            break
+
+        # Collect characters until whitespace as candidate URL
+        url_start = pos
+        while pos < n and not srcset_str[pos].isspace():
+            pos += 1
+        raw_token = srcset_str[url_start:pos]
+
+        # If token ends with comma, there is no descriptor
+        if raw_token.endswith(","):
+            url = raw_token.rstrip(",")
+            if url:
+                candidates.append((url, None))
+            continue
+
+        url = raw_token
+
+        # Collect descriptor tokens until comma or end
+        while pos < n and srcset_str[pos].isspace():
+            pos += 1
+
+        descriptor: str | None = None
+        if pos < n and srcset_str[pos] != ",":
+            desc_start = pos
+            while pos < n and srcset_str[pos] != ",":
+                pos += 1
+            desc_val = srcset_str[desc_start:pos].strip()
+            if desc_val:
+                descriptor = desc_val
+
+        # Skip comma
+        if pos < n and srcset_str[pos] == ",":
+            pos += 1
+
+        if url:
+            candidates.append((url, descriptor))
+
+    return candidates
+
+
 @dataclass(slots=True)
 class ParsedHtml:
     """Comprehensive structured extraction result from an HTML document."""
@@ -133,6 +210,7 @@ class ParsedHtml:
     open_graph: dict[str, str] = field(default_factory=dict)
     twitter_card: dict[str, str] = field(default_factory=dict)
     text_content: str = ""
+    subresources: list[SubresourceInfo] = field(default_factory=list)
 
     @property
     def title(self) -> str | None:
@@ -190,6 +268,16 @@ class ParsedHtml:
         return [img for img in self.images if img.is_missing_alt]
 
     @property
+    def active_subresources(self) -> list[SubresourceInfo]:
+        """All extracted subresources classified as active mixed content."""
+        return [res for res in self.subresources if res.is_active]
+
+    @property
+    def passive_subresources(self) -> list[SubresourceInfo]:
+        """All extracted subresources classified as passive mixed content."""
+        return [res for res in self.subresources if not res.is_active]
+
+    @property
     def word_count(self) -> int:
         """Word count of the visible text content."""
         return len(self.text_content.split())
@@ -206,6 +294,7 @@ class SeoHtmlParser(HTMLParser):
 
         # State tracking
         self._ignored_depth = 0
+        self._media_context_stack: list[str] = []
         self._in_title = False
         self._title_parts: list[str] = []
         self._current_heading: tuple[int, list[str]] | None = None
@@ -228,9 +317,53 @@ class SeoHtmlParser(HTMLParser):
         self.hreflangs: list[HreflangInfo] = []
         self.open_graph: dict[str, str] = {}
         self.twitter_card: dict[str, str] = {}
+        self.subresources: list[SubresourceInfo] = []
+
+    def _add_subresource(
+        self,
+        raw_url: str,
+        tag: str,
+        attribute: str,
+        resource_type: str,
+        content_class: str,
+        descriptor: str | None = None,
+    ) -> None:
+        raw_cleaned = raw_url.strip()
+        if not raw_cleaned:
+            return
+        resolved = resolve_url(self.effective_base_url, raw_cleaned) or raw_cleaned
+        self.subresources.append(
+            SubresourceInfo(
+                url=resolved,
+                raw_url=raw_cleaned,
+                tag=tag,
+                attribute=attribute,
+                resource_type=resource_type,
+                content_class=content_class,
+                descriptor=descriptor,
+            )
+        )
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag_lower = tag.lower()
+
+        # Handle <script src="..."> before ignoring inner script content
+        if tag_lower == "script":
+            if self._ignored_depth == 0:
+                for k, v in attrs:
+                    if k.lower() == "src" and v:
+                        raw_src = v.strip()
+                        if raw_src:
+                            self._add_subresource(
+                                raw_url=raw_src,
+                                tag="script",
+                                attribute="src",
+                                resource_type="script",
+                                content_class="active",
+                            )
+                        break
+            self._ignored_depth += 1
+            return
 
         # Handle ignored container elements
         if tag_lower in IGNORED_TAGS:
@@ -247,6 +380,10 @@ class SeoHtmlParser(HTMLParser):
         attrs_dict: dict[str, str] = {
             k.lower(): (v.strip() if v is not None else "") for k, v in attrs
         }
+
+        # Track media containers: <picture>, <video>, <audio>
+        if tag_lower in ("picture", "video", "audio"):
+            self._media_context_stack.append(tag_lower)
 
         # <html lang="...">
         if tag_lower == "html" and not self.lang:
@@ -310,6 +447,113 @@ class SeoHtmlParser(HTMLParser):
             self._handle_image_tag(attrs_dict, raw_attrs=attrs)
             return
 
+        # <iframe>
+        if tag_lower == "iframe":
+            src_val = attrs_dict.get("src")
+            if src_val:
+                self._add_subresource(
+                    raw_url=src_val,
+                    tag="iframe",
+                    attribute="src",
+                    resource_type="iframe",
+                    content_class="active",
+                )
+            return
+
+        # <object>
+        if tag_lower == "object":
+            data_val = attrs_dict.get("data")
+            if data_val:
+                self._add_subresource(
+                    raw_url=data_val,
+                    tag="object",
+                    attribute="data",
+                    resource_type="object",
+                    content_class="active",
+                )
+            return
+
+        # <embed>
+        if tag_lower == "embed":
+            src_val = attrs_dict.get("src")
+            if src_val:
+                self._add_subresource(
+                    raw_url=src_val,
+                    tag="embed",
+                    attribute="src",
+                    resource_type="embed",
+                    content_class="active",
+                )
+            return
+
+        # <video>
+        if tag_lower == "video":
+            src_val = attrs_dict.get("src")
+            if src_val:
+                self._add_subresource(
+                    raw_url=src_val,
+                    tag="video",
+                    attribute="src",
+                    resource_type="video",
+                    content_class="passive",
+                )
+            poster_val = attrs_dict.get("poster")
+            if poster_val:
+                self._add_subresource(
+                    raw_url=poster_val,
+                    tag="video",
+                    attribute="poster",
+                    resource_type="image",
+                    content_class="passive",
+                )
+            return
+
+        # <audio>
+        if tag_lower == "audio":
+            src_val = attrs_dict.get("src")
+            if src_val:
+                self._add_subresource(
+                    raw_url=src_val,
+                    tag="audio",
+                    attribute="src",
+                    resource_type="audio",
+                    content_class="passive",
+                )
+            return
+
+        # <source>
+        if tag_lower == "source":
+            media_ctx = self._media_context_stack[-1] if self._media_context_stack else None
+            if media_ctx == "video":
+                res_type = "video"
+            elif media_ctx == "audio":
+                res_type = "audio"
+            else:
+                res_type = "image"
+
+            src_val = attrs_dict.get("src")
+            if src_val:
+                self._add_subresource(
+                    raw_url=src_val,
+                    tag="source",
+                    attribute="src",
+                    resource_type=res_type,
+                    content_class="passive",
+                )
+            srcset_val = attrs_dict.get("srcset")
+            if srcset_val:
+                candidates = parse_srcset(srcset_val)
+                for cand_url, desc in candidates:
+                    self._add_subresource(
+                        raw_url=cand_url,
+                        tag="source",
+                        attribute="srcset",
+                        resource_type=res_type,
+                        content_class="passive",
+                        descriptor=desc,
+                    )
+            return
+
     def handle_endtag(self, tag: str) -> None:
         tag_lower = tag.lower()
 
@@ -318,6 +562,14 @@ class SeoHtmlParser(HTMLParser):
             return
 
         if self._ignored_depth > 0:
+            return
+
+        # Pop media containers when closed
+        if tag_lower in ("picture", "video", "audio"):
+            while tag_lower in self._media_context_stack:
+                popped = self._media_context_stack.pop()
+                if popped == tag_lower:
+                    break
             return
 
         if tag_lower == "title" and self._in_title:
@@ -415,12 +667,34 @@ class SeoHtmlParser(HTMLParser):
             resolved_href = resolve_url(self.effective_base_url, href) or href
             self.hreflangs.append(HreflangInfo(lang=hreflang, href=resolved_href))
 
+        # Stylesheet subresource
+        if "stylesheet" in rel_tokens:
+            self._add_subresource(
+                raw_url=href,
+                tag="link",
+                attribute="href",
+                resource_type="stylesheet",
+                content_class="active",
+            )
+
     def _handle_image_tag(
         self,
         attrs: dict[str, str],
         raw_attrs: list[tuple[str, str | None]],
     ) -> None:
-        raw_src = attrs.get("src") or attrs.get("data-src") or ""
+        src_val = attrs.get("src")
+        data_src_val = attrs.get("data-src")
+
+        if src_val:
+            raw_src = src_val
+            source_attribute = "src"
+        elif data_src_val:
+            raw_src = data_src_val
+            source_attribute = "data-src"
+        else:
+            raw_src = ""
+            source_attribute = None
+
         resolved_src = (
             resolve_url(self.effective_base_url, raw_src) or raw_src if raw_src else ""
         )
@@ -440,8 +714,33 @@ class SeoHtmlParser(HTMLParser):
             loading=attrs.get("loading"),
             width=attrs.get("width"),
             height=attrs.get("height"),
+            source_attribute=source_attribute,
         )
         self.images.append(img_info)
+
+        # Subresource tracking for actual src
+        if src_val:
+            self._add_subresource(
+                raw_url=src_val,
+                tag="img",
+                attribute="src",
+                resource_type="image",
+                content_class="passive",
+            )
+
+        # Subresource tracking for srcset candidates
+        srcset_val = attrs.get("srcset")
+        if srcset_val:
+            candidates = parse_srcset(srcset_val)
+            for cand_url, desc in candidates:
+                self._add_subresource(
+                    raw_url=cand_url,
+                    tag="img",
+                    attribute="srcset",
+                    resource_type="image",
+                    content_class="passive",
+                    descriptor=desc,
+                )
 
         if self._current_link is not None and alt_val:
             self._current_link["img_alts"].append(alt_val.strip())
@@ -527,6 +826,7 @@ class SeoHtmlParser(HTMLParser):
             open_graph=self.open_graph,
             twitter_card=self.twitter_card,
             text_content=full_text,
+            subresources=self.subresources,
         )
 
 
@@ -579,5 +879,7 @@ __all__ = [
     "LinkInfo",
     "ParsedHtml",
     "SeoHtmlParser",
+    "SubresourceInfo",
     "parse_html",
+    "parse_srcset",
 ]

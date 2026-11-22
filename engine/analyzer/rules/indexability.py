@@ -6,7 +6,7 @@ and canonical link configurations.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from engine.analyzer.base import BaseRule
 from engine.analyzer.models import Finding, IssueCategory, IssueSeverity
@@ -107,6 +107,82 @@ class NoindexDirectiveRule(BaseRule):
                             },
                         )
                     )
+        return findings
+
+
+class XRobotsTagNoindexRule(BaseRule):
+    """Flags pages or resources whose HTTP X-Robots-Tag response header specifies noindex or none."""
+
+    code = "x_robots_noindex"
+    name = "X-Robots-Tag Noindex Header Detected"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "HTTP X-Robots-Tag response header contains a noindex or none directive, "
+        "which can prevent search engines from indexing the resource."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.pages:
+            if not page.headers:
+                continue
+
+            # Case-insensitive header lookup
+            raw_header = None
+            for k, v in page.headers.items():
+                if k.lower() == "x-robots-tag":
+                    raw_header = v
+                    break
+
+            if not raw_header:
+                continue
+
+            matched_directives: list[str] = []
+            matched_uas: list[str] = []
+
+            lines = raw_header if isinstance(raw_header, (list, tuple)) else [str(raw_header)]
+            for line in lines:
+                for chunk in line.split(","):
+                    chunk = chunk.strip()
+                    if not chunk:
+                        continue
+                    if ":" in chunk:
+                        ua_part, dir_part = chunk.split(":", 1)
+                        ua = ua_part.strip()
+                        directive = dir_part.strip().lower()
+                    else:
+                        ua = None
+                        directive = chunk.lower()
+
+                    if directive in ("noindex", "none"):
+                        matched_directives.append(chunk)
+                        if ua and ua not in matched_uas:
+                            matched_uas.append(ua)
+
+            if matched_directives:
+                serialized_header = (
+                    ", ".join(str(item) for item in raw_header)
+                    if isinstance(raw_header, (list, tuple))
+                    else str(raw_header)
+                )
+                details: dict[str, Any] = {
+                    "x_robots_tag": serialized_header,
+                    "matched_directives": matched_directives,
+                    "header_source": "HTTP Response Header",
+                    "user_agents": matched_uas,
+                }
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="HTTP X-Robots-Tag header contains a noindex directive.",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details=details,
+                    )
+                )
         return findings
 
 

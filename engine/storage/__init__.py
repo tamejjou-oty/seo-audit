@@ -29,6 +29,8 @@ from engine.storage.models import (
     PageRecord,
     PageSeoMetadata,
     Project,
+    SubresourceRecord,
+    is_eligible_subresource_url,
 )
 from engine.storage.repositories import (
     AuditRunRepository,
@@ -37,8 +39,10 @@ from engine.storage.repositories import (
     PageRepository,
     PageSeoMetadataRepository,
     ProjectRepository,
+    SubresourceRepository,
 )
 from engine.storage.schema_v1 import ALL_MIGRATIONS, MIGRATION_V1
+from engine.storage.schema_v2 import MIGRATION_V2
 
 __all__ = [
     "ALL_MIGRATIONS",
@@ -54,6 +58,7 @@ __all__ = [
     "LinkRecord",
     "LinkRepository",
     "MIGRATION_V1",
+    "MIGRATION_V2",
     "Migration",
     "MigrationError",
     "MigrationIntegrityError",
@@ -67,6 +72,9 @@ __all__ = [
     "ProjectRepository",
     "SQLiteFeatureError",
     "StoragePersistenceError",
+    "SubresourceRecord",
+    "SubresourceRepository",
     "classify_database_path",
     "compute_migration_checksum",
+    "is_eligible_subresource_url",
 ]

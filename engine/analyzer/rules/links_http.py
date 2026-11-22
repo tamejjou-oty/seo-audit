@@ -6,7 +6,7 @@ redirect chains (>1 hop), and pages returning HTTP error codes.
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from engine.analyzer.base import BaseRule
 from engine.analyzer.models import Finding, IssueCategory, IssueSeverity
@@ -126,6 +126,75 @@ class InternalLinkRedirectRule(BaseRule):
                                 },
                             )
                         )
+        return findings
+
+
+class InsecureInternalLinkRule(BaseRule):
+    """Flags internal hyperlinks on HTTPS pages that point to unencrypted HTTP targets."""
+
+    code = "insecure_internal_link"
+    name = "Insecure Internal Link"
+    category = IssueCategory.LINKS
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Internal link on an HTTPS page points to an unencrypted HTTP URL instead of HTTPS."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        seen: set[tuple[int, str]] = set()
+
+        for link in context.internal_links:
+            source_page = context.pages_by_id.get(link.source_page_id)
+            if source_page is None:
+                continue
+
+            source_effective_url = source_page.final_url or source_page.url
+            if not source_effective_url.lower().startswith("https://"):
+                continue
+
+            target_url_lower = link.url.lower()
+            if not target_url_lower.startswith("http://"):
+                continue
+
+            dedup_key = (link.source_page_id, link.url)
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+
+            target_page = None
+            if link.target_page_id is not None:
+                target_page = context.pages_by_id.get(link.target_page_id)
+            if target_page is None:
+                target_page = (
+                    context.pages_by_url.get(link.url)
+                    or context.pages_by_final_url.get(link.url)
+                )
+
+            details: dict[str, Any] = {
+                "target_url": link.url,
+                "raw_href": link.raw_href,
+                "anchor_text": link.anchor_text,
+                "source_url": source_page.url,
+            }
+            if target_page is not None:
+                details["target_status"] = target_page.status_code
+                if target_page.final_url:
+                    details["target_final_url"] = target_page.final_url
+
+            msg = f"Insecure internal link to '{link.url}' on HTTPS page"
+            findings.append(
+                Finding(
+                    code=self.code,
+                    category=self.category,
+                    severity=self.default_severity,
+                    message=msg,
+                    page_id=link.source_page_id,
+                    affected_url=source_page.url,
+                    details=details,
+                )
+            )
+
         return findings
 
 

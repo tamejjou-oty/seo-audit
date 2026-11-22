@@ -13,7 +13,13 @@ from enum import StrEnum
 from functools import cached_property
 from typing import Any
 
-from engine.storage.models import IssueRecord, LinkRecord, PageRecord, PageSeoMetadata
+from engine.storage.models import (
+    IssueRecord,
+    LinkRecord,
+    PageRecord,
+    PageSeoMetadata,
+    SubresourceRecord,
+)
 
 
 class IssueSeverity(StrEnum):
@@ -103,6 +109,7 @@ class AuditAnalysisContext:
     pages: list[PageRecord] = field(default_factory=list)
     metadata_by_page_id: dict[int, PageSeoMetadata] = field(default_factory=dict)
     links: list[LinkRecord] = field(default_factory=list)
+    subresources: list[SubresourceRecord] = field(default_factory=list)
 
     @cached_property
     def pages_by_id(self) -> dict[int, PageRecord]:
@@ -136,3 +143,21 @@ class AuditAnalysisContext:
         for lk in self.links:
             mapping[lk.source_page_id].append(lk)
         return dict(mapping)
+
+    @cached_property
+    def subresources_by_page_id(self) -> dict[int, list[SubresourceRecord]]:
+        """Lookup of subresources grouped by page_id."""
+        mapping: dict[int, list[SubresourceRecord]] = defaultdict(list)
+        for sub in self.subresources:
+            mapping[sub.page_id].append(sub)
+        return dict(mapping)
+
+    @cached_property
+    def active_subresources(self) -> list[SubresourceRecord]:
+        """All subresources classified as active mixed content."""
+        return [sub for sub in self.subresources if sub.content_class == "active"]
+
+    @cached_property
+    def passive_subresources(self) -> list[SubresourceRecord]:
+        """All subresources classified as passive mixed content."""
+        return [sub for sub in self.subresources if sub.content_class == "passive"]

@@ -212,4 +212,11 @@ MIGRATION_V1: Final[Migration] = Migration.create(
     statements=_V1_STATEMENTS,
 )
 
-ALL_MIGRATIONS: Final[tuple[Migration, ...]] = (MIGRATION_V1,)
+
+def _get_all_migrations() -> tuple[Migration, ...]:
+    from engine.storage.schema_v2 import MIGRATION_V2
+
+    return (MIGRATION_V1, MIGRATION_V2)
+
+
+ALL_MIGRATIONS: Final[tuple[Migration, ...]] = _get_all_migrations()

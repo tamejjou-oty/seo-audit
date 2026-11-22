@@ -92,3 +92,64 @@ class ImageEmptyAltRule(BaseRule):
                         )
                     )
         return findings
+
+
+class InsecureImageRule(BaseRule):
+    """Flags insecure image references loaded through the HTML src attribute on HTTPS pages."""
+
+    code = "insecure_image"
+    name = "Insecure Image"
+    category = IssueCategory.IMAGES
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "An image is referenced over an unencrypted HTTP URL on an HTTPS page."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        seen: set[tuple[int, str]] = set()
+
+        for page in context.html_pages:
+            if page.id is None:
+                continue
+
+            source_effective_url = page.final_url or page.url
+            if not source_effective_url.lower().startswith("https://"):
+                continue
+
+            meta = context.metadata_by_page_id.get(page.id)
+            if meta is None or not meta.images:
+                continue
+
+            for img in meta.images:
+                if img.get("source_attribute") != "src":
+                    continue
+
+                src_url = (img.get("src") or "").strip()
+                if not src_url.lower().startswith("http://"):
+                    continue
+
+                dedup_key = (page.id, src_url)
+                if dedup_key in seen:
+                    continue
+                seen.add(dedup_key)
+
+                details = {
+                    "image_url": src_url,
+                    "raw_src": img.get("raw_src", ""),
+                    "source_attribute": "src",
+                    "source_url": page.url,
+                }
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Insecure image referenced over HTTP on HTTPS page: '{src_url}'",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details=details,
+                    )
+                )
+
+        return findings

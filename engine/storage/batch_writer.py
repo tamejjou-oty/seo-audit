@@ -18,12 +18,15 @@ from engine.storage.models import (
     LinkRecord,
     PageRecord,
     PageSeoMetadata,
+    SubresourceRecord,
+    is_eligible_subresource_url,
 )
 from engine.storage.repositories import (
     AuditRunRepository,
     LinkRepository,
     PageRepository,
     PageSeoMetadataRepository,
+    SubresourceRepository,
 )
 
 if TYPE_CHECKING:
@@ -121,9 +124,11 @@ class AuditBatchWriter:
                 page_repo = PageRepository(conn)
                 meta_repo = PageSeoMetadataRepository(conn)
                 link_repo = LinkRepository(conn)
+                subresource_repo = SubresourceRepository(conn)
 
                 meta_records: list[PageSeoMetadata] = []
                 link_records: list[LinkRecord] = []
+                subresource_records: list[SubresourceRecord] = []
 
                 for crawled_page in batch:
                     # 1. Insert page to obtain auto-generated ID
@@ -149,13 +154,27 @@ class AuditBatchWriter:
                             )
                             link_records.append(l_rec)
 
-                # 4. Bulk insert metadata records
+                        # 4. Extract and stage eligible embedded subresources
+                        for sub_info in crawled_page.html_data.subresources:
+                            if is_eligible_subresource_url(sub_info.url):
+                                s_rec = SubresourceRecord.from_subresource_info(
+                                    audit_run_id=self.audit_run_id,
+                                    page_id=p_rec.id,
+                                    subresource=sub_info,
+                                )
+                                subresource_records.append(s_rec)
+
+                # 5. Bulk insert metadata records
                 if meta_records:
                     meta_repo.insert_metadata_bulk(meta_records)
 
-                # 5. Bulk insert links (duplicates preserved)
+                # 6. Bulk insert links (duplicates preserved)
                 if link_records:
                     link_repo.insert_links_bulk(link_records)
+
+                # 7. Bulk insert subresources (duplicates handled deterministically)
+                if subresource_records:
+                    subresource_repo.insert_subresources_bulk(subresource_records)
 
             self._persisted_count += len(batch)
         except Exception as exc:

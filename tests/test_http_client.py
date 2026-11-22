@@ -442,3 +442,39 @@ class TestClientConfiguration:
         assert resp.status_code == 404
         assert resp.content == b"Not Found Error Body"
         assert tracked_stream.closed_called is True
+
+
+class TestCrawlerSSLContextSecurity:
+    """Tests verifying TLS certificate verification and CA store integrity."""
+
+    def test_resolve_trusted_ca_bundle_returns_valid_path(self):
+        from engine.crawler.http_client import resolve_trusted_ca_bundle
+        import os
+
+        cafile = resolve_trusted_ca_bundle()
+        assert cafile is not None, "Failed to locate system or bundled Mozilla CA bundle"
+        assert os.path.isfile(cafile), f"CA bundle file path does not exist: {cafile}"
+        assert os.path.getsize(cafile) > 10000, "CA bundle file appears truncated"
+
+    def test_create_crawler_ssl_context_strict_mode(self):
+        from engine.crawler.http_client import create_crawler_ssl_context
+
+        ctx = create_crawler_ssl_context(verify_ssl=True)
+        assert ctx.verify_mode == ssl.CERT_REQUIRED
+        assert ctx.check_hostname is True
+        # Verify both Mozilla roots and/or Windows store certs are loaded
+        ca_certs = ctx.get_ca_certs()
+        assert len(ca_certs) >= 40, f"Expected CA certificates loaded, got {len(ca_certs)}"
+
+    def test_create_crawler_ssl_context_unverified_mode(self):
+        from engine.crawler.http_client import create_crawler_ssl_context
+
+        ctx = create_crawler_ssl_context(verify_ssl=False)
+        assert ctx.verify_mode == ssl.CERT_NONE
+        assert ctx.check_hostname is False
+
+    def test_http_client_uses_strict_context_by_default(self):
+        client = HttpClient()
+        assert client.verify_ssl is True
+        assert client._ssl_context.verify_mode == ssl.CERT_REQUIRED
+        assert client._ssl_context.check_hostname is True
