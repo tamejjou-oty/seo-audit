@@ -761,13 +761,13 @@ export async function listIssues(
     }
     if (options.category !== undefined) {
       const trimmedCategory = options.category.trim();
-      if (trimmedCategory.length > 0) {
+      if (trimmedCategory.length > 0 && trimmedCategory.toLowerCase() !== 'all') {
         args.category = trimmedCategory;
       }
     }
     if (options.severity !== undefined) {
       const trimmedSeverity = options.severity.trim();
-      if (trimmedSeverity.length > 0) {
+      if (trimmedSeverity.length > 0 && trimmedSeverity.toLowerCase() !== 'all') {
         args.severity = trimmedSeverity;
       }
     }

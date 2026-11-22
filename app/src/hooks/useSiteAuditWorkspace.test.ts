@@ -227,7 +227,7 @@ function makeIssuesData(auditRunId: string, total = 30, count = 25): ListIssuesD
       audit_run_id: auditRunId,
       page_id: i + 1,
       code: 'missing_title',
-      category: 'seo',
+      category: 'content',
       severity: 'warning' as const,
       message: `Issue message ${i + 1}`,
       details: {},
@@ -575,16 +575,40 @@ describe('useSiteAuditWorkspace', () => {
       options: { limit: 25, offset: 0, severity: 'critical', category: undefined },
     });
 
-    // Filter by category
-    await harness.getResult().setCategoryFilter('status_codes');
+    // Filter by category: http
+    await harness.getResult().setCategoryFilter('http');
     harness.render();
 
-    assert.strictEqual(harness.getResult().categoryFilter, 'status_codes');
+    assert.strictEqual(harness.getResult().categoryFilter, 'http');
     assert.strictEqual(harness.getResult().issuesPage, 1);
     assert.strictEqual(calls.loadIssues.length, 2);
     assert.deepStrictEqual(calls.loadIssues[1], {
       auditRunId: 'run-1',
-      options: { limit: 25, offset: 0, severity: 'critical', category: 'status_codes' },
+      options: { limit: 25, offset: 0, severity: 'critical', category: 'http' },
+    });
+
+    // Filter by category: images
+    await harness.getResult().setCategoryFilter('images');
+    harness.render();
+
+    assert.strictEqual(harness.getResult().categoryFilter, 'images');
+    assert.strictEqual(harness.getResult().issuesPage, 1);
+    assert.strictEqual(calls.loadIssues.length, 3);
+    assert.deepStrictEqual(calls.loadIssues[2], {
+      auditRunId: 'run-1',
+      options: { limit: 25, offset: 0, severity: 'critical', category: 'images' },
+    });
+
+    // Reset category filter to all
+    await harness.getResult().setCategoryFilter('all');
+    harness.render();
+
+    assert.strictEqual(harness.getResult().categoryFilter, 'all');
+    assert.strictEqual(harness.getResult().issuesPage, 1);
+    assert.strictEqual(calls.loadIssues.length, 4);
+    assert.deepStrictEqual(calls.loadIssues[3], {
+      auditRunId: 'run-1',
+      options: { limit: 25, offset: 0, severity: 'critical', category: undefined },
     });
   });
 
@@ -957,5 +981,279 @@ describe('useSiteAuditWorkspace', () => {
     await harness.getResult().applyLinksSearch('contact');
     harness.render();
     assert.strictEqual(harness.getResult().linksPage, 1);
+  });
+
+  test('19. Regression: Reset Filters restores all 26 issues from filtered state', async () => {
+    const exampleRunId = 'ae266aa7-dabf-4293-a84f-0e141066eb30';
+    const all26Issues = Array.from({ length: 26 }, (_, i) => ({
+      id: 500 + i,
+      audit_run_id: exampleRunId,
+      page_id: (i % 10) + 1,
+      code: 'h1_missing',
+      category: 'content',
+      severity: 'warning' as const,
+      message: `Content warning issue #${i + 1}`,
+      details: {},
+      created_at: '2026-11-22T10:00:00Z',
+    }));
+
+    const initialData: ListIssuesData = {
+      audit_run_id: exampleRunId,
+      issues: all26Issues.slice(0, 25),
+      total: 26,
+      limit: 25,
+      offset: 0,
+    };
+
+    const emptyFilterData: ListIssuesData = {
+      audit_run_id: exampleRunId,
+      issues: [],
+      total: 0,
+      limit: 25,
+      offset: 0,
+    };
+
+    let currentIssuesData = initialData;
+    const { props, calls } = createMockProps({
+      initialAuditRunId: exampleRunId,
+      auditRuns: [makeAuditRun(exampleRunId, 'completed', 'https://www.example.com/')],
+      issuesData: initialData,
+      loadIssues: async (id: string, options?: unknown) => {
+        calls.loadIssues.push({ auditRunId: id, options });
+        const opts = (options ?? {}) as { severity?: string; category?: string };
+        if (opts.category === 'images' || opts.severity === 'critical') {
+          currentIssuesData = emptyFilterData;
+          return {
+            type: 'ack',
+            request_id: 'req-issues-filter',
+            action: 'list_issues',
+            status: 'ok',
+            audit_run_id: id,
+            data: emptyFilterData,
+          };
+        }
+        currentIssuesData = initialData;
+        return {
+          type: 'ack',
+          request_id: 'req-issues-all',
+          action: 'list_issues',
+          status: 'ok',
+          audit_run_id: id,
+          data: initialData,
+        };
+      },
+    });
+
+    const harness = createHookHarness(() =>
+      useSiteAuditWorkspace({ ...props, issuesData: currentIssuesData })
+    );
+
+    harness.render();
+    harness.runEffects();
+
+    assert.strictEqual(harness.getResult().totalIssuesCount, 26);
+    assert.strictEqual(harness.getResult().severityFilter, 'all');
+    assert.strictEqual(harness.getResult().categoryFilter, 'all');
+
+    // Filter by images category -> returns 0 issues
+    await harness.getResult().setCategoryFilter('images');
+    harness.render();
+
+    assert.strictEqual(harness.getResult().categoryFilter, 'images');
+    assert.strictEqual(harness.getResult().totalIssuesCount, 0);
+
+    // Call resetIssuesFilters() -> restores all 26 issues
+    await harness.getResult().resetIssuesFilters();
+    harness.render();
+
+    assert.strictEqual(harness.getResult().severityFilter, 'all');
+    assert.strictEqual(harness.getResult().categoryFilter, 'all');
+    assert.strictEqual(harness.getResult().issuesPage, 1);
+    assert.strictEqual(harness.getResult().totalIssuesCount, 26);
+
+    const lastCall = calls.loadIssues[calls.loadIssues.length - 1];
+    assert.deepStrictEqual(lastCall, {
+      auditRunId: exampleRunId,
+      options: { limit: 25, offset: 0, severity: undefined, category: undefined },
+    });
+  });
+
+  test('20. Regression: Switching between audits does not retain stale filters', async () => {
+    const { props, calls } = createMockProps();
+    const harness = createHookHarness(() => useSiteAuditWorkspace(props));
+
+    harness.render();
+    harness.runEffects();
+
+    // Set filters on run-1
+    await harness.getResult().setSeverityFilter('warning');
+    await harness.getResult().setCategoryFilter('content');
+    await harness.getResult().setIssuesPage(2);
+    harness.render();
+
+    assert.strictEqual(harness.getResult().severityFilter, 'warning');
+    assert.strictEqual(harness.getResult().categoryFilter, 'content');
+    assert.strictEqual(harness.getResult().issuesPage, 2);
+
+    calls.loadIssues.length = 0;
+
+    // Switch to run-3
+    await harness.getResult().selectAudit('run-3');
+    harness.render();
+
+    assert.strictEqual(harness.getResult().selectedAuditRunId, 'run-3');
+    assert.strictEqual(harness.getResult().severityFilter, 'all');
+    assert.strictEqual(harness.getResult().categoryFilter, 'all');
+    assert.strictEqual(harness.getResult().issuesPage, 1);
+
+    // Initial load for run-3 must be unfiltered
+    const run3IssuesCall = calls.loadIssues.find((c) => c.auditRunId === 'run-3');
+    assert.ok(run3IssuesCall);
+    assert.deepStrictEqual(run3IssuesCall.options, { limit: 25, offset: 0 });
+  });
+
+  test('21. Regression: Changing severity and category updates results correctly', async () => {
+    const { props, calls } = createMockProps();
+    const harness = createHookHarness(() => useSiteAuditWorkspace(props));
+
+    harness.render();
+    harness.runEffects();
+
+    calls.loadIssues.length = 0;
+
+    // 1. Change severity to warning
+    await harness.getResult().setSeverityFilter('warning');
+    harness.render();
+
+    assert.strictEqual(harness.getResult().severityFilter, 'warning');
+    assert.strictEqual(harness.getResult().categoryFilter, 'all');
+    assert.deepStrictEqual(calls.loadIssues[calls.loadIssues.length - 1], {
+      auditRunId: 'run-1',
+      options: { limit: 25, offset: 0, severity: 'warning', category: undefined },
+    });
+
+    // 2. Change category to content
+    await harness.getResult().setCategoryFilter('content');
+    harness.render();
+
+    assert.strictEqual(harness.getResult().severityFilter, 'warning');
+    assert.strictEqual(harness.getResult().categoryFilter, 'content');
+    assert.deepStrictEqual(calls.loadIssues[calls.loadIssues.length - 1], {
+      auditRunId: 'run-1',
+      options: { limit: 25, offset: 0, severity: 'warning', category: 'content' },
+    });
+
+    // 3. Change severity to critical
+    await harness.getResult().setSeverityFilter('critical');
+    harness.render();
+
+    assert.strictEqual(harness.getResult().severityFilter, 'critical');
+    assert.strictEqual(harness.getResult().categoryFilter, 'content');
+    assert.deepStrictEqual(calls.loadIssues[calls.loadIssues.length - 1], {
+      auditRunId: 'run-1',
+      options: { limit: 25, offset: 0, severity: 'critical', category: 'content' },
+    });
+  });
+
+  test('22. Regression: Returning to All Categories and All Severities restores the complete result set', async () => {
+    const { props, calls } = createMockProps();
+    const harness = createHookHarness(() => useSiteAuditWorkspace(props));
+
+    harness.render();
+    harness.runEffects();
+
+    // Start with filters applied
+    await harness.getResult().setSeverityFilter('critical');
+    await harness.getResult().setCategoryFilter('content');
+    harness.render();
+
+    calls.loadIssues.length = 0;
+
+    // Return Category to All
+    await harness.getResult().setCategoryFilter('all');
+    harness.render();
+
+    assert.strictEqual(harness.getResult().categoryFilter, 'all');
+    assert.strictEqual(harness.getResult().severityFilter, 'critical');
+    assert.deepStrictEqual(calls.loadIssues[0], {
+      auditRunId: 'run-1',
+      options: { limit: 25, offset: 0, severity: 'critical', category: undefined },
+    });
+
+    // Return Severity to All
+    await harness.getResult().setSeverityFilter('all');
+    harness.render();
+
+    assert.strictEqual(harness.getResult().categoryFilter, 'all');
+    assert.strictEqual(harness.getResult().severityFilter, 'all');
+    assert.deepStrictEqual(calls.loadIssues[1], {
+      auditRunId: 'run-1',
+      options: { limit: 25, offset: 0, severity: undefined, category: undefined },
+    });
+  });
+
+  test('23. Regression: Pagination resets when filters change', async () => {
+    const { props, calls } = createMockProps();
+    const harness = createHookHarness(() => useSiteAuditWorkspace(props));
+
+    harness.render();
+    harness.runEffects();
+
+    // Go to page 3
+    await harness.getResult().setIssuesPage(3);
+    harness.render();
+    assert.strictEqual(harness.getResult().issuesPage, 3);
+
+    calls.loadIssues.length = 0;
+
+    // Change severity -> page resets to 1, offset 0
+    await harness.getResult().setSeverityFilter('warning');
+    harness.render();
+
+    assert.strictEqual(harness.getResult().issuesPage, 1);
+    assert.strictEqual(calls.loadIssues[0].options && (calls.loadIssues[0].options as { offset: number }).offset, 0);
+
+    // Go to page 2
+    await harness.getResult().setIssuesPage(2);
+    harness.render();
+    assert.strictEqual(harness.getResult().issuesPage, 2);
+
+    // Change category -> page resets to 1, offset 0
+    await harness.getResult().setCategoryFilter('content');
+    harness.render();
+
+    assert.strictEqual(harness.getResult().issuesPage, 1);
+    assert.strictEqual(calls.loadIssues[calls.loadIssues.length - 1].options && (calls.loadIssues[calls.loadIssues.length - 1].options as { offset: number }).offset, 0);
+
+    // Go to page 4
+    await harness.getResult().setIssuesPage(4);
+    harness.render();
+    assert.strictEqual(harness.getResult().issuesPage, 4);
+
+    // Reset filters -> page resets to 1, offset 0
+    await harness.getResult().resetIssuesFilters();
+    harness.render();
+
+    assert.strictEqual(harness.getResult().issuesPage, 1);
+    assert.strictEqual(calls.loadIssues[calls.loadIssues.length - 1].options && (calls.loadIssues[calls.loadIssues.length - 1].options as { offset: number }).offset, 0);
+  });
+
+  test('24. Regression: Scopes issues count to selectedAuditRunId to prevent cross-audit stale counts', () => {
+    const { props } = createMockProps({
+      issuesData: {
+        audit_run_id: 'other-run',
+        issues: [],
+        total: 99,
+        limit: 25,
+        offset: 0,
+      },
+    });
+
+    const harness = createHookHarness(() => useSiteAuditWorkspace(props));
+    harness.render();
+
+    // selectedAuditRunId is 'run-1', but issuesData belongs to 'other-run'
+    assert.strictEqual(harness.getResult().selectedAuditRunId, 'run-1');
+    assert.strictEqual(harness.getResult().totalIssuesCount, 0);
   });
 });

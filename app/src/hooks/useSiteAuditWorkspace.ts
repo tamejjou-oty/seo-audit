@@ -73,6 +73,8 @@ export interface UseSiteAuditWorkspaceReturn {
   setIssuesPage: (page: number) => Promise<void>;
   issuesTotalPages: number;
   totalIssuesCount: number;
+  resetIssuesFilters: () => Promise<void>;
+  setIssuesFilters: (severity: string, category: string, page?: number) => Promise<void>;
 
   // Crawled pages explorer
   searchQuery: string;
@@ -168,6 +170,39 @@ export function useSiteAuditWorkspace(
   const [linksTargetPageIdFilter, setLinksTargetPageIdFilterState] = useState<number | undefined>(undefined);
   const [linksPage, setLinksPageState] = useState<number>(1);
 
+  // Synchronous refs for filter and pagination state to eliminate race conditions and stale closures
+  const severityFilterRef = useRef<string>(severityFilter);
+  const categoryFilterRef = useRef<string>(categoryFilter);
+  const issuesPageRef = useRef<number>(issuesPage);
+  const searchQueryRef = useRef<string>(searchQuery);
+  const statusCodeFilterRef = useRef<number | undefined>(statusCodeFilter);
+  const pagesPageRef = useRef<number>(pagesPage);
+  const linksSearchQueryRef = useRef<string>(linksSearchQuery);
+  const linksIsInternalFilterRef = useRef<boolean | undefined>(linksIsInternalFilter);
+  const linksIsNofollowFilterRef = useRef<boolean | undefined>(linksIsNofollowFilter);
+  const linksIsSponsoredFilterRef = useRef<boolean | undefined>(linksIsSponsoredFilter);
+  const linksIsUgcFilterRef = useRef<boolean | undefined>(linksIsUgcFilter);
+  const linksSourcePageIdFilterRef = useRef<number | undefined>(linksSourcePageIdFilter);
+  const linksTargetPageIdFilterRef = useRef<number | undefined>(linksTargetPageIdFilter);
+  const linksPageRef = useRef<number>(linksPage);
+
+  useEffect(() => {
+    severityFilterRef.current = severityFilter;
+    categoryFilterRef.current = categoryFilter;
+    issuesPageRef.current = issuesPage;
+    searchQueryRef.current = searchQuery;
+    statusCodeFilterRef.current = statusCodeFilter;
+    pagesPageRef.current = pagesPage;
+    linksSearchQueryRef.current = linksSearchQuery;
+    linksIsInternalFilterRef.current = linksIsInternalFilter;
+    linksIsNofollowFilterRef.current = linksIsNofollowFilter;
+    linksIsSponsoredFilterRef.current = linksIsSponsoredFilter;
+    linksIsUgcFilterRef.current = linksIsUgcFilter;
+    linksSourcePageIdFilterRef.current = linksSourcePageIdFilter;
+    linksTargetPageIdFilterRef.current = linksTargetPageIdFilter;
+    linksPageRef.current = linksPage;
+  });
+
   // Resolve active AuditRunSummary
   const selectedAuditRun = useMemo<AuditRunSummary | null>(() => {
     if (!selectedAuditRunId) return null;
@@ -197,11 +232,11 @@ export function useSiteAuditWorkspace(
     [loadAuditDetails, loadPages, loadIssues, loadLinks, pageSize]
   );
 
-  // Initial load on mount if selectedAuditRunId is resolved
-  const initialFetchRef = useRef<boolean>(false);
+  // Initial load on mount or when selectedAuditRunId resolves
+  const lastFetchedAuditIdRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!initialFetchRef.current && selectedAuditRunId) {
-      initialFetchRef.current = true;
+    if (selectedAuditRunId && lastFetchedAuditIdRef.current !== selectedAuditRunId) {
+      lastFetchedAuditIdRef.current = selectedAuditRunId;
       void fetchAuditData(selectedAuditRunId);
     }
   }, [selectedAuditRunId, fetchAuditData]);
@@ -220,12 +255,29 @@ export function useSiteAuditWorkspace(
       // 2. Reset local filter and pagination states
       setSelectedAuditRunId(auditRunId);
       setSelectedPageId(null);
+
+      severityFilterRef.current = 'all';
+      categoryFilterRef.current = 'all';
+      issuesPageRef.current = 1;
       setSeverityFilterState('all');
       setCategoryFilterState('all');
       setIssuesPageState(1);
+
+      searchQueryRef.current = '';
+      statusCodeFilterRef.current = undefined;
+      pagesPageRef.current = 1;
       setSearchQueryState('');
       setStatusCodeFilterState(undefined);
       setPagesPageState(1);
+
+      linksSearchQueryRef.current = '';
+      linksIsInternalFilterRef.current = undefined;
+      linksIsNofollowFilterRef.current = undefined;
+      linksIsSponsoredFilterRef.current = undefined;
+      linksIsUgcFilterRef.current = undefined;
+      linksSourcePageIdFilterRef.current = undefined;
+      linksTargetPageIdFilterRef.current = undefined;
+      linksPageRef.current = 1;
       setLinksSearchQueryState('');
       setLinksIsInternalFilterState(undefined);
       setLinksIsNofollowFilterState(undefined);
@@ -235,6 +287,7 @@ export function useSiteAuditWorkspace(
       setLinksTargetPageIdFilterState(undefined);
       setLinksPageState(1);
 
+      lastFetchedAuditIdRef.current = auditRunId;
       // 3. Load initial data for new audit
       await fetchAuditData(auditRunId);
     },
@@ -254,46 +307,53 @@ export function useSiteAuditWorkspace(
     }
   }
 
-  // Severity filter handler
-  const setSeverityFilter = useCallback(
-    async (severity: string): Promise<void> => {
-      setSeverityFilterState(severity);
+  // Adjust selectedAuditRunId during render when initialAuditRunId prop changes
+  const [prevInitialAuditRunId, setPrevInitialAuditRunId] = useState<string | null | undefined>(initialAuditRunId);
+  if (initialAuditRunId && initialAuditRunId !== prevInitialAuditRunId) {
+    setPrevInitialAuditRunId(initialAuditRunId);
+    if (initialAuditRunId !== selectedAuditRunId) {
+      setSelectedAuditRunId(initialAuditRunId);
+      setSelectedPageId(null);
+      setSeverityFilterState('all');
+      setCategoryFilterState('all');
       setIssuesPageState(1);
+      setSearchQueryState('');
+      setStatusCodeFilterState(undefined);
+      setPagesPageState(1);
+      setLinksSearchQueryState('');
+      setLinksIsInternalFilterState(undefined);
+      setLinksIsNofollowFilterState(undefined);
+      setLinksIsSponsoredFilterState(undefined);
+      setLinksIsUgcFilterState(undefined);
+      setLinksSourcePageIdFilterState(undefined);
+      setLinksTargetPageIdFilterState(undefined);
+      setLinksPageState(1);
+    }
+  }
 
-      if (!selectedAuditRunId) return;
-
-      await loadIssues(selectedAuditRunId, {
-        limit: pageSize,
-        offset: 0,
-        severity: severity !== 'all' ? severity : undefined,
-        category: categoryFilter !== 'all' ? categoryFilter : undefined,
-      });
-    },
-    [selectedAuditRunId, categoryFilter, loadIssues, pageSize]
-  );
-
-  // Category filter handler
-  const setCategoryFilter = useCallback(
-    async (category: string): Promise<void> => {
-      setCategoryFilterState(category);
-      setIssuesPageState(1);
-
-      if (!selectedAuditRunId) return;
-
-      await loadIssues(selectedAuditRunId, {
-        limit: pageSize,
-        offset: 0,
-        severity: severityFilter !== 'all' ? severityFilter : undefined,
-        category: category !== 'all' ? category : undefined,
-      });
-    },
-    [selectedAuditRunId, severityFilter, loadIssues, pageSize]
-  );
-
-  // Issues pagination handler
-  const setIssuesPage = useCallback(
-    async (page: number): Promise<void> => {
+  // Core issues query dispatcher ensuring consistent state and synchronous refs
+  const setIssuesFilters = useCallback(
+    async (
+      severity: string,
+      category: string,
+      page = 1
+    ): Promise<void> => {
+      const normalizedSeverity =
+        !severity || severity.trim().toLowerCase() === 'all'
+          ? 'all'
+          : severity.trim();
+      const normalizedCategory =
+        !category || category.trim().toLowerCase() === 'all'
+          ? 'all'
+          : category.trim();
       const targetPage = Math.max(1, page);
+
+      severityFilterRef.current = normalizedSeverity;
+      categoryFilterRef.current = normalizedCategory;
+      issuesPageRef.current = targetPage;
+
+      setSeverityFilterState(normalizedSeverity);
+      setCategoryFilterState(normalizedCategory);
       setIssuesPageState(targetPage);
 
       if (!selectedAuditRunId) return;
@@ -302,11 +362,44 @@ export function useSiteAuditWorkspace(
       await loadIssues(selectedAuditRunId, {
         limit: pageSize,
         offset,
-        severity: severityFilter !== 'all' ? severityFilter : undefined,
-        category: categoryFilter !== 'all' ? categoryFilter : undefined,
+        severity: normalizedSeverity !== 'all' ? normalizedSeverity : undefined,
+        category: normalizedCategory !== 'all' ? normalizedCategory : undefined,
       });
     },
-    [selectedAuditRunId, severityFilter, categoryFilter, loadIssues, pageSize]
+    [selectedAuditRunId, loadIssues, pageSize]
+  );
+
+  // Severity filter handler
+  const setSeverityFilter = useCallback(
+    async (severity: string): Promise<void> => {
+      return setIssuesFilters(severity, categoryFilterRef.current, 1);
+    },
+    [setIssuesFilters]
+  );
+
+  // Category filter handler
+  const setCategoryFilter = useCallback(
+    async (category: string): Promise<void> => {
+      return setIssuesFilters(severityFilterRef.current, category, 1);
+    },
+    [setIssuesFilters]
+  );
+
+  // Reset filters handler
+  const resetIssuesFilters = useCallback(async (): Promise<void> => {
+    return setIssuesFilters('all', 'all', 1);
+  }, [setIssuesFilters]);
+
+  // Issues pagination handler
+  const setIssuesPage = useCallback(
+    async (page: number): Promise<void> => {
+      return setIssuesFilters(
+        severityFilterRef.current,
+        categoryFilterRef.current,
+        page
+      );
+    },
+    [setIssuesFilters]
   );
 
   // Pages URL search handler
@@ -692,20 +785,69 @@ export function useSiteAuditWorkspace(
     clearPageDetails();
   }, [clearPageDetails]);
 
-  // Refresh active audit data
+
+  // Refresh active audit data preserving active filters and pagination
   const refreshActiveAudit = useCallback(async (): Promise<void> => {
     if (!selectedAuditRunId) return;
-    await fetchAuditData(selectedAuditRunId);
-  }, [selectedAuditRunId, fetchAuditData]);
 
-  // Total calculation helpers
-  const totalIssuesCount = issuesData?.total ?? 0;
+    const p1 = loadAuditDetails(selectedAuditRunId).catch((err: unknown) => {
+      console.warn(`Failed to reload audit details for ${selectedAuditRunId}:`, err);
+    });
+
+    const pagesOffset = (pagesPageRef.current - 1) * pageSize;
+    const q = searchQueryRef.current.trim();
+    const p2 = loadPages(selectedAuditRunId, {
+      limit: pageSize,
+      offset: pagesOffset,
+      search: q ? q : undefined,
+      statusCode: statusCodeFilterRef.current,
+    }).catch((err: unknown) => {
+      console.warn(`Failed to reload pages for ${selectedAuditRunId}:`, err);
+    });
+
+    const issuesOffset = (issuesPageRef.current - 1) * pageSize;
+    const p3 = loadIssues(selectedAuditRunId, {
+      limit: pageSize,
+      offset: issuesOffset,
+      severity: severityFilterRef.current !== 'all' ? severityFilterRef.current : undefined,
+      category: categoryFilterRef.current !== 'all' ? categoryFilterRef.current : undefined,
+    }).catch((err: unknown) => {
+      console.warn(`Failed to reload issues for ${selectedAuditRunId}:`, err);
+    });
+
+    const p4 = loadLinks
+      ? loadLinks(selectedAuditRunId, {
+          limit: pageSize,
+          offset: (linksPageRef.current - 1) * pageSize,
+          isInternal: linksIsInternalFilterRef.current,
+          isNofollow: linksIsNofollowFilterRef.current,
+          isSponsored: linksIsSponsoredFilterRef.current,
+          isUgc: linksIsUgcFilterRef.current,
+          sourcePageId: linksSourcePageIdFilterRef.current,
+          targetPageId: linksTargetPageIdFilterRef.current,
+          search: linksSearchQueryRef.current.trim() ? linksSearchQueryRef.current.trim() : undefined,
+        }).catch((err: unknown) => {
+          console.warn(`Failed to reload links for ${selectedAuditRunId}:`, err);
+        })
+      : Promise.resolve();
+
+    await Promise.all([p1, p2, p3, p4]);
+  }, [selectedAuditRunId, loadAuditDetails, loadPages, loadIssues, loadLinks, pageSize]);
+
+  // Total calculation helpers - scoped to active audit run to prevent cross-audit stale counts
+  const isIssuesForCurrentAudit = issuesData?.audit_run_id === selectedAuditRunId;
+  const currentIssuesData = isIssuesForCurrentAudit ? issuesData : null;
+  const totalIssuesCount = currentIssuesData?.total ?? 0;
   const issuesTotalPages = Math.max(1, Math.ceil(totalIssuesCount / pageSize));
 
-  const totalPagesCount = pagesData?.total ?? 0;
+  const isPagesForCurrentAudit = pagesData?.audit_run_id === selectedAuditRunId;
+  const currentPagesData = isPagesForCurrentAudit ? pagesData : null;
+  const totalPagesCount = currentPagesData?.total ?? 0;
   const pagesTotalPages = Math.max(1, Math.ceil(totalPagesCount / pageSize));
 
-  const totalLinksCount = linksData?.total ?? 0;
+  const isLinksForCurrentAudit = linksData?.audit_run_id === selectedAuditRunId;
+  const currentLinksData = isLinksForCurrentAudit ? linksData : null;
+  const totalLinksCount = currentLinksData?.total ?? 0;
   const linksTotalPages = Math.max(1, Math.ceil(totalLinksCount / pageSize));
 
   return {
@@ -722,6 +864,8 @@ export function useSiteAuditWorkspace(
     setIssuesPage,
     issuesTotalPages,
     totalIssuesCount,
+    resetIssuesFilters,
+    setIssuesFilters,
     searchQuery,
     setSearchQuery,
     applySearch,

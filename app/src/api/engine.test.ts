@@ -373,7 +373,7 @@ describe('Engine API Client — Read Query Commands', () => {
               audit_run_id: 'audit-run-issues',
               page_id: 42,
               code: 'missing_title',
-              category: 'seo',
+              category: 'content',
               severity: 'critical',
               message: 'Page is missing a title tag',
               details: { tag: 'title' },
@@ -389,7 +389,7 @@ describe('Engine API Client — Read Query Commands', () => {
       const res = await listIssues('audit-run-issues', {
         limit: 50,
         offset: 0,
-        category: 'seo',
+        category: 'content',
         severity: 'critical',
         pageId: 42,
       });
@@ -399,7 +399,7 @@ describe('Engine API Client — Read Query Commands', () => {
         auditRunId: 'audit-run-issues',
         limit: 50,
         offset: 0,
-        category: 'seo',
+        category: 'content',
         severity: 'critical',
         pageId: 42,
       });
@@ -408,8 +408,56 @@ describe('Engine API Client — Read Query Commands', () => {
       assert.strictEqual(res.data.issues[0].page_id, 42);
     });
 
+    test('invokes "list_issues" with images category filter', async () => {
+      mockInvokeHandler = async () => ({
+        type: 'ack',
+        request_id: 'req-issues-img',
+        action: 'list_issues',
+        status: 'ok',
+        audit_run_id: 'audit-run-issues',
+        data: {
+          audit_run_id: 'audit-run-issues',
+          issues: [
+            {
+              id: 11,
+              audit_run_id: 'audit-run-issues',
+              page_id: 43,
+              code: 'missing_alt',
+              category: 'images',
+              severity: 'warning',
+              message: 'Image is missing alt attribute',
+              details: {},
+              created_at: '2026-11-21T00:00:00Z',
+            },
+          ],
+          total: 1,
+          limit: 25,
+          offset: 0,
+        },
+      });
+
+      const res = await listIssues('audit-run-issues', {
+        category: 'images',
+      });
+
+      assert.strictEqual(lastInvokeCall?.cmd, 'list_issues');
+      assert.deepStrictEqual(lastInvokeCall?.args, {
+        auditRunId: 'audit-run-issues',
+        category: 'images',
+      });
+      assert.strictEqual(res.data.issues[0].category, 'images');
+    });
+
     test('trims and ignores category and severity when empty or whitespace-only', async () => {
       await listIssues('audit-run-issues', { category: '   ', severity: '  ' });
+      assert.strictEqual(lastInvokeCall?.cmd, 'list_issues');
+      assert.deepStrictEqual(lastInvokeCall?.args, {
+        auditRunId: 'audit-run-issues',
+      });
+    });
+
+    test('treats "all" category and severity as unfiltered', async () => {
+      await listIssues('audit-run-issues', { category: 'all', severity: 'ALL' });
       assert.strictEqual(lastInvokeCall?.cmd, 'list_issues');
       assert.deepStrictEqual(lastInvokeCall?.args, {
         auditRunId: 'audit-run-issues',

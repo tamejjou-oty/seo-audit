@@ -510,7 +510,7 @@ function makeListIssuesAck(
           audit_run_id: auditRunId,
           page_id: 1,
           code: 'missing_title',
-          category: 'seo',
+          category: 'content',
           severity: 'critical',
           message: 'Page is missing title tag',
           details: {},
@@ -521,7 +521,7 @@ function makeListIssuesAck(
           audit_run_id: auditRunId,
           page_id: 2,
           code: 'status_404',
-          category: 'status_codes',
+          category: 'http',
           severity: 'warning',
           message: 'Page returned 404',
           details: {},
@@ -698,7 +698,7 @@ function makeGetPageDetailsAck(
           audit_run_id: auditRunId,
           page_id: pageId,
           code: 'h1_missing_subheadings',
-          category: 'seo',
+          category: 'content',
           severity: 'info',
           message: 'No H2 tags found',
           details: {},
@@ -3089,7 +3089,7 @@ describe('useEngine Site Audit Data Integration', () => {
     const opts: ListIssuesOptions = {
       limit: 25,
       offset: 5,
-      category: 'seo',
+      category: 'images',
       severity: 'critical',
       pageId: 42,
     };
@@ -3190,24 +3190,24 @@ describe('useEngine Site Audit Data Integration', () => {
     harness.render();
     harness.runEffects();
 
-    const reqOld = harness.getResult().loadIssues('run-1', { category: 'seo' });
-    const reqNew = harness.getResult().loadIssues('run-1', { category: 'security' });
+    const reqOld = harness.getResult().loadIssues('run-1', { category: 'content' });
+    const reqNew = harness.getResult().loadIssues('run-1', { category: 'images' });
 
     const newAck = makeListIssuesAck('run-1', 1, 1);
-    newAck.data.issues[0].category = 'security';
+    newAck.data.issues[0].category = 'images';
     newFilterDeferred.resolve(newAck);
     await reqNew;
     harness.render();
 
-    assert.strictEqual(harness.getResult().issues[0].category, 'security');
+    assert.strictEqual(harness.getResult().issues[0].category, 'images');
 
     const oldAck = makeListIssuesAck('run-1', 1, 1);
-    oldAck.data.issues[0].category = 'seo';
+    oldAck.data.issues[0].category = 'content';
     oldFilterDeferred.resolve(oldAck);
     await reqOld;
     harness.render();
 
-    assert.strictEqual(harness.getResult().issues[0].category, 'security');
+    assert.strictEqual(harness.getResult().issues[0].category, 'images');
   });
 
   test('38. loadIssues() overlapping requests: older request completion does not clear newer loading state', async () => {

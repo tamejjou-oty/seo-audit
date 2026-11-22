@@ -148,6 +148,8 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
     setIssuesPage,
     issuesTotalPages,
     totalIssuesCount,
+    resetIssuesFilters,
+    setIssuesFilters,
     searchQuery,
     setSearchQuery,
     applySearch,
@@ -487,7 +489,7 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
               <div
                 className="site-audit-severity-card critical"
                 onClick={() => {
-                  void setSeverityFilter('critical');
+                  void setIssuesFilters('critical', 'all');
                   setActiveTab('issues');
                 }}
                 style={{ cursor: 'pointer' }}
@@ -507,7 +509,7 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
               <div
                 className="site-audit-severity-card warning"
                 onClick={() => {
-                  void setSeverityFilter('warning');
+                  void setIssuesFilters('warning', 'all');
                   setActiveTab('issues');
                 }}
                 style={{ cursor: 'pointer' }}
@@ -527,7 +529,7 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
               <div
                 className="site-audit-severity-card info"
                 onClick={() => {
-                  void setSeverityFilter('info');
+                  void setIssuesFilters('info', 'all');
                   setActiveTab('issues');
                 }}
                 style={{ cursor: 'pointer' }}
@@ -548,8 +550,14 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
 
           {/* Quick Actions */}
           <div className="site-audit-quick-actions">
-            <button className="btn-secondary" onClick={() => setActiveTab('issues')}>
-              Explore All Issues ({totalIssuesCount}) →
+            <button
+              className="btn-secondary"
+              onClick={() => {
+                void resetIssuesFilters();
+                setActiveTab('issues');
+              }}
+            >
+              Explore All Issues ({selectedAuditDetails?.issues_count.total ?? totalIssuesCount}) →
             </button>
             <button className="btn-secondary" onClick={() => setActiveTab('pages')}>
               Explore Crawled Pages ({totalPagesCount}) →
@@ -592,12 +600,11 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
                 title="Filter issues by category"
               >
                 <option value="all">All Categories</option>
-                <option value="seo">SEO</option>
-                <option value="status_codes">Status Codes</option>
-                <option value="crawl">Crawl</option>
                 <option value="indexability">Indexability</option>
                 <option value="content">Content</option>
+                <option value="images">Images</option>
                 <option value="links">Links</option>
+                <option value="http">Status Codes & HTTP</option>
               </select>
             </div>
 
@@ -610,7 +617,7 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
 
           {/* Table Container */}
           <div className="site-audit-table-container">
-            {isLoadingIssues && (!issuesData || issuesData.issues.length === 0) ? (
+            {isLoadingIssues && (!issuesData || issuesData.audit_run_id !== selectedAuditRunId || issuesData.issues.length === 0) ? (
               <div className="panel-loading" style={{ padding: '60px 0' }}>
                 <span className="status-dot active-pulse"></span> Loading diagnostic issues...
               </div>
@@ -620,12 +627,12 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
                 <button
                   className="icon-button"
                   style={{ marginLeft: 'auto' }}
-                  onClick={() => void setSeverityFilter(severityFilter)}
+                  onClick={() => void resetIssuesFilters()}
                 >
                   Retry
                 </button>
               </div>
-            ) : !issuesData || issuesData.issues.length === 0 ? (
+            ) : !issuesData || issuesData.audit_run_id !== selectedAuditRunId || issuesData.issues.length === 0 ? (
               <div className="empty-state" style={{ padding: '50px 20px' }}>
                 <div className="empty-icon">✓</div>
                 <strong>No issues found</strong>
@@ -634,8 +641,7 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
                   <button
                     className="btn-secondary"
                     onClick={() => {
-                      void setSeverityFilter('all');
-                      void setCategoryFilter('all');
+                      void resetIssuesFilters();
                     }}
                   >
                     Reset Filters
