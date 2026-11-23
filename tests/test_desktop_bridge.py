@@ -13,7 +13,7 @@ from unittest.mock import patch
 import pytest
 
 from engine.audit.coordinator import run_audit
-from engine.crawler.crawler import CrawlConfig, CrawlStatus
+from engine.crawler.crawler import CrawlConfig, CrawlResult, CrawlStats, CrawlStatus
 from engine.crawler.http_client import HttpResponse
 from engine.desktop_bridge import PROTOCOL_VERSION, DesktopBridge
 from engine.storage.database import DatabaseManager
@@ -1175,6 +1175,7 @@ def test_list_audit_runs_empty_and_all(
     assert ev_empty["status"] == "ok"
     assert ev_empty["data"]["audit_runs"] == []
     assert ev_empty["data"]["count"] == 0
+    assert ev_empty["data"]["total"] == 0
 
     # 2. Add audit runs
     assert bridge.db is not None
@@ -1194,6 +1195,8 @@ def test_list_audit_runs_empty_and_all(
     events = stream.get_events()
     ev_all = next(e for e in events if e.get("request_id") == "req-lar-all")
     assert ev_all["status"] == "ok"
+    assert ev_all["data"]["total"] == 1
+    assert ev_all["data"]["count"] == 1
     runs = ev_all["data"]["audit_runs"]
     assert len(runs) == 1
     r0 = runs[0]
@@ -1244,16 +1247,22 @@ def test_list_audit_runs_filtered_by_project(
     ev_p1 = next(e for e in events if e.get("request_id") == "req-filter-p1")
     assert ev_p1["status"] == "ok"
     assert len(ev_p1["data"]["audit_runs"]) == 2
+    assert ev_p1["data"]["count"] == 2
+    assert ev_p1["data"]["total"] == 2
     assert {r["id"] for r in ev_p1["data"]["audit_runs"]} == {run_p1_a.id, run_p1_b.id}
 
     ev_p2 = next(e for e in events if e.get("request_id") == "req-filter-p2")
     assert ev_p2["status"] == "ok"
     assert len(ev_p2["data"]["audit_runs"]) == 1
+    assert ev_p2["data"]["count"] == 1
+    assert ev_p2["data"]["total"] == 1
     assert ev_p2["data"]["audit_runs"][0]["id"] == run_p2.id
 
     ev_none = next(e for e in events if e.get("request_id") == "req-filter-none")
     assert ev_none["status"] == "ok"
     assert ev_none["data"]["audit_runs"] == []
+    assert ev_none["data"]["count"] == 0
+    assert ev_none["data"]["total"] == 0
 
 
 def test_list_audit_runs_pagination_and_invalid_params(
@@ -1295,6 +1304,10 @@ def test_list_audit_runs_pagination_and_invalid_params(
     ev_page = next(e for e in events if e.get("request_id") == "req-page")
     assert ev_page["status"] == "ok"
     assert len(ev_page["data"]["audit_runs"]) == 2
+    assert ev_page["data"]["count"] == 2
+    assert ev_page["data"]["total"] == 4
+    assert ev_page["data"]["limit"] == 2
+    assert ev_page["data"]["offset"] == 1
 
     inv1 = next(e for e in events if e.get("request_id") == "req-lar-inv1")
     assert inv1["type"] == "error"
@@ -1311,6 +1324,99 @@ def test_list_audit_runs_pagination_and_invalid_params(
     inv4 = next(e for e in events if e.get("request_id") == "req-lar-inv4")
     assert inv4["type"] == "error"
     assert inv4["error_code"] == "INVALID_PARAMETER"
+
+
+def test_list_audit_runs_unlimited_mode_limit_zero(
+    bridge_and_stream: tuple[DesktopBridge, MockStream],
+    test_db_path: str,
+) -> None:
+    bridge, stream = bridge_and_stream
+    bridge.handle_command_line(
+        json.dumps({"request_id": "req-init", "action": "init", "db_path": test_db_path})
+    )
+    assert bridge.db is not None
+    proj_repo = ProjectRepository(bridge.db)
+    audit_repo = AuditRunRepository(bridge.db)
+
+    p1 = proj_repo.create_project("Project Alpha", "alpha.com")
+    p2 = proj_repo.create_project("Project Beta", "beta.com")
+
+    # Create 6 audit runs for p1 and 4 for p2 (total 10)
+    p1_runs = [
+        audit_repo.create_audit_run(p1.id, f"https://alpha.com/{i}", CrawlConfig(seed_url=f"https://alpha.com/{i}"))
+        for i in range(6)
+    ]
+    p2_runs = [
+        audit_repo.create_audit_run(p2.id, f"https://beta.com/{i}", CrawlConfig(seed_url=f"https://beta.com/{i}"))
+        for i in range(4)
+    ]
+
+    # 1. Unlimited mode across all projects (limit=0)
+    bridge.handle_command_line(
+        json.dumps({"request_id": "req-unlimited-all", "action": "list_audit_runs", "limit": 0})
+    )
+
+    # 2. Unlimited mode with project filter (limit=0, project_id=p1.id)
+    bridge.handle_command_line(
+        json.dumps({"request_id": "req-unlimited-p1", "action": "list_audit_runs", "limit": 0, "project_id": p1.id})
+    )
+
+    # 3. Unlimited mode with offset (limit=0, offset=3)
+    bridge.handle_command_line(
+        json.dumps({"request_id": "req-unlimited-offset", "action": "list_audit_runs", "limit": 0, "offset": 3})
+    )
+
+    # 4. Standard positive limit (limit=3) continues working
+    bridge.handle_command_line(
+        json.dumps({"request_id": "req-limited-pos", "action": "list_audit_runs", "limit": 3})
+    )
+
+    # 5. Negative limit remains rejected
+    bridge.handle_command_line(
+        json.dumps({"request_id": "req-neg-limit", "action": "list_audit_runs", "limit": -5})
+    )
+
+    events = stream.get_events()
+
+    # Verify unlimited all
+    ev_all = next(e for e in events if e.get("request_id") == "req-unlimited-all")
+    assert ev_all["status"] == "ok"
+    assert ev_all["data"]["total"] == 10
+    assert ev_all["data"]["count"] == 10
+    assert ev_all["data"]["limit"] == 0
+    assert ev_all["data"]["offset"] == 0
+    assert len(ev_all["data"]["audit_runs"]) == 10
+
+    # Verify unlimited project filtered
+    ev_p1 = next(e for e in events if e.get("request_id") == "req-unlimited-p1")
+    assert ev_p1["status"] == "ok"
+    assert ev_p1["data"]["total"] == 6
+    assert ev_p1["data"]["count"] == 6
+    assert ev_p1["data"]["limit"] == 0
+    assert len(ev_p1["data"]["audit_runs"]) == 6
+    assert {r["id"] for r in ev_p1["data"]["audit_runs"]} == {r.id for r in p1_runs}
+
+    # Verify unlimited with offset
+    ev_off = next(e for e in events if e.get("request_id") == "req-unlimited-offset")
+    assert ev_off["status"] == "ok"
+    assert ev_off["data"]["total"] == 10
+    assert ev_off["data"]["count"] == 7
+    assert ev_off["data"]["limit"] == 0
+    assert ev_off["data"]["offset"] == 3
+    assert len(ev_off["data"]["audit_runs"]) == 7
+
+    # Verify standard positive limit
+    ev_pos = next(e for e in events if e.get("request_id") == "req-limited-pos")
+    assert ev_pos["status"] == "ok"
+    assert ev_pos["data"]["total"] == 10
+    assert ev_pos["data"]["count"] == 3
+    assert ev_pos["data"]["limit"] == 3
+    assert len(ev_pos["data"]["audit_runs"]) == 3
+
+    # Verify negative limit rejection
+    ev_neg = next(e for e in events if e.get("request_id") == "req-neg-limit")
+    assert ev_neg["type"] == "error"
+    assert ev_neg["error_code"] == "INVALID_PARAMETER"
 
 
 def test_get_audit_details_success(
@@ -2871,3 +2977,177 @@ def test_list_links_validation_and_errors(
     ev_max = next(e for e in events if e.get("request_id") == "llk-lim-max")
     assert ev_max["status"] == "ok"
     assert ev_max["data"]["limit"] == 200
+
+
+def test_stage_a_desktop_bridge_handles_streaming_crawl_result(
+    bridge_and_stream: tuple[DesktopBridge, MockStream],
+    test_db_path: str,
+) -> None:
+    """Verifies desktop bridge correctly processes streaming CrawlResult with pages=[] and stats.pages_crawled > 0."""
+    bridge, stream = bridge_and_stream
+    bridge.handle_command_line(json.dumps({"request_id": "req-init", "action": "init", "db_path": test_db_path}))
+
+    db = DatabaseManager(test_db_path)
+    proj = ProjectRepository(db).create_project("Streaming Proj", "stream.com")
+
+    fake_stats = CrawlStats(
+        pages_crawled=2,
+        pages_success=2,
+        pages_failed=0,
+        urls_discovered=5,
+    )
+    fake_result = CrawlResult(
+        config=CrawlConfig(seed_url="https://stream.com"),
+        status=CrawlStatus.COMPLETED,
+        pages=[],  # Stage A streaming mode: pages list is empty
+        discovered_urls={"https://stream.com", "https://stream.com/p1"},
+        errors=[],
+        stats=fake_stats,
+    )
+
+    with patch("engine.desktop_bridge.run_audit", return_value=("stream-aid-1", fake_result)):
+        with patch("engine.desktop_bridge.AnalysisEngine.run_analysis") as mock_analyze:
+            bridge.handle_command_line(
+                json.dumps({
+                    "request_id": "req-stream-audit",
+                    "action": "start_audit",
+                    "project_id": proj.id,
+                    "seed_url": "https://stream.com",
+                })
+            )
+
+            fin_ev = stream.wait_for_event_type("finished", timeout=3.0)
+            assert fin_ev is not None
+            assert fin_ev["request_id"] == "req-stream-audit"
+            assert fin_ev["pages_crawled"] == 2
+            assert fin_ev["status"] == "completed"
+            assert mock_analyze.called, "AnalysisEngine.run_analysis should be invoked when pages_crawled > 0"
+
+
+def test_stage_a_desktop_bridge_zero_page_crawl_skips_analysis(
+    bridge_and_stream: tuple[DesktopBridge, MockStream],
+    test_db_path: str,
+) -> None:
+    """Verifies that zero-page crawls (e.g. max_pages=0 or immediate cancel) cleanly skip analysis."""
+    bridge, stream = bridge_and_stream
+    bridge.handle_command_line(json.dumps({"request_id": "req-init-z", "action": "init", "db_path": test_db_path}))
+
+    db = DatabaseManager(test_db_path)
+    proj = ProjectRepository(db).create_project("Zero Proj", "zero.com")
+
+    fake_stats = CrawlStats(pages_crawled=0, urls_discovered=1)
+    fake_result = CrawlResult(
+        config=CrawlConfig(seed_url="https://zero.com", max_pages=0),
+        status=CrawlStatus.MAX_PAGES_REACHED,
+        pages=[],
+        discovered_urls={"https://zero.com"},
+        errors=[],
+        stats=fake_stats,
+    )
+
+    with patch("engine.desktop_bridge.run_audit", return_value=("zero-aid-1", fake_result)):
+        with patch("engine.desktop_bridge.AnalysisEngine.run_analysis") as mock_analyze:
+            bridge.handle_command_line(
+                json.dumps({
+                    "request_id": "req-zero-audit",
+                    "action": "start_audit",
+                    "project_id": proj.id,
+                    "seed_url": "https://zero.com",
+                })
+            )
+
+            fin_ev = stream.wait_for_event_type("finished", timeout=3.0)
+            assert fin_ev is not None
+            assert fin_ev["pages_crawled"] == 0
+            assert fin_ev["health_score"] is None
+            assert not mock_analyze.called, "AnalysisEngine.run_analysis should NOT be invoked when pages_crawled == 0"
+
+
+def test_stage_b_desktop_bridge_audit_history_and_details_discovered_counts(
+    bridge_and_stream: tuple[DesktopBridge, MockStream],
+    test_db_path: str,
+) -> None:
+    """Verifies that list_audit_runs and get_audit_details return accurate discovered_urls counts without loading URL arrays."""
+    bridge, stream = bridge_and_stream
+    bridge.handle_command_line(json.dumps({"request_id": "req-init-b", "action": "init", "db_path": test_db_path}))
+
+    db = DatabaseManager(test_db_path)
+    p_repo = ProjectRepository(db)
+    a_repo = AuditRunRepository(db)
+
+    proj = p_repo.create_project("Stage B Proj", "stageb.com")
+    run = a_repo.create_audit_run(proj.id, "https://stageb.com", CrawlConfig("https://stageb.com"))
+
+    urls = [f"https://stageb.com/page-{i}" for i in range(1200)]
+    stats = CrawlStats(pages_crawled=50, urls_discovered=1200)
+
+    a_repo.update_completion(
+        audit_run_id=run.id,
+        status=AuditStatus.COMPLETED,
+        stats=stats,
+        discovered_urls=urls,
+    )
+
+    # 1. Test list_audit_runs returns exact discovered_count
+    bridge.handle_command_line(
+        json.dumps({
+            "request_id": "req-list-b",
+            "action": "list_audit_runs",
+            "project_id": proj.id,
+        })
+    )
+    events = stream.get_events()
+    list_ack = next(e for e in events if e.get("request_id") == "req-list-b")
+    assert list_ack["status"] == "ok"
+    audit_summary = list_ack["data"]["audit_runs"][0]
+    assert audit_summary["id"] == run.id
+    assert audit_summary["discovered_count"] == 1200
+    assert audit_summary["pages_crawled"] == 50
+    # Ensure discovered_urls array is NOT present in the summary
+    assert "discovered_urls" not in audit_summary
+
+    # 2. Test get_audit_details returns exact discovered_urls_count and explicit completeness
+    bridge.handle_command_line(
+        json.dumps({
+            "request_id": "req-details-b",
+            "action": "get_audit_details",
+            "audit_run_id": run.id,
+        })
+    )
+    events = stream.get_events()
+    details_ack = next(e for e in events if e.get("request_id") == "req-details-b")
+    assert details_ack["status"] == "ok"
+    run_details = details_ack["data"]["audit_run"]
+    assert run_details["id"] == run.id
+    assert run_details["discovered_urls_count"] == 1200
+    # Confirms that large audit (>1,000) is explicitly marked as not complete (sampled)
+    assert run_details["discovered_urls_complete"] is False
+    # Ensure raw discovered_urls array is NOT present in the audit_run dict
+    assert "discovered_urls" not in run_details
+
+    # 3. Test a small audit (<= 1,000 URLs) has discovered_urls_complete = True
+    small_run = a_repo.create_audit_run(proj.id, "https://stageb.com/small", CrawlConfig("https://stageb.com/small"))
+    small_urls = [f"https://stageb.com/small/{i}" for i in range(25)]
+    a_repo.update_completion(
+        audit_run_id=small_run.id,
+        status=AuditStatus.COMPLETED,
+        stats=CrawlStats(pages_crawled=5, urls_discovered=25),
+        discovered_urls=small_urls,
+    )
+
+    bridge.handle_command_line(
+        json.dumps({
+            "request_id": "req-details-small",
+            "action": "get_audit_details",
+            "audit_run_id": small_run.id,
+        })
+    )
+    events = stream.get_events()
+    small_ack = next(e for e in events if e.get("request_id") == "req-details-small")
+    assert small_ack["status"] == "ok"
+    small_details = small_ack["data"]["audit_run"]
+    assert small_details["discovered_urls_count"] == 25
+    assert small_details["discovered_urls_complete"] is True
+    assert "discovered_urls" not in small_details
+
+

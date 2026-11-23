@@ -330,7 +330,7 @@ class DesktopBridge:
             projects_data: list[dict[str, Any]] = []
             for p in projects:
                 p_dict = p.to_dict()
-                p_dict["audit_count"] = len(audit_repo.list_audit_runs_for_project(p.id))
+                p_dict["audit_count"] = audit_repo.count_audit_runs(p.id)
                 projects_data.append(p_dict)
 
             self.emit_ack(
@@ -396,20 +396,19 @@ class DesktopBridge:
 
         try:
             audit_repo = AuditRunRepository(self.db)
+            total = audit_repo.count_audit_runs(project_id)
+            repo_limit: int | None = None if limit == 0 else limit
             if project_id is not None:
                 audit_runs = audit_repo.list_audit_runs_for_project(
                     project_id,
-                    limit=limit,
+                    limit=repo_limit,
                     offset=offset,
                 )
             else:
-                with self.db.get_connection() as conn:
-                    sql = (
-                        "SELECT * FROM audit_runs ORDER BY started_at DESC, rowid DESC "
-                        "LIMIT ? OFFSET ?;"
-                    )
-                    rows = conn.execute(sql, (limit, offset)).fetchall()
-                    audit_runs = [AuditRun.from_row(r) for r in rows]
+                audit_runs = audit_repo.list_all_audit_runs(
+                    limit=repo_limit,
+                    offset=offset,
+                )
 
             summaries: list[dict[str, Any]] = []
             for run in audit_runs:
@@ -432,11 +431,7 @@ class DesktopBridge:
                     "completed_at": run.completed_at,
                     "stats": stats_data,
                     "pages_crawled": stats_data.get("pages_crawled", 0),
-                    "discovered_count": (
-                        len(run.discovered_urls)
-                        if isinstance(run.discovered_urls, list)
-                        else 0
-                    ),
+                    "discovered_count": run.total_discovered_urls,
                     "errors_count": (
                         len(run.errors)
                         if isinstance(run.errors, list)
@@ -448,7 +443,13 @@ class DesktopBridge:
                 request_id,
                 "list_audit_runs",
                 "ok",
-                data={"audit_runs": summaries, "count": len(summaries)},
+                data={
+                    "audit_runs": summaries,
+                    "count": len(summaries),
+                    "total": total,
+                    "limit": limit,
+                    "offset": offset,
+                },
             )
         except Exception as exc:
             logger.exception("Failed to list audit runs: %s", exc)
@@ -476,7 +477,7 @@ class DesktopBridge:
 
         try:
             audit_repo = AuditRunRepository(self.db)
-            audit_run = audit_repo.get_audit_run_by_id(audit_run_id)
+            audit_run = audit_repo.get_audit_run_by_id(audit_run_id, include_discovered_urls=False)
             if audit_run is None:
                 self.emit_error(
                     request_id,
@@ -544,11 +545,8 @@ class DesktopBridge:
                     "config": config_data,
                     "stats": stats_data,
                     "errors": audit_run.errors,
-                    "discovered_urls_count": (
-                        len(audit_run.discovered_urls)
-                        if isinstance(audit_run.discovered_urls, list)
-                        else 0
-                    ),
+                    "discovered_urls_count": audit_run.total_discovered_urls,
+                    "discovered_urls_complete": audit_run.is_stored_discovered_urls_complete,
                 },
                 "project": project_data,
                 "pages_count": pages_count,
@@ -602,7 +600,7 @@ class DesktopBridge:
 
         try:
             audit_repo = AuditRunRepository(self.db)
-            audit_run = audit_repo.get_audit_run_by_id(audit_run_id)
+            audit_run = audit_repo.get_audit_run_by_id(audit_run_id, include_discovered_urls=False)
             if audit_run is None:
                 self.emit_error(
                     request_id,
@@ -801,7 +799,7 @@ class DesktopBridge:
 
         try:
             audit_repo = AuditRunRepository(self.db)
-            audit_run = audit_repo.get_audit_run_by_id(audit_run_id)
+            audit_run = audit_repo.get_audit_run_by_id(audit_run_id, include_discovered_urls=False)
             if audit_run is None:
                 self.emit_error(
                     request_id,
@@ -1025,7 +1023,7 @@ class DesktopBridge:
 
         try:
             audit_repo = AuditRunRepository(self.db)
-            audit_run = audit_repo.get_audit_run_by_id(audit_run_id)
+            audit_run = audit_repo.get_audit_run_by_id(audit_run_id, include_discovered_urls=False)
             if audit_run is None:
                 self.emit_error(
                     request_id,
@@ -1128,7 +1126,7 @@ class DesktopBridge:
 
         try:
             audit_repo = AuditRunRepository(self.db)
-            audit_run = audit_repo.get_audit_run_by_id(audit_run_id)
+            audit_run = audit_repo.get_audit_run_by_id(audit_run_id, include_discovered_urls=False)
             if audit_run is None:
                 self.emit_error(
                     request_id,
@@ -1546,7 +1544,7 @@ class DesktopBridge:
 
             # 2. Run analysis automatically if crawl completed or hit max pages
             health_score: float | None = None
-            if not token.is_cancelled and crawl_result.pages:
+            if not token.is_cancelled and crawl_result.stats.pages_crawled > 0:
                 try:
                     engine = AnalysisEngine(self.db)
                     engine.run_analysis(audit_run_id, persist=True)
@@ -1565,7 +1563,7 @@ class DesktopBridge:
                 "type": "progress",
                 "request_id": request_id,
                 "audit_run_id": audit_run_id,
-                "crawled_count": len(crawl_result.pages),
+                "crawled_count": crawl_result.stats.pages_crawled,
                 "current_url": None,
                 "status_code": None,
                 "response_time_ms": None,
@@ -1580,7 +1578,7 @@ class DesktopBridge:
                 "request_id": request_id,
                 "audit_run_id": audit_run_id,
                 "status": final_status,
-                "pages_crawled": len(crawl_result.pages),
+                "pages_crawled": crawl_result.stats.pages_crawled,
                 "discovered_count": len(crawl_result.discovered_urls),
                 "errors_count": len(crawl_result.errors),
                 "health_score": health_score,

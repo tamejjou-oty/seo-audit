@@ -95,6 +95,7 @@ class CrawlConfig:
     max_redirects: int = 10
     verify_ssl: bool = True
     excluded_patterns: list[str] = field(default_factory=list)
+    retain_pages: bool = True
 
     def __post_init__(self) -> None:
         """Validate configuration parameters."""
@@ -184,10 +185,15 @@ class Crawler:
         http_client: HttpClient | None = None,
         cancellation_token: CancellationToken | None = None,
         on_page_crawled: Callable[[CrawledPage], None] | None = None,
+        retain_pages: bool | None = None,
     ):
         self.config = config
         self.cancellation_token = cancellation_token or CancellationToken()
         self.on_page_crawled = on_page_crawled
+        if retain_pages is not None:
+            self.retain_pages = bool(retain_pages)
+        else:
+            self.retain_pages = getattr(config, "retain_pages", True)
 
         # Instantiate or reuse HTTP client
         if http_client is not None:
@@ -631,7 +637,7 @@ class Crawler:
             for item in current_level:
                 u, d = item
                 if u not in visited_urls:
-                    if len(crawled_pages) + len(to_crawl) >= self.config.max_pages:
+                    if stats.pages_crawled + len(to_crawl) >= self.config.max_pages:
                         break
                     visited_urls.add(u)
                     to_crawl.append((u, d))
@@ -650,7 +656,8 @@ class Crawler:
                         break
 
                     page = self._crawl_single_page(u, d)
-                    crawled_pages.append(page)
+                    if self.retain_pages:
+                        crawled_pages.append(page)
                     self._update_stats_for_page(stats, page)
                     if page.final_url:
                         norm_final = normalize_url(page.final_url)
@@ -675,7 +682,7 @@ class Crawler:
                                 discovered_urls.add(discovered)
                                 next_level.append((discovered, d + 1))
 
-                    if len(crawled_pages) >= self.config.max_pages:
+                    if stats.pages_crawled >= self.config.max_pages:
                         status = CrawlStatus.MAX_PAGES_REACHED
                         break
             else:
@@ -714,7 +721,8 @@ class Crawler:
                                 error_type="ExecutionError",
                             )
 
-                        crawled_pages.append(page)
+                        if self.retain_pages:
+                            crawled_pages.append(page)
                         self._update_stats_for_page(stats, page)
                         if page.final_url:
                             norm_final = normalize_url(page.final_url)
@@ -738,7 +746,7 @@ class Crawler:
                                     discovered_urls.add(discovered)
                                     next_level.append((discovered, d + 1))
 
-                        if len(crawled_pages) >= self.config.max_pages:
+                        if stats.pages_crawled >= self.config.max_pages:
                             status = CrawlStatus.MAX_PAGES_REACHED
                             break
 

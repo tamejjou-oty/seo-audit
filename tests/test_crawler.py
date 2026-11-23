@@ -1470,3 +1470,90 @@ class TestDeterministicPacingAndCancellation:
         # Crucial: verify HTTP GET for /p1 was NOT issued
         requested_urls = [r.full_url for r in handler.recorded_requests]
         assert "https://example.com/p1" not in requested_urls
+
+
+class TestCrawlerRetainPagesStreaming:
+    """Verifies backward compatibility and streaming mode behavior of retain_pages."""
+
+    def test_default_retain_pages_is_true(self) -> None:
+        seed = "https://example.com/"
+        responses = {
+            seed: (200, {"Content-Type": "text/html"}, html_page("Home", ["/p1"])),
+            "https://example.com/p1": (200, {"Content-Type": "text/html"}, html_page("P1")),
+            "https://example.com/robots.txt": (404, {}, b""),
+        }
+        client = make_mock_client(responses)
+        config = CrawlConfig(seed_url=seed, max_pages=5)
+        crawler = Crawler(config, http_client=client)
+
+        assert crawler.retain_pages is True
+        result = crawler.run()
+        assert len(result.pages) == 2
+        assert result.stats.pages_crawled == 2
+        assert result.pages[0].url == seed
+
+    def test_streaming_mode_retain_pages_false_releases_pages(self) -> None:
+        seed = "https://example.com/"
+        responses = {
+            seed: (200, {"Content-Type": "text/html"}, html_page("Home", ["/p1", "/p2"])),
+            "https://example.com/p1": (200, {"Content-Type": "text/html"}, html_page("P1")),
+            "https://example.com/p2": (200, {"Content-Type": "text/html"}, html_page("P2")),
+            "https://example.com/robots.txt": (404, {}, b""),
+        }
+        client = make_mock_client(responses)
+        config = CrawlConfig(seed_url=seed, max_pages=10, retain_pages=False)
+        received_callbacks: list[str] = []
+
+        def on_crawled(page: CrawledPage) -> None:
+            received_callbacks.append(page.url)
+
+        crawler = Crawler(config, http_client=client, on_page_crawled=on_crawled)
+        assert crawler.retain_pages is False
+
+        result = crawler.run()
+        # Pages are NOT retained in result.pages
+        assert len(result.pages) == 0
+        # Statistics remain 100% accurate
+        assert result.stats.pages_crawled == 3
+        assert result.stats.pages_success == 3
+        assert result.stats.urls_discovered == 3
+        # Callbacks received every page object during execution
+        assert set(received_callbacks) == {seed, "https://example.com/p1", "https://example.com/p2"}
+        # Discovered URLs and status remain accurate
+        assert result.status == CrawlStatus.COMPLETED
+
+    def test_streaming_mode_max_pages_reached(self) -> None:
+        seed = "https://example.com/"
+        responses = {
+            seed: (200, {"Content-Type": "text/html"}, html_page("Home", ["/p1", "/p2", "/p3"])),
+            "https://example.com/p1": (200, {"Content-Type": "text/html"}, html_page("P1")),
+            "https://example.com/p2": (200, {"Content-Type": "text/html"}, html_page("P2")),
+            "https://example.com/p3": (200, {"Content-Type": "text/html"}, html_page("P3")),
+            "https://example.com/robots.txt": (404, {}, b""),
+        }
+        client = make_mock_client(responses)
+        config = CrawlConfig(seed_url=seed, max_pages=2, retain_pages=False)
+        crawler = Crawler(config, http_client=client)
+
+        result = crawler.run()
+        assert len(result.pages) == 0
+        assert result.stats.pages_crawled == 2
+        assert result.status == CrawlStatus.MAX_PAGES_REACHED
+
+    def test_streaming_mode_concurrent_execution(self) -> None:
+        seed = "https://example.com/"
+        responses = {
+            seed: (200, {"Content-Type": "text/html"}, html_page("Home", ["/p1", "/p2"])),
+            "https://example.com/p1": (200, {"Content-Type": "text/html"}, html_page("P1")),
+            "https://example.com/p2": (200, {"Content-Type": "text/html"}, html_page("P2")),
+            "https://example.com/robots.txt": (404, {}, b""),
+        }
+        client = make_mock_client(responses)
+        config = CrawlConfig(seed_url=seed, max_pages=10, concurrency=2, retain_pages=False)
+        crawler = Crawler(config, http_client=client)
+
+        result = crawler.run()
+        assert len(result.pages) == 0
+        assert result.stats.pages_crawled == 3
+        assert result.status == CrawlStatus.COMPLETED
+

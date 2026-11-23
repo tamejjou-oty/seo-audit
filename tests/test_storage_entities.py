@@ -487,6 +487,132 @@ def test_link_internal_targets_resolution(
     assert rext.target_page_id is None
 
 
+def test_link_internal_targets_empty_audit(
+    db: DatabaseManager,
+    test_context: tuple[str, str],
+) -> None:
+    """Verifies that link_internal_targets handles empty audit runs cleanly."""
+    _, audit_id = test_context
+    link_repo = LinkRepository(db)
+    assert link_repo.link_internal_targets(audit_id) == 0
+
+
+def test_link_internal_targets_pre_existing_preserved(
+    db: DatabaseManager,
+    test_context: tuple[str, str],
+) -> None:
+    """Verifies that links with pre-existing target_page_id are not overwritten or corrupted."""
+    _, audit_id = test_context
+    page_repo = PageRepository(db)
+    link_repo = LinkRepository(db)
+
+    p1 = page_repo.insert_page(PageRecord(audit_id, "https://example.com/1", "https://example.com/1", 200))
+    p2 = page_repo.insert_page(PageRecord(audit_id, "https://example.com/2", "https://example.com/2", 200))
+
+    # Link has target_page_id=p2.id already set, even though url points to p1
+    l1 = link_repo.insert_link(LinkRecord(
+        audit_run_id=audit_id,
+        source_page_id=p1.id,
+        target_page_id=p2.id,
+        url="https://example.com/1",
+        raw_href="/1",
+        is_internal=True,
+    ))
+
+    updated = link_repo.link_internal_targets(audit_id)
+    assert updated == 0
+
+    reloaded = next(l for l in link_repo.get_links_by_source_page(audit_id, p1.id) if l.id == l1.id)
+    assert reloaded.target_page_id == p2.id
+
+
+def test_link_internal_targets_duplicate_final_urls_deterministic(
+    db: DatabaseManager,
+    test_context: tuple[str, str],
+) -> None:
+    """Verifies that multiple pages redirecting to identical destination resolve deterministically to MIN(id)."""
+    _, audit_id = test_context
+    page_repo = PageRepository(db)
+    link_repo = LinkRepository(db)
+
+    # Two distinct pages redirect to the same final_url
+    p1 = page_repo.insert_page(PageRecord(audit_id, "https://example.com/redir-1", "https://example.com/shared-dest", 301, is_redirect=True))
+    p2 = page_repo.insert_page(PageRecord(audit_id, "https://example.com/redir-2", "https://example.com/shared-dest", 301, is_redirect=True))
+
+    l_dest = link_repo.insert_link(LinkRecord(
+        audit_run_id=audit_id,
+        source_page_id=p1.id,
+        url="https://example.com/shared-dest",
+        raw_href="/shared-dest",
+        is_internal=True,
+    ))
+
+    updated = link_repo.link_internal_targets(audit_id)
+    assert updated == 1
+
+    reloaded = next(l for l in link_repo.get_links_by_source_page(audit_id, p1.id) if l.id == l_dest.id)
+    assert reloaded.target_page_id == min(p1.id, p2.id)
+
+
+def test_link_internal_targets_idempotent_repeated_execution(
+    db: DatabaseManager,
+    test_context: tuple[str, str],
+) -> None:
+    """Verifies that calling link_internal_targets repeatedly is idempotent and modifies 0 additional rows."""
+    _, audit_id = test_context
+    page_repo = PageRepository(db)
+    link_repo = LinkRepository(db)
+
+    p1 = page_repo.insert_page(PageRecord(audit_id, "https://example.com/1", "https://example.com/1", 200))
+    l1 = link_repo.insert_link(LinkRecord(audit_run_id=audit_id, source_page_id=p1.id, url="https://example.com/1", raw_href="/1", is_internal=True))
+
+    assert link_repo.link_internal_targets(audit_id) == 1
+    assert link_repo.link_internal_targets(audit_id) == 0
+    assert link_repo.link_internal_targets(audit_id) == 0
+
+    reloaded = next(l for l in link_repo.get_links_by_source_page(audit_id, p1.id) if l.id == l1.id)
+    assert reloaded.target_page_id == p1.id
+
+
+def test_link_internal_targets_cross_audit_isolation(
+    db: DatabaseManager,
+    test_context: tuple[str, str],
+) -> None:
+    """Verifies that link resolution strictly isolates audit runs without cross-audit linking."""
+    _, audit_1 = test_context
+    p_repo = ProjectRepository(db)
+    a_repo = AuditRunRepository(db)
+    page_repo = PageRepository(db)
+    link_repo = LinkRepository(db)
+
+    # Create Audit 2 with identical page URL
+    p2_id = p_repo.create_project("P2", "p2.com").id
+    audit_2 = a_repo.create_audit_run(p2_id, "https://p2.com", CrawlConfig("https://p2.com")).id
+
+    p_a1 = page_repo.insert_page(PageRecord(audit_1, "https://example.com/page", "https://example.com/page", 200))
+    p_a2 = page_repo.insert_page(PageRecord(audit_2, "https://example.com/page", "https://example.com/page", 200))
+
+    # Link in audit 2
+    l_a2 = link_repo.insert_link(LinkRecord(
+        audit_run_id=audit_2,
+        source_page_id=p_a2.id,
+        target_page_id=None,
+        url="https://example.com/page",
+        raw_href="/page",
+        is_internal=True,
+    ))
+
+    # Resolving audit 1 must not touch audit 2
+    assert link_repo.link_internal_targets(audit_1) == 0
+    reloaded_a2 = next(l for l in link_repo.get_links_by_source_page(audit_2, p_a2.id) if l.id == l_a2.id)
+    assert reloaded_a2.target_page_id is None
+
+    # Resolving audit 2 links to p_a2 in audit 2, never p_a1
+    assert link_repo.link_internal_targets(audit_2) == 1
+    reloaded_a2 = next(l for l in link_repo.get_links_by_source_page(audit_2, p_a2.id) if l.id == l_a2.id)
+    assert reloaded_a2.target_page_id == p_a2.id
+
+
 def test_cross_audit_target_page_id_trigger_rejection(
     db: DatabaseManager,
     test_context: tuple[str, str],

@@ -327,6 +327,7 @@ function makeListAuditRunsAck(count = 2, projectId = 'proj-1'): ListAuditRunsAck
         },
       ].slice(0, count),
       count,
+      total: count,
     },
   };
 }
@@ -1523,6 +1524,8 @@ describe('useEngine Read Query Methods & State Management', () => {
     assert.strictEqual(harness.getResult().auditRuns.length, 2);
     assert.strictEqual(harness.getResult().auditRuns[0].seed_url, 'https://alpha.com');
     assert.strictEqual(harness.getResult().auditRunsCount, 2);
+    assert.strictEqual(harness.getResult().totalAuditRuns, 2);
+    assert.strictEqual(harness.getResult().auditRunsTotal, 2);
     assert.strictEqual(harness.getResult().isLoadingAuditRuns, false);
     assert.strictEqual(harness.getResult().auditRunsError, null);
   });
@@ -4820,5 +4823,577 @@ describe('useEngine Site Audit Data Integration', () => {
 
     harness.render();
     assert.strictEqual(harness.getResult().listLinks, harness.getResult().loadLinks);
+  });
+
+  describe('73-82. Audit History Pagination & Total Counts', () => {
+    test('73. loadAuditRuns() first page retrieves initial slice and exposes total count', async () => {
+      const mockListAuditRuns = async (_pid?: string, limit?: number, offset?: number) => ({
+        type: 'ack' as const,
+        request_id: 'req-first-page',
+        action: 'list_audit_runs' as const,
+        status: 'ok' as const,
+        data: {
+          audit_runs: [
+            {
+              id: 'run-1',
+              project_id: 'p1',
+              seed_url: 'https://example.com/1',
+              status: 'completed' as const,
+              started_at: '2026-11-22T01:00:00Z',
+              completed_at: '2026-11-22T01:01:00Z',
+              stats: { pages_crawled: 10 },
+              pages_crawled: 10,
+              discovered_count: 20,
+              errors_count: 0,
+            },
+            {
+              id: 'run-2',
+              project_id: 'p1',
+              seed_url: 'https://example.com/2',
+              status: 'completed' as const,
+              started_at: '2026-11-22T02:00:00Z',
+              completed_at: '2026-11-22T02:01:00Z',
+              stats: { pages_crawled: 15 },
+              pages_crawled: 15,
+              discovered_count: 30,
+              errors_count: 0,
+            },
+          ],
+          count: 2,
+          total: 25,
+          limit: limit ?? 10,
+          offset: offset ?? 0,
+        },
+      });
+
+      const harness = createHookHarness(() =>
+        useEngine({
+          autoInit: false,
+          _testOverrides: {
+            listAuditRuns: mockListAuditRuns,
+            getSystemStatus: async () => makeSystemStatusEvent(),
+            subscribeToEngineEvents: () => () => {},
+          },
+        })
+      );
+
+      harness.render();
+      assert.strictEqual(harness.getResult().totalAuditRuns, 0);
+
+      await harness.getResult().loadAuditRuns(undefined, 10, 0);
+      harness.render();
+
+      assert.strictEqual(harness.getResult().auditRuns.length, 2);
+      assert.strictEqual(harness.getResult().auditRunsCount, 2);
+      assert.strictEqual(harness.getResult().totalAuditRuns, 25);
+      assert.strictEqual(harness.getResult().auditRunsTotal, 25);
+      assert.strictEqual(harness.getResult().auditRunsData?.offset, 0);
+      assert.strictEqual(harness.getResult().auditRunsData?.limit, 10);
+    });
+
+    test('74. loadAuditRuns() middle page passes correct offset and updates slice without losing total count', async () => {
+      let capturedLimit: number | undefined;
+      let capturedOffset: number | undefined;
+
+      const mockListAuditRuns = async (_pid?: string, limit?: number, offset?: number) => {
+        capturedLimit = limit;
+        capturedOffset = offset;
+        return {
+          type: 'ack' as const,
+          request_id: 'req-mid-page',
+          action: 'list_audit_runs' as const,
+          status: 'ok' as const,
+          data: {
+            audit_runs: [
+              {
+                id: 'run-11',
+                project_id: 'p1',
+                seed_url: 'https://example.com/11',
+                status: 'completed' as const,
+                started_at: '2026-11-22T03:00:00Z',
+                completed_at: '2026-11-22T03:01:00Z',
+                stats: { pages_crawled: 5 },
+                pages_crawled: 5,
+                discovered_count: 10,
+                errors_count: 0,
+              },
+            ],
+            count: 1,
+            total: 25,
+            limit: limit ?? 10,
+            offset: offset ?? 10,
+          },
+        };
+      };
+
+      const harness = createHookHarness(() =>
+        useEngine({
+          autoInit: false,
+          _testOverrides: {
+            listAuditRuns: mockListAuditRuns,
+            getSystemStatus: async () => makeSystemStatusEvent(),
+            subscribeToEngineEvents: () => () => {},
+          },
+        })
+      );
+
+      harness.render();
+      await harness.getResult().loadAuditRuns(undefined, 10, 10);
+      harness.render();
+
+      assert.strictEqual(capturedLimit, 10);
+      assert.strictEqual(capturedOffset, 10);
+      assert.strictEqual(harness.getResult().auditRuns.length, 1);
+      assert.strictEqual(harness.getResult().auditRuns[0].id, 'run-11');
+      assert.strictEqual(harness.getResult().totalAuditRuns, 25);
+    });
+
+    test('75. loadAuditRuns() last page returns partial or terminal records', async () => {
+      const mockListAuditRuns = async (_pid?: string, limit?: number, offset?: number) => ({
+        type: 'ack' as const,
+        request_id: 'req-last-page',
+        action: 'list_audit_runs' as const,
+        status: 'ok' as const,
+        data: {
+          audit_runs: [
+            {
+              id: 'run-25',
+              project_id: 'p1',
+              seed_url: 'https://example.com/25',
+              status: 'completed' as const,
+              started_at: '2026-11-22T04:00:00Z',
+              completed_at: '2026-11-22T04:01:00Z',
+              stats: { pages_crawled: 8 },
+              pages_crawled: 8,
+              discovered_count: 12,
+              errors_count: 0,
+            },
+          ],
+          count: 1,
+          total: 25,
+          limit: limit ?? 10,
+          offset: offset ?? 20,
+        },
+      });
+
+      const harness = createHookHarness(() =>
+        useEngine({
+          autoInit: false,
+          _testOverrides: {
+            listAuditRuns: mockListAuditRuns,
+            getSystemStatus: async () => makeSystemStatusEvent(),
+            subscribeToEngineEvents: () => () => {},
+          },
+        })
+      );
+
+      harness.render();
+      await harness.getResult().loadAuditRuns(undefined, 10, 20);
+      harness.render();
+
+      assert.strictEqual(harness.getResult().auditRuns.length, 1);
+      assert.strictEqual(harness.getResult().auditRuns[0].id, 'run-25');
+      assert.strictEqual(harness.getResult().auditRunsCount, 1);
+      assert.strictEqual(harness.getResult().totalAuditRuns, 25);
+    });
+
+    test('76. loadAuditRuns() empty history handles 0 items and 0 total cleanly', async () => {
+      const mockListAuditRuns = async (_pid?: string, limit?: number, offset?: number) => ({
+        type: 'ack' as const,
+        request_id: 'req-empty-page',
+        action: 'list_audit_runs' as const,
+        status: 'ok' as const,
+        data: {
+          audit_runs: [],
+          count: 0,
+          total: 0,
+          limit: limit ?? 10,
+          offset: offset ?? 0,
+        },
+      });
+
+      const harness = createHookHarness(() =>
+        useEngine({
+          autoInit: false,
+          _testOverrides: {
+            listAuditRuns: mockListAuditRuns,
+            getSystemStatus: async () => makeSystemStatusEvent(),
+            subscribeToEngineEvents: () => () => {},
+          },
+        })
+      );
+
+      harness.render();
+      await harness.getResult().loadAuditRuns(undefined, 10, 0);
+      harness.render();
+
+      assert.strictEqual(harness.getResult().auditRuns.length, 0);
+      assert.strictEqual(harness.getResult().auditRunsCount, 0);
+      assert.strictEqual(harness.getResult().totalAuditRuns, 0);
+      assert.strictEqual(harness.getResult().auditRunsTotal, 0);
+      assert.strictEqual(harness.getResult().auditRunsError, null);
+    });
+
+    test('77. loadAuditRuns() changing project filters by project ID and reflects scoped total count', async () => {
+      let queriedProjectId: string | undefined;
+
+      const mockListAuditRuns = async (pid?: string) => {
+        queriedProjectId = pid;
+        const total = pid === 'proj-abc' ? 3 : 17;
+        return {
+          type: 'ack' as const,
+          request_id: 'req-proj-filter',
+          action: 'list_audit_runs' as const,
+          status: 'ok' as const,
+          data: {
+            audit_runs: [
+              {
+                id: `run-${pid ?? 'all'}-1`,
+                project_id: pid ?? 'p-all',
+                seed_url: 'https://site.com',
+                status: 'completed' as const,
+                started_at: '2026-11-22T05:00:00Z',
+                completed_at: '2026-11-22T05:01:00Z',
+                stats: { pages_crawled: 1 },
+                pages_crawled: 1,
+                discovered_count: 1,
+                errors_count: 0,
+              },
+            ],
+            count: 1,
+            total,
+            limit: 10,
+            offset: 0,
+          },
+        };
+      };
+
+      const harness = createHookHarness(() =>
+        useEngine({
+          autoInit: false,
+          _testOverrides: {
+            listAuditRuns: mockListAuditRuns,
+            getSystemStatus: async () => makeSystemStatusEvent(),
+            subscribeToEngineEvents: () => () => {},
+          },
+        })
+      );
+
+      harness.render();
+      // 1. All projects query
+      await harness.getResult().loadAuditRuns(undefined, 10, 0);
+      harness.render();
+      assert.strictEqual(queriedProjectId, undefined);
+      assert.strictEqual(harness.getResult().totalAuditRuns, 17);
+
+      // 2. Filtered project query
+      await harness.getResult().loadAuditRuns('proj-abc', 10, 0);
+      harness.render();
+      assert.strictEqual(queriedProjectId, 'proj-abc');
+      assert.strictEqual(harness.getResult().totalAuditRuns, 3);
+      assert.strictEqual(harness.getResult().auditRuns[0].project_id, 'proj-abc');
+    });
+
+    test('78. loadAuditRuns() changing page size forwards new limit', async () => {
+      let requestedLimit: number | undefined;
+
+      const mockListAuditRuns = async (_pid?: string, limit?: number) => {
+        requestedLimit = limit;
+        return {
+          type: 'ack' as const,
+          request_id: 'req-size',
+          action: 'list_audit_runs' as const,
+          status: 'ok' as const,
+          data: {
+            audit_runs: [],
+            count: 0,
+            total: 45,
+            limit: limit ?? 25,
+            offset: 0,
+          },
+        };
+      };
+
+      const harness = createHookHarness(() =>
+        useEngine({
+          autoInit: false,
+          _testOverrides: {
+            listAuditRuns: mockListAuditRuns,
+            getSystemStatus: async () => makeSystemStatusEvent(),
+            subscribeToEngineEvents: () => () => {},
+          },
+        })
+      );
+
+      harness.render();
+      await harness.getResult().loadAuditRuns(undefined, 25, 0);
+      assert.strictEqual(requestedLimit, 25);
+
+      await harness.getResult().loadAuditRuns(undefined, 50, 0);
+      assert.strictEqual(requestedLimit, 50);
+    });
+
+    test('79. loadAuditRuns() sequential page navigation ensures distinct entries without duplication', async () => {
+      const page1Runs = [
+        { id: 'run-p1-1', seed_url: 'https://site.com/1' },
+        { id: 'run-p1-2', seed_url: 'https://site.com/2' },
+      ];
+      const page2Runs = [
+        { id: 'run-p2-3', seed_url: 'https://site.com/3' },
+        { id: 'run-p2-4', seed_url: 'https://site.com/4' },
+      ];
+
+      const mockListAuditRuns = async (_pid?: string, _limit?: number, offset?: number) => ({
+        type: 'ack' as const,
+        request_id: `req-page-${offset}`,
+        action: 'list_audit_runs' as const,
+        status: 'ok' as const,
+        data: {
+          audit_runs: (offset === 0 ? page1Runs : page2Runs).map((r) => ({
+            id: r.id,
+            project_id: 'p1',
+            seed_url: r.seed_url,
+            status: 'completed' as const,
+            started_at: '2026-11-22T06:00:00Z',
+            completed_at: '2026-11-22T06:01:00Z',
+            stats: { pages_crawled: 1 },
+            pages_crawled: 1,
+            discovered_count: 1,
+            errors_count: 0,
+          })),
+          count: 2,
+          total: 4,
+          limit: 2,
+          offset: offset ?? 0,
+        },
+      });
+
+      const harness = createHookHarness(() =>
+        useEngine({
+          autoInit: false,
+          _testOverrides: {
+            listAuditRuns: mockListAuditRuns,
+            getSystemStatus: async () => makeSystemStatusEvent(),
+            subscribeToEngineEvents: () => () => {},
+          },
+        })
+      );
+
+      harness.render();
+      // Load Page 1
+      await harness.getResult().loadAuditRuns(undefined, 2, 0);
+      harness.render();
+      const p1Ids = harness.getResult().auditRuns.map((r) => r.id);
+      assert.deepStrictEqual(p1Ids, ['run-p1-1', 'run-p1-2']);
+
+      // Load Page 2 (Next →)
+      await harness.getResult().loadAuditRuns(undefined, 2, 2);
+      harness.render();
+      const p2Ids = harness.getResult().auditRuns.map((r) => r.id);
+      assert.deepStrictEqual(p2Ids, ['run-p2-3', 'run-p2-4']);
+
+      // No overlapping IDs between pages
+      const allIds = [...p1Ids, ...p2Ids];
+      assert.strictEqual(new Set(allIds).size, 4);
+    });
+
+    test('80. loadAuditRuns() race resolution: older page request resolving late is discarded', async () => {
+      const req1Deferred = createDeferred<ListAuditRunsAck>();
+      const req2Deferred = createDeferred<ListAuditRunsAck>();
+      let callCount = 0;
+
+      const harness = createHookHarness(() =>
+        useEngine({
+          autoInit: false,
+          _testOverrides: {
+            listAuditRuns: async () => {
+              callCount++;
+              if (callCount === 1) {
+                return req1Deferred.promise;
+              }
+              return req2Deferred.promise;
+            },
+            getSystemStatus: async () => makeSystemStatusEvent(),
+            subscribeToEngineEvents: () => () => {},
+          },
+        })
+      );
+
+      harness.render();
+      // Page 1 dispatched first, Page 2 dispatched second
+      const p1 = harness.getResult().loadAuditRuns(undefined, 10, 0);
+      const p2 = harness.getResult().loadAuditRuns(undefined, 10, 10);
+
+      // Page 2 finishes first
+      req2Deferred.resolve({
+        type: 'ack',
+        request_id: 'req-page-2',
+        action: 'list_audit_runs',
+        status: 'ok',
+        data: {
+          audit_runs: [
+            {
+              id: 'run-newer-page-2',
+              project_id: 'p1',
+              seed_url: 'https://site.com/p2',
+              status: 'completed',
+              started_at: '2026-11-22T07:00:00Z',
+              completed_at: '2026-11-22T07:01:00Z',
+              stats: { pages_crawled: 1 },
+              pages_crawled: 1,
+              discovered_count: 1,
+              errors_count: 0,
+            },
+          ],
+          count: 1,
+          total: 20,
+          limit: 10,
+          offset: 10,
+        },
+      });
+      await p2;
+      harness.render();
+
+      assert.strictEqual(harness.getResult().auditRuns[0].id, 'run-newer-page-2');
+
+      // Page 1 finishes later
+      req1Deferred.resolve({
+        type: 'ack',
+        request_id: 'req-page-1-stale',
+        action: 'list_audit_runs',
+        status: 'ok',
+        data: {
+          audit_runs: [
+            {
+              id: 'run-older-page-1',
+              project_id: 'p1',
+              seed_url: 'https://site.com/p1',
+              status: 'completed',
+              started_at: '2026-11-22T06:00:00Z',
+              completed_at: '2026-11-22T06:01:00Z',
+              stats: { pages_crawled: 1 },
+              pages_crawled: 1,
+              discovered_count: 1,
+              errors_count: 0,
+            },
+          ],
+          count: 1,
+          total: 20,
+          limit: 10,
+          offset: 0,
+        },
+      });
+      await p1;
+      harness.render();
+
+      // Older page 1 is discarded; state retains newer page 2
+      assert.strictEqual(harness.getResult().auditRuns[0].id, 'run-newer-page-2');
+    });
+
+    test('81. loadAuditRuns() unlimited mode (limit=0) retrieves all matching runs and exposes total', async () => {
+      const mockListAuditRuns = async (_pid?: string, limit?: number, offset?: number) => ({
+        type: 'ack' as const,
+        request_id: 'req-unlimited-all',
+        action: 'list_audit_runs' as const,
+        status: 'ok' as const,
+        data: {
+          audit_runs: Array.from({ length: 15 }, (_, i) => ({
+            id: `run-${i + 1}`,
+            project_id: 'p1',
+            seed_url: `https://site.com/${i + 1}`,
+            status: 'completed' as const,
+            started_at: `2026-11-22T0${Math.floor(i / 6)}:00:00Z`,
+            completed_at: null,
+            stats: { pages_crawled: 5 },
+            pages_crawled: 5,
+            discovered_count: 10,
+            errors_count: 0,
+          })),
+          count: 15,
+          total: 15,
+          limit,
+          offset,
+        },
+      });
+
+      const harness = createHookHarness(() =>
+        useEngine({
+          autoInit: false,
+          _testOverrides: {
+            listAuditRuns: mockListAuditRuns,
+            getSystemStatus: async () => makeSystemStatusEvent(),
+            subscribeToEngineEvents: () => () => {},
+          },
+        })
+      );
+      harness.render();
+
+      await harness.getResult().loadAuditRuns(undefined, 0, 0);
+      harness.render();
+
+      const res = harness.getResult();
+      assert.strictEqual(res.auditRuns.length, 15);
+      assert.strictEqual(res.totalAuditRuns, 15);
+      assert.strictEqual(res.auditRunsTotal, 15);
+      assert.strictEqual(res.auditRunsData?.limit, 0);
+    });
+
+    test('82. Site Audit workspace allows selecting an audit older than the latest 100 when loaded with limit=0', async () => {
+      // 125 historical audits: run-1 (latest) through run-125 (oldest)
+      const mockAuditRuns = Array.from({ length: 125 }, (_, i) => ({
+        id: `run-${i + 1}`,
+        project_id: 'p-legacy',
+        seed_url: `https://historical-site.com/run-${i + 1}`,
+        status: 'completed' as const,
+        started_at: new Date(Date.now() - i * 86400000).toISOString(),
+        completed_at: null,
+        stats: { pages_crawled: 12 },
+        pages_crawled: 12,
+        discovered_count: 24,
+        errors_count: 0,
+      }));
+
+      const mockListAuditRuns = async (_pid?: string, limit?: number, offset?: number) => ({
+        type: 'ack' as const,
+        request_id: 'req-site-audit-all',
+        action: 'list_audit_runs' as const,
+        status: 'ok' as const,
+        data: {
+          audit_runs: mockAuditRuns,
+          count: mockAuditRuns.length,
+          total: mockAuditRuns.length,
+          limit,
+          offset,
+        },
+      });
+
+      const harness = createHookHarness(() =>
+        useEngine({
+          autoInit: false,
+          _testOverrides: {
+            listAuditRuns: mockListAuditRuns,
+            getSystemStatus: async () => makeSystemStatusEvent(),
+            subscribeToEngineEvents: () => () => {},
+          },
+        })
+      );
+      harness.render();
+
+      // App loads Site Audit with limit=0, offset=0
+      await harness.getResult().loadAuditRuns(undefined, 0, 0);
+      harness.render();
+
+      const res = harness.getResult();
+      // Verifies all 125 runs are present
+      assert.strictEqual(res.auditRuns.length, 125);
+      // Verifies run #115 (older than the latest 100) is present and accessible
+      const olderAudit = res.auditRuns.find((r) => r.id === 'run-115');
+      assert.ok(olderAudit, 'Audit run #115 (older than latest 100) must be present in auditRuns');
+      assert.strictEqual(olderAudit.seed_url, 'https://historical-site.com/run-115');
+
+      // Verifies the oldest run #125 is also present
+      const oldestAudit = res.auditRuns[124];
+      assert.strictEqual(oldestAudit.id, 'run-125');
+    });
   });
 });

@@ -176,6 +176,9 @@ export interface AuditRunSummary {
 export interface ListAuditRunsData {
   audit_runs: AuditRunSummary[];
   count: number;
+  total?: number;
+  limit?: number;
+  offset?: number;
 }
 
 export interface ListAuditRunsAck extends AckEvent {
@@ -195,6 +198,7 @@ export interface AuditRunRecord {
   stats: Record<string, unknown>;
   errors: string[];
   discovered_urls_count: number;
+  discovered_urls_complete?: boolean;
 }
 
 export interface LinksCountSummary {

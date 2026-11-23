@@ -45,6 +45,8 @@ function createHookHarness<P, R>(hookFn: (props?: P) => R) {
   let refIdx = 0;
   let callbackIdx = 0;
   let memoIdx = 0;
+  let isRendering = false;
+  let didScheduleRerender = false;
 
   const dispatcher = {
     useState<T>(initial: T | (() => T)): [T, (val: T | ((prev: T) => T)) => void] {
@@ -57,7 +59,12 @@ function createHookHarness<P, R>(hookFn: (props?: P) => R) {
       const setState = (action: T | ((prev: T) => T)) => {
         const prev = stateSlots[idx] as T;
         const next = typeof action === 'function' ? (action as (p: T) => T)(prev) : action;
-        stateSlots[idx] = next;
+        if (!Object.is(prev, next)) {
+          stateSlots[idx] = next;
+          if (isRendering) {
+            didScheduleRerender = true;
+          }
+        }
       };
 
       return [stateSlots[idx] as T, setState];
@@ -117,24 +124,34 @@ function createHookHarness<P, R>(hookFn: (props?: P) => R) {
   };
 
   function render(props?: P): R {
-    stateIdx = 0;
-    refIdx = 0;
-    callbackIdx = 0;
-    memoIdx = 0;
-    pendingEffects = [];
+    let passes = 0;
+    while (passes++ < 25) {
+      didScheduleRerender = false;
+      isRendering = true;
+      stateIdx = 0;
+      refIdx = 0;
+      callbackIdx = 0;
+      memoIdx = 0;
+      pendingEffects = [];
 
-    const internals = (React as unknown as {
-      __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: { H: unknown };
-    }).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+      const internals = (React as unknown as {
+        __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE: { H: unknown };
+      }).__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
 
-    const prevDispatcher = internals.H;
-    internals.H = dispatcher;
-    try {
-      currentResult = hookFn(props);
-      return currentResult;
-    } finally {
-      internals.H = prevDispatcher;
+      const prevDispatcher = internals.H;
+      internals.H = dispatcher;
+      try {
+        currentResult = hookFn(props);
+      } finally {
+        isRendering = false;
+        internals.H = prevDispatcher;
+      }
+
+      if (!didScheduleRerender) {
+        break;
+      }
     }
+    return currentResult as R;
   }
 
   function runEffects(): void {
@@ -176,11 +193,12 @@ function createHookHarness<P, R>(hookFn: (props?: P) => R) {
 function makeAuditRun(
   id: string,
   status: 'completed' | 'max_pages_reached' | 'failed' | 'cancelled' | 'running' = 'completed',
-  seedUrl = 'https://example.com'
+  seedUrl = 'https://example.com',
+  projectId = 'proj-1'
 ): AuditRunSummary {
   return {
     id,
-    project_id: 'proj-1',
+    project_id: projectId,
     seed_url: seedUrl,
     status,
     started_at: '2026-11-21T01:00:00Z',
@@ -1255,5 +1273,200 @@ describe('useSiteAuditWorkspace', () => {
     // selectedAuditRunId is 'run-1', but issuesData belongs to 'other-run'
     assert.strictEqual(harness.getResult().selectedAuditRunId, 'run-1');
     assert.strictEqual(harness.getResult().totalIssuesCount, 0);
+  });
+
+  test('25. Site Audit Workspace: can select and load an audit run older than the latest 100', async () => {
+    // 120 audit runs, where run-115 is at index 114
+    const historicalRuns = Array.from({ length: 120 }, (_, i) => ({
+      id: `run-${i + 1}`,
+      project_id: 'p-1',
+      seed_url: `https://site.com/${i + 1}`,
+      status: 'completed' as const,
+      started_at: new Date(Date.now() - i * 3600000).toISOString(),
+      completed_at: null,
+      stats: {},
+      pages_crawled: 0,
+      discovered_count: 0,
+      errors_count: 0,
+    }));
+
+    const { props, calls } = createMockProps({
+      auditRuns: historicalRuns,
+    });
+
+    const harness = createHookHarness(() => useSiteAuditWorkspace(props));
+    harness.render();
+
+    // Default selection is run-1 (index 0)
+    assert.strictEqual(harness.getResult().selectedAuditRunId, 'run-1');
+
+    // Select audit run #115 (older than the latest 100)
+    await harness.getResult().selectAudit('run-115');
+    harness.render();
+
+    assert.strictEqual(harness.getResult().selectedAuditRunId, 'run-115');
+    assert.strictEqual(harness.getResult().selectedAuditRun?.id, 'run-115');
+    assert.strictEqual(harness.getResult().selectedAuditRun?.seed_url, 'https://site.com/115');
+
+    // Verifies that data loading was dispatched for run-115 across all domains
+    assert.strictEqual(calls.loadAuditDetails[calls.loadAuditDetails.length - 1], 'run-115');
+    assert.strictEqual(calls.loadPages[calls.loadPages.length - 1].auditRunId, 'run-115');
+    assert.strictEqual(calls.loadIssues[calls.loadIssues.length - 1].auditRunId, 'run-115');
+    assert.strictEqual(calls.loadLinks[calls.loadLinks.length - 1].auditRunId, 'run-115');
+  });
+
+  test('26. Phase 8.2: Project filter synchronization selects first audit of new project and dispatches data fetch', () => {
+    const runs = [
+      makeAuditRun('run-a1', 'completed', 'https://a1.com', 'p-a'),
+      makeAuditRun('run-a2', 'completed', 'https://a2.com', 'p-a'),
+      makeAuditRun('run-b1', 'completed', 'https://b1.com', 'p-b'),
+      makeAuditRun('run-b2', 'failed', 'https://b2.com', 'p-b'),
+    ];
+
+    let currentProps: UseSiteAuditWorkspaceProps;
+    const { props, calls } = createMockProps({
+      auditRuns: runs,
+      projectFilterId: 'p-a',
+    });
+    currentProps = props;
+
+    const harness = createHookHarness(() => useSiteAuditWorkspace(currentProps));
+    harness.render();
+    harness.runEffects();
+
+    // Initial state: project p-a filtered, run-a1 selected
+    assert.strictEqual(harness.getResult().selectedAuditRunId, 'run-a1');
+    assert.strictEqual(harness.getResult().filteredAuditRuns.length, 2);
+    assert.strictEqual(harness.getResult().filteredAuditRuns[0].id, 'run-a1');
+    assert.strictEqual(harness.getResult().filteredAuditRuns[1].id, 'run-a2');
+
+    // Now switch projectFilterId to 'p-b'
+    currentProps = { ...props, projectFilterId: 'p-b' };
+    harness.render();
+    harness.runEffects();
+
+    assert.strictEqual(harness.getResult().selectedAuditRunId, 'run-b1');
+    assert.strictEqual(harness.getResult().filteredAuditRuns.length, 2);
+    assert.strictEqual(harness.getResult().filteredAuditRuns[0].id, 'run-b1');
+    assert.strictEqual(harness.getResult().filteredAuditRuns[1].id, 'run-b2');
+
+    // Data fetch should have been dispatched for run-b1
+    assert.strictEqual(calls.loadAuditDetails[calls.loadAuditDetails.length - 1], 'run-b1');
+  });
+
+  test('27. Phase 8.2: Project filter synchronization when switching to project with 0 audits clears selection and site audit data', () => {
+    const runs = [
+      makeAuditRun('run-a1', 'completed', 'https://a1.com', 'p-a'),
+    ];
+
+    let currentProps: UseSiteAuditWorkspaceProps;
+    const { props, calls } = createMockProps({
+      auditRuns: runs,
+      projectFilterId: 'p-a',
+    });
+    currentProps = props;
+
+    const harness = createHookHarness(() => useSiteAuditWorkspace(currentProps));
+    harness.render();
+    harness.runEffects();
+
+    assert.strictEqual(harness.getResult().selectedAuditRunId, 'run-a1');
+
+    // Switch to empty project 'p-empty'
+    const initialClearCalls = calls.clearSiteAuditData;
+    currentProps = { ...props, projectFilterId: 'p-empty' };
+    harness.render();
+    harness.runEffects();
+
+    assert.strictEqual(harness.getResult().selectedAuditRunId, null);
+    assert.strictEqual(harness.getResult().filteredAuditRuns.length, 0);
+    assert.ok(calls.clearSiteAuditData > initialClearCalls);
+  });
+
+  test('28. Phase 8.2: Synchronous stale data and filter purge when project filter changes', () => {
+    const runs = [
+      makeAuditRun('run-a1', 'completed', 'https://a1.com', 'p-a'),
+      makeAuditRun('run-b1', 'completed', 'https://b1.com', 'p-b'),
+    ];
+
+    let currentProps: UseSiteAuditWorkspaceProps;
+    const { props, calls } = createMockProps({
+      auditRuns: runs,
+      projectFilterId: 'p-a',
+    });
+    currentProps = props;
+
+    const harness = createHookHarness(() => useSiteAuditWorkspace(currentProps));
+    harness.render();
+    harness.runEffects();
+
+    // Verify clear was called when switching project
+    const clearSiteAuditBefore = calls.clearSiteAuditData;
+    const clearDetailsBefore = calls.clearAuditDetails;
+
+    currentProps = { ...props, projectFilterId: 'p-b' };
+    harness.render();
+
+    assert.strictEqual(calls.clearSiteAuditData, clearSiteAuditBefore + 1);
+    assert.strictEqual(calls.clearAuditDetails, clearDetailsBefore + 1);
+    assert.strictEqual(harness.getResult().severityFilter, 'all');
+    assert.strictEqual(harness.getResult().categoryFilter, 'all');
+    assert.strictEqual(harness.getResult().issuesPage, 1);
+    assert.strictEqual(harness.getResult().pagesPage, 1);
+    assert.strictEqual(harness.getResult().linksPage, 1);
+  });
+
+  test('29. Phase 8.2: initialAuditRunId prop changes select and fetch historical audit', () => {
+    const runs = [
+      makeAuditRun('run-1', 'completed', 'https://site1.com', 'p-1'),
+      makeAuditRun('run-2', 'completed', 'https://site2.com', 'p-1'),
+    ];
+
+    let currentProps: UseSiteAuditWorkspaceProps;
+    const { props, calls } = createMockProps({
+      auditRuns: runs,
+      initialAuditRunId: 'run-1',
+    });
+    currentProps = props;
+
+    const harness = createHookHarness(() => useSiteAuditWorkspace(currentProps));
+    harness.render();
+    harness.runEffects();
+
+    assert.strictEqual(harness.getResult().selectedAuditRunId, 'run-1');
+
+    // Now update initialAuditRunId to 'run-2'
+    currentProps = { ...props, initialAuditRunId: 'run-2' };
+    harness.render();
+    harness.runEffects();
+
+    assert.strictEqual(harness.getResult().selectedAuditRunId, 'run-2');
+    assert.strictEqual(calls.loadAuditDetails[calls.loadAuditDetails.length - 1], 'run-2');
+  });
+
+  test('30. Phase 8.2: Headings level and tag formatting logic', () => {
+    function getHeadingTagLabel(h: Record<string, unknown>): string {
+      if (h.tag && typeof h.tag === 'string' && h.tag.trim()) {
+        return h.tag.trim().toUpperCase();
+      }
+      if (typeof h.level === 'number' && !isNaN(h.level)) {
+        return `H${h.level}`;
+      }
+      if (typeof h.level === 'string' && h.level.trim()) {
+        const num = parseInt(h.level, 10);
+        return isNaN(num) ? h.level.trim().toUpperCase() : `H${num}`;
+      }
+      return 'H';
+    }
+
+    assert.strictEqual(getHeadingTagLabel({ tag: 'h1' }), 'H1');
+    assert.strictEqual(getHeadingTagLabel({ tag: 'H2' }), 'H2');
+    assert.strictEqual(getHeadingTagLabel({ level: 1 }), 'H1');
+    assert.strictEqual(getHeadingTagLabel({ level: 2 }), 'H2');
+    assert.strictEqual(getHeadingTagLabel({ level: 3 }), 'H3');
+    assert.strictEqual(getHeadingTagLabel({ level: '4' }), 'H4');
+    assert.strictEqual(getHeadingTagLabel({ level: 'h5' }), 'H5');
+    assert.strictEqual(getHeadingTagLabel({}), 'H');
+    assert.strictEqual(getHeadingTagLabel({ tag: '', level: null }), 'H');
   });
 });

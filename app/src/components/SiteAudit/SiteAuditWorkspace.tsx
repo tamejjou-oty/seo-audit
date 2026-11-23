@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import type {
   AuditRunDetailsData,
   AuditRunSummary,
@@ -56,6 +56,7 @@ export interface SiteAuditWorkspaceComponentProps {
   clearSiteAuditData: () => void;
   projects?: ProjectInfo[];
   initialAuditRunId?: string | null;
+  initialProjectId?: string | null;
   onNavigateToOverview?: () => void;
 }
 
@@ -93,11 +94,17 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
     clearSiteAuditData,
     projects = [],
     initialAuditRunId = null,
+    initialProjectId = null,
     onNavigateToOverview,
   } = props;
 
   // Selected project filter for the audit dropdown
-  const [projectFilterId, setProjectFilterId] = useState<string>('');
+  const [projectFilterId, setProjectFilterId] = useState<string>(initialProjectId ?? '');
+  const [prevInitialProjectId, setPrevInitialProjectId] = useState<string | null | undefined>(initialProjectId);
+  if (initialProjectId !== prevInitialProjectId) {
+    setPrevInitialProjectId(initialProjectId);
+    setProjectFilterId(initialProjectId ?? '');
+  }
 
   const workspaceProps: UseSiteAuditWorkspaceProps = {
     auditRuns,
@@ -131,12 +138,14 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
     clearPageDetails,
     clearSiteAuditData,
     initialAuditRunId,
+    projectFilterId,
     pageSize: 25,
   };
 
   const {
     selectedAuditRunId,
     selectedAuditRun,
+    filteredAuditRuns,
     selectAudit,
     activeTab,
     setActiveTab,
@@ -185,11 +194,20 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
     refreshActiveAudit,
   } = useSiteAuditWorkspace(workspaceProps);
 
-  // Filter audit runs by project if project filter is selected
-  const filteredAuditRuns = useMemo(() => {
-    if (!projectFilterId) return auditRuns;
-    return auditRuns.filter((r) => r.project_id === projectFilterId);
-  }, [auditRuns, projectFilterId]);
+  // Heading level label helper (e.g. { level: 1 } -> 'H1', { tag: 'h2' } -> 'H2')
+  function getHeadingTagLabel(h: Record<string, unknown>): string {
+    if (h.tag && typeof h.tag === 'string' && h.tag.trim()) {
+      return h.tag.trim().toUpperCase();
+    }
+    if (typeof h.level === 'number' && !isNaN(h.level)) {
+      return `H${h.level}`;
+    }
+    if (typeof h.level === 'string' && h.level.trim()) {
+      const num = parseInt(h.level, 10);
+      return isNaN(num) ? h.level.trim().toUpperCase() : `H${num}`;
+    }
+    return 'H';
+  }
 
   // Formatter helpers
   function formatDate(isoString: string | null | undefined): string {
@@ -306,27 +324,38 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
             </select>
           )}
 
-          <select
-            className="filter-select site-audit-selector"
-            value={selectedAuditRunId ?? ''}
-            onChange={(e) => {
-              if (e.target.value) {
-                void selectAudit(e.target.value);
-              }
-            }}
-            title="Select audit run to inspect"
-          >
-            {filteredAuditRuns.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.seed_url} — {getStatusLabel(r.status)} ({formatDate(r.started_at)})
-              </option>
-            ))}
-          </select>
+          {filteredAuditRuns.length === 0 ? (
+            <select
+              className="filter-select site-audit-selector"
+              value=""
+              disabled
+              title="No audit runs available for this project"
+            >
+              <option value="">No audits for this project</option>
+            </select>
+          ) : (
+            <select
+              className="filter-select site-audit-selector"
+              value={selectedAuditRunId ?? ''}
+              onChange={(e) => {
+                if (e.target.value) {
+                  void selectAudit(e.target.value);
+                }
+              }}
+              title="Select audit run to inspect"
+            >
+              {filteredAuditRuns.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.seed_url} — {getStatusLabel(r.status)} ({formatDate(r.started_at)})
+                </option>
+              ))}
+            </select>
+          )}
 
           <button
             className="icon-button"
             title="Refresh current audit data"
-            disabled={isLoadingAuditDetails || isLoadingPages || isLoadingIssues || isLoadingLinks}
+            disabled={!selectedAuditRunId || isLoadingAuditDetails || isLoadingPages || isLoadingIssues || isLoadingLinks}
             onClick={() => void refreshActiveAudit()}
           >
             ↻ Refresh
@@ -334,6 +363,26 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
         </div>
       </div>
 
+      {filteredAuditRuns.length === 0 ? (
+        <div className="panel placeholder-panel" style={{ padding: '60px 20px', textAlign: 'center', marginTop: '20px' }}>
+          <div className="empty-icon" style={{ fontSize: '38px', marginBottom: '16px' }}>📁</div>
+          <h2 style={{ margin: '0 0 10px', fontSize: '18px' }}>No audit runs found for this project</h2>
+          <p style={{ margin: '0 0 20px', color: 'var(--text-secondary)', maxWidth: '480px', marginLeft: 'auto', marginRight: 'auto' }}>
+            This project does not have any recorded audit runs yet. You can view all projects or start a new crawl from the Overview page.
+          </p>
+          <div style={{ display: 'flex', gap: '10px', justifyContent: 'center' }}>
+            <button className="btn-secondary" onClick={() => setProjectFilterId('')}>
+              View All Projects
+            </button>
+            {onNavigateToOverview && (
+              <button className="btn-primary" onClick={onNavigateToOverview}>
+                Start an Audit
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <>
       {/* --------------------------------------------------------------------
           Sub-Navigation Tabs
           -------------------------------------------------------------------- */}
@@ -399,6 +448,19 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
 
             <div className="site-audit-meta-columns">
               <div className="site-audit-meta-item">
+                <span>Project</span>
+                <strong>
+                  {selectedAuditDetails?.project
+                    ? `${selectedAuditDetails.project.name} (${selectedAuditDetails.project.domain})`
+                    : selectedAuditRun?.project_id && projects.length > 0
+                    ? (() => {
+                        const p = projects.find((proj) => proj.id === selectedAuditRun.project_id);
+                        return p ? `${p.name} (${p.domain})` : 'Standalone (No Project)';
+                      })()
+                    : 'Standalone (No Project)'}
+                </strong>
+              </div>
+              <div className="site-audit-meta-item">
                 <span>Started</span>
                 <strong>{formatDate(selectedAuditRun?.started_at)}</strong>
               </div>
@@ -422,6 +484,58 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
               </div>
             </div>
           </div>
+
+          {/* Recorded Errors or Failure Notice */}
+          {((selectedAuditDetails?.audit_run.errors && selectedAuditDetails.audit_run.errors.length > 0) ||
+            ['failed', 'cancelled', 'interrupted'].includes(selectedAuditRun?.status?.toLowerCase() ?? '')) && (
+            <div
+              className="site-audit-card"
+              style={{
+                borderLeft: '4px solid var(--danger)',
+                backgroundColor: 'rgba(239, 68, 68, 0.05)',
+              }}
+            >
+              <div className="site-audit-card-title" style={{ color: 'var(--danger)', marginBottom: '8px' }}>
+                <span>⚠ Recorded Audit Errors & Warnings</span>
+                <span className={getStatusBadgeClass(selectedAuditRun?.status ?? 'failed')}>
+                  {getStatusLabel(selectedAuditRun?.status ?? 'failed')}
+                </span>
+              </div>
+              {selectedAuditDetails?.audit_run.errors && selectedAuditDetails.audit_run.errors.length > 0 ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  {selectedAuditDetails.audit_run.errors.map((err, idx) => {
+                    const message =
+                      typeof err === 'string'
+                        ? err
+                        : (err as Record<string, unknown>).message ||
+                          (err as Record<string, unknown>).error ||
+                          JSON.stringify(err);
+                    return (
+                      <div
+                        key={idx}
+                        style={{
+                          fontSize: '12.5px',
+                          fontFamily: 'ui-monospace, monospace',
+                          color: 'var(--text-primary)',
+                          background: 'var(--bg-secondary)',
+                          padding: '6px 10px',
+                          borderRadius: '4px',
+                          border: '1px solid var(--border-color)',
+                          wordBreak: 'break-all',
+                        }}
+                      >
+                        {String(message)}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p style={{ margin: 0, fontSize: '13px', color: 'var(--text-secondary)' }}>
+                  This audit run ended with status &ldquo;{selectedAuditRun?.status}&rdquo;. No specific error messages were captured during the run.
+                </p>
+              )}
+            </div>
+          )}
 
           {/* Crawl & Links Metrics */}
           <div>
@@ -1543,7 +1657,7 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
                               {selectedPageDetails.seo_metadata.headings.map((h, i) => (
                                 <div key={i} className="site-audit-heading-item">
                                   <span className="site-audit-heading-tag">
-                                    {String(h.tag ?? 'H')}
+                                    {getHeadingTagLabel(h as Record<string, unknown>)}
                                   </span>
                                   <span>{String(h.text ?? '')}</span>
                                 </div>
@@ -1693,6 +1807,8 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

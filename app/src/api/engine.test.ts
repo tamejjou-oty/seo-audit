@@ -198,6 +198,7 @@ describe('Engine API Client — Read Query Commands', () => {
             stats: {},
             errors: [],
             discovered_urls_count: 42,
+            discovered_urls_complete: true,
           },
           project: {
             id: 'proj-1',
@@ -232,6 +233,7 @@ describe('Engine API Client — Read Query Commands', () => {
       assert.strictEqual(lastInvokeCall?.cmd, 'get_audit_details');
       assert.deepStrictEqual(lastInvokeCall?.args, { auditRunId: 'audit-run-abc' });
       assert.strictEqual(res.audit_run_id, 'audit-run-abc');
+      assert.strictEqual(res.data.audit_run.discovered_urls_complete, true);
       assert.strictEqual(res.data.pages_count, 40);
       assert.strictEqual(res.data.issues_count.by_severity.critical, 1);
       assert.strictEqual(res.data.links_count.internal, 100);

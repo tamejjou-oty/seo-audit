@@ -1238,6 +1238,56 @@ mod tests {
     }
 
     #[test]
+    fn test_list_audit_runs_pagination_payload_variations() {
+        // All projects with pagination
+        let payload = build_list_audit_runs_payload(None, Some(25), Some(50));
+        assert!(!payload.contains_key("project_id"));
+        assert_eq!(payload.get("limit"), Some(&serde_json::json!(25)));
+        assert_eq!(payload.get("offset"), Some(&serde_json::json!(50)));
+
+        // Pagination with offset 0 and limit 50
+        let payload2 = build_list_audit_runs_payload(Some("p-99".to_string()), Some(50), Some(0));
+        assert_eq!(payload2.get("project_id"), Some(&serde_json::json!("p-99")));
+        assert_eq!(payload2.get("limit"), Some(&serde_json::json!(50)));
+        assert_eq!(payload2.get("offset"), Some(&serde_json::json!(0)));
+
+        // Unlimited mode with limit 0 (Site Audit selector)
+        let payload3 = build_list_audit_runs_payload(None, Some(0), Some(0));
+        assert!(!payload3.contains_key("project_id"));
+        assert_eq!(payload3.get("limit"), Some(&serde_json::json!(0)));
+        assert_eq!(payload3.get("offset"), Some(&serde_json::json!(0)));
+    }
+
+    #[test]
+    fn test_list_audit_runs_reply_with_total_resolution() {
+        let replies = Mutex::new(HashMap::new());
+        let (tx, rx) = channel();
+        replies.lock().unwrap().insert("req-lar-total".to_string(), tx);
+
+        let ack_event = serde_json::json!({
+            "type": "ack",
+            "request_id": "req-lar-total",
+            "action": "list_audit_runs",
+            "status": "ok",
+            "data": {
+                "audit_runs": [{"id": "run-1"}],
+                "count": 1,
+                "total": 17,
+                "limit": 10,
+                "offset": 0
+            }
+        });
+
+        assert!(is_synchronous_reply(&ack_event));
+        assert!(try_resolve_pending_reply(&ack_event, &replies));
+        let reply = rx.try_recv().expect("Expected response");
+        assert_eq!(reply["data"]["total"], 17);
+        assert_eq!(reply["data"]["count"], 1);
+        assert_eq!(reply["data"]["limit"], 10);
+        assert_eq!(reply["data"]["offset"], 0);
+    }
+
+    #[test]
     fn test_get_audit_details_payload_validation() {
         // Valid audit_run_id
         let payload =

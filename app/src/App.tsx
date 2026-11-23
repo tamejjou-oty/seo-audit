@@ -18,6 +18,16 @@ function App() {
   const [openReportError, setOpenReportError] = useState<string | null>(null)
   const [reportsFilterStatus, setReportsFilterStatus] = useState<'all' | 'eligible'>('all')
 
+  // Audit History Pagination State
+  const [auditHistoryPage, setAuditHistoryPage] = useState<number>(1)
+  const [auditHistoryPageSize, setAuditHistoryPageSize] = useState<number>(10)
+  const [reportsPage, setReportsPage] = useState<number>(1)
+  const [reportsPageSize, setReportsPageSize] = useState<number>(25)
+
+  // Cross-view Site Audit Inspection State
+  const [workspaceInitialAuditRunId, setWorkspaceInitialAuditRunId] = useState<string | null>(null)
+  const [workspaceInitialProjectId, setWorkspaceInitialProjectId] = useState<string | null>(null)
+
   const {
     initStatus,
     initError,
@@ -33,6 +43,7 @@ function App() {
     isLoadingProjects,
     projectsError,
     auditRuns,
+    totalAuditRuns,
     isLoadingAuditRuns,
     auditRunsError,
     selectedAuditDetails,
@@ -74,14 +85,42 @@ function App() {
     clearReportState,
   } = useEngine()
 
-  // Load projects and recent audit runs once engine is ready, when switching views, or when a new audit finishes
+  const totalAuditHistoryPages = Math.max(1, Math.ceil(totalAuditRuns / auditHistoryPageSize))
+  const totalReportsPages = Math.max(1, Math.ceil(totalAuditRuns / reportsPageSize))
+
+  const safeAuditHistoryPage = Math.min(Math.max(1, auditHistoryPage), totalAuditHistoryPages)
+  const safeReportsPage = Math.min(Math.max(1, reportsPage), totalReportsPages)
+
+  // Load projects and recent audit runs once engine is ready, when switching views, changing page/size, or when a new audit finishes
   useEffect(() => {
     if (initStatus === 'ready') {
       void loadProjects()
-      const limit = activePage === 'Reports' || activePage === 'Site Audit' ? 50 : 10
-      void loadAuditRuns(selectedProjectId || undefined, limit, 0)
+      const limit =
+        activePage === 'Reports'
+          ? reportsPageSize
+          : activePage === 'Site Audit'
+          ? 0
+          : auditHistoryPageSize
+      const offset =
+        activePage === 'Reports'
+          ? (safeReportsPage - 1) * reportsPageSize
+          : activePage === 'Overview'
+          ? (safeAuditHistoryPage - 1) * auditHistoryPageSize
+          : 0
+      void loadAuditRuns(selectedProjectId || undefined, limit, offset)
     }
-  }, [initStatus, selectedProjectId, activePage, latestFinishedAudit, loadProjects, loadAuditRuns])
+  }, [
+    initStatus,
+    selectedProjectId,
+    activePage,
+    safeAuditHistoryPage,
+    auditHistoryPageSize,
+    safeReportsPage,
+    reportsPageSize,
+    latestFinishedAudit,
+    loadProjects,
+    loadAuditRuns,
+  ])
 
   function formatDate(isoString: string | null | undefined): string {
     if (!isoString) return '—'
@@ -139,6 +178,14 @@ function App() {
   function handleCloseAuditDetails() {
     clearAuditDetails()
     setDetailsAuditRunId(null)
+  }
+
+  function handleInspectInSiteAudit(auditRunId: string, projectId?: string | null) {
+    setWorkspaceInitialAuditRunId(auditRunId)
+    setWorkspaceInitialProjectId(projectId ?? null)
+    setDetailsAuditRunId(null)
+    clearAuditDetails()
+    setActivePage('Site Audit')
   }
 
   function isAuditEligibleForReport(status: string): boolean {
@@ -677,7 +724,10 @@ function App() {
                         <select
                           className="filter-select"
                           value={selectedProjectId}
-                          onChange={(e) => setSelectedProjectId(e.target.value)}
+                          onChange={(e) => {
+                            setSelectedProjectId(e.target.value)
+                            setAuditHistoryPage(1)
+                          }}
                           title="Filter audits by project"
                         >
                           <option value="">All Projects ({projectsCount})</option>
@@ -692,7 +742,10 @@ function App() {
                         className="icon-button"
                         title="Refresh audit history"
                         disabled={isLoadingAuditRuns}
-                        onClick={() => void loadAuditRuns(selectedProjectId || undefined, 10, 0)}
+                        onClick={() => {
+                          const offset = (auditHistoryPage - 1) * auditHistoryPageSize
+                          void loadAuditRuns(selectedProjectId || undefined, auditHistoryPageSize, offset)
+                        }}
                       >
                         ↻
                       </button>
@@ -715,13 +768,17 @@ function App() {
                       <button
                         className="icon-button"
                         style={{ marginLeft: 'auto' }}
-                        onClick={() => void loadAuditRuns(selectedProjectId || undefined, 10, 0)}
+                        onClick={() => {
+                          const offset = (auditHistoryPage - 1) * auditHistoryPageSize
+                          void loadAuditRuns(selectedProjectId || undefined, auditHistoryPageSize, offset)
+                        }}
                       >
                         Retry
                       </button>
                     </div>
                   ) : auditRuns.length > 0 ? (
-                    <div className="audit-list">
+                    <>
+                      <div className="audit-list">
                       {auditRuns.map((run) => (
                         <div
                           key={run.id}
@@ -749,25 +806,83 @@ function App() {
                             <span className={getStatusBadgeClass(run.status)}>
                               {getStatusLabel(run.status)}
                             </span>
+                            <button
+                              className="btn-sm icon-button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                handleInspectInSiteAudit(run.id, run.project_id)
+                              }}
+                              title="Inspect this audit in Site Audit workspace"
+                            >
+                              ⌕ Inspect
+                            </button>
                             <span className="nav-arrow" style={{ fontSize: '16px' }}>›</span>
                           </div>
                         </div>
                       ))}
                     </div>
-                  ) : (
-                    <div className="empty-state">
-                      <div className="empty-icon">⌕</div>
-                      <strong>
-                        {selectedProjectId ? 'No audits found for this project' : 'No audits yet'}
-                      </strong>
-                      <p>
-                        {selectedProjectId
-                          ? 'This project does not have any recorded audit runs yet.'
-                          : 'Your website audits will appear here once executed.'}
-                      </p>
-                      {selectedProjectId ? (
-                        <button onClick={() => setSelectedProjectId('')}>
-                          Show All Projects
+
+                    {totalAuditRuns > 0 && (
+                      <div className="audit-history-pagination">
+                        <span className="audit-pagination-info">
+                          Showing {(safeAuditHistoryPage - 1) * auditHistoryPageSize + 1}–
+                          {Math.min(safeAuditHistoryPage * auditHistoryPageSize, totalAuditRuns)} of{' '}
+                          {totalAuditRuns} audits (Page {safeAuditHistoryPage} of {totalAuditHistoryPages})
+                        </span>
+
+                        <div className="audit-pagination-controls">
+                          <label className="audit-page-size-label">
+                            Per page:
+                            <select
+                              className="audit-page-size-select"
+                              value={auditHistoryPageSize}
+                              onChange={(e) => {
+                                const newSize = Number(e.target.value)
+                                setAuditHistoryPageSize(newSize)
+                                setAuditHistoryPage(1)
+                              }}
+                              disabled={isLoadingAuditRuns}
+                            >
+                              <option value={10}>10</option>
+                              <option value={25}>25</option>
+                              <option value={50}>50</option>
+                            </select>
+                          </label>
+
+                          <button
+                            className="btn-sm btn-secondary"
+                            disabled={safeAuditHistoryPage <= 1 || isLoadingAuditRuns}
+                            onClick={() => setAuditHistoryPage((prev) => Math.max(1, prev - 1))}
+                            title="Go to previous page"
+                          >
+                            ← Previous
+                          </button>
+                          <button
+                            className="btn-sm btn-secondary"
+                            disabled={safeAuditHistoryPage >= totalAuditHistoryPages || isLoadingAuditRuns}
+                            onClick={() => setAuditHistoryPage((prev) => Math.min(totalAuditHistoryPages, prev + 1))}
+                            title="Go to next page"
+                          >
+                            Next →
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="empty-state">
+                    <div className="empty-icon">⌕</div>
+                    <strong>
+                      {selectedProjectId ? 'No audits found for this project' : 'No audits yet'}
+                    </strong>
+                    <p>
+                      {selectedProjectId
+                        ? 'This project does not have any recorded audit runs yet.'
+                        : 'Your website audits will appear here once executed.'}
+                    </p>
+                    {selectedProjectId ? (
+                      <button onClick={() => { setSelectedProjectId(''); setAuditHistoryPage(1); }}>
+                        Show All Projects
                         </button>
                       ) : (
                         <button
@@ -939,6 +1054,7 @@ function App() {
                           className="btn-secondary"
                           onClick={() => {
                             setSelectedProjectId(p.id)
+                            setAuditHistoryPage(1)
                             setActivePage('Overview')
                           }}
                         >
@@ -1175,7 +1291,10 @@ function App() {
                     <select
                       className="filter-select"
                       value={selectedProjectId}
-                      onChange={(e) => setSelectedProjectId(e.target.value)}
+                      onChange={(e) => {
+                        setSelectedProjectId(e.target.value)
+                        setReportsPage(1)
+                      }}
                       title="Filter audits by project"
                     >
                       <option value="">All Projects</option>
@@ -1195,6 +1314,18 @@ function App() {
                       <option value="all">All Statuses</option>
                       <option value="eligible">Eligible Only ({eligibleAudits.length})</option>
                     </select>
+
+                    <button
+                      className="icon-button"
+                      title="Refresh reports"
+                      disabled={isLoadingAuditRuns}
+                      onClick={() => {
+                        const offset = (reportsPage - 1) * reportsPageSize
+                        void loadAuditRuns(selectedProjectId || undefined, reportsPageSize, offset)
+                      }}
+                    >
+                      ↻
+                    </button>
                   </div>
                 </div>
 
@@ -1208,13 +1339,17 @@ function App() {
                     <button
                       className="icon-button"
                       style={{ marginLeft: 'auto' }}
-                      onClick={() => void loadAuditRuns(selectedProjectId || undefined, 50, 0)}
+                      onClick={() => {
+                        const offset = (reportsPage - 1) * reportsPageSize
+                        void loadAuditRuns(selectedProjectId || undefined, reportsPageSize, offset)
+                      }}
                     >
                       Retry
                     </button>
                   </div>
                 ) : displayedReportAudits.length > 0 ? (
-                  <div className="audit-list">
+                  <>
+                    <div className="audit-list">
                     {displayedReportAudits.map((run) => {
                       const eligible = isAuditEligibleForReport(run.status)
                       const isSelected = activeReportAudit?.id === run.id
@@ -1287,6 +1422,16 @@ function App() {
                               className="btn-sm icon-button"
                               onClick={(e) => {
                                 e.stopPropagation()
+                                handleInspectInSiteAudit(run.id, run.project_id)
+                              }}
+                              title="Inspect this audit in Site Audit workspace"
+                            >
+                              ⌕ Inspect
+                            </button>
+                            <button
+                              className="btn-sm icon-button"
+                              onClick={(e) => {
+                                e.stopPropagation()
                                 void handleOpenAuditDetails(run.id)
                               }}
                               title="View detailed audit metrics"
@@ -1298,6 +1443,54 @@ function App() {
                       )
                     })}
                   </div>
+
+                  {totalAuditRuns > 0 && (
+                    <div className="audit-history-pagination">
+                      <span className="audit-pagination-info">
+                        Showing {(safeReportsPage - 1) * reportsPageSize + 1}–
+                        {Math.min(safeReportsPage * reportsPageSize, totalAuditRuns)} of{' '}
+                        {totalAuditRuns} audits (Page {safeReportsPage} of {totalReportsPages})
+                      </span>
+
+                      <div className="audit-pagination-controls">
+                        <label className="audit-page-size-label">
+                          Per page:
+                          <select
+                            className="audit-page-size-select"
+                            value={reportsPageSize}
+                            onChange={(e) => {
+                              const newSize = Number(e.target.value)
+                              setReportsPageSize(newSize)
+                              setReportsPage(1)
+                            }}
+                            disabled={isLoadingAuditRuns}
+                          >
+                            <option value={10}>10</option>
+                            <option value={25}>25</option>
+                            <option value={50}>50</option>
+                          </select>
+                        </label>
+
+                        <button
+                          className="btn-sm btn-secondary"
+                          disabled={safeReportsPage <= 1 || isLoadingAuditRuns}
+                          onClick={() => setReportsPage((prev) => Math.max(1, prev - 1))}
+                          title="Go to previous page"
+                        >
+                          ← Previous
+                        </button>
+                        <button
+                          className="btn-sm btn-secondary"
+                          disabled={safeReportsPage >= totalReportsPages || isLoadingAuditRuns}
+                          onClick={() => setReportsPage((prev) => Math.min(totalReportsPages, prev + 1))}
+                          title="Go to next page"
+                        >
+                          Next →
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
                 ) : auditRuns.length === 0 ? (
                   <div className="empty-state">
                     <div className="empty-icon">▧</div>
@@ -1358,6 +1551,8 @@ function App() {
               clearPageDetails={clearPageDetails}
               clearSiteAuditData={clearSiteAuditData}
               projects={projects}
+              initialAuditRunId={workspaceInitialAuditRunId}
+              initialProjectId={workspaceInitialProjectId}
               onNavigateToOverview={() => setActivePage('Overview')}
             />
           )}
@@ -1390,13 +1585,29 @@ function App() {
                       ID: {detailsAuditRunId}
                     </span>
                   </div>
-                  <button
-                    className="modal-close-button"
-                    onClick={handleCloseAuditDetails}
-                    title="Close details"
-                  >
-                    ✕
-                  </button>
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                    <button
+                      className="btn-sm btn-secondary"
+                      onClick={() =>
+                        handleInspectInSiteAudit(
+                          detailsAuditRunId,
+                          selectedAuditDetails?.project?.id ??
+                            auditRuns.find((r) => r.id === detailsAuditRunId)?.project_id ??
+                            null
+                        )
+                      }
+                      title="Open and inspect this audit in Site Audit"
+                    >
+                      Inspect in Site Audit ↗
+                    </button>
+                    <button
+                      className="modal-close-button"
+                      onClick={handleCloseAuditDetails}
+                      title="Close details"
+                    >
+                      ✕
+                    </button>
+                  </div>
                 </div>
 
                 <div className="modal-body">

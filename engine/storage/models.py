@@ -113,6 +113,66 @@ class AuditRun:
     stats: CrawlStats | dict[str, Any] = field(default_factory=CrawlStats)
     errors: list[str] = field(default_factory=list)
     discovered_urls: list[str] = field(default_factory=list)
+    discovered_urls_count: int | None = None
+    discovered_urls_complete: bool | None = None
+    discovered_urls_sampled: bool | None = None
+
+    @property
+    def total_discovered_urls(self) -> int:
+        """Return the authoritative count of discovered URLs without forcing full list deserialization."""
+        # 1. Authoritative tracked count in stats (present in all modern crawls)
+        if isinstance(self.stats, CrawlStats) and self.stats.urls_discovered > 0:
+            return self.stats.urls_discovered
+        if isinstance(self.stats, dict) and self.stats.get("urls_discovered"):
+            try:
+                val = int(self.stats["urls_discovered"])
+                if val > 0:
+                    return val
+            except (ValueError, TypeError):
+                pass
+
+        # 2. SQL-computed array length count (for metadata queries or legacy records)
+        if self.discovered_urls_count is not None and self.discovered_urls_count > 0:
+            return self.discovered_urls_count
+
+        # 3. In-memory collection length (for full inspection mode or synthetic records)
+        if self.discovered_urls:
+            return len(self.discovered_urls)
+
+        # 4. Fallback to SQL count if explicitly 0
+        if self.discovered_urls_count is not None:
+            return self.discovered_urls_count
+
+        return 0
+
+    @property
+    def is_discovered_urls_complete(self) -> bool:
+        """Indicate whether the in-memory discovered_urls collection is complete.
+
+        Returns:
+            True if discovered_urls contains all discovered URLs (e.g. len(discovered_urls) >= total_discovered_urls,
+            or if total_discovered_urls is 0).
+            False if discovered_urls was not loaded (empty when total_discovered_urls > 0)
+            or contains a bounded sample (len(discovered_urls) < total_discovered_urls).
+        """
+        if self.discovered_urls_complete is not None:
+            return self.discovered_urls_complete
+        if not self.discovered_urls:
+            return self.total_discovered_urls == 0
+        return len(self.discovered_urls) >= self.total_discovered_urls
+
+    @property
+    def is_stored_discovered_urls_complete(self) -> bool:
+        """Indicate whether the persisted SQLite record stores the complete discovered URL collection."""
+        if self.discovered_urls_sampled is not None:
+            return not self.discovered_urls_sampled
+        if isinstance(self.stats, dict) and "discovered_urls_sampled" in self.stats:
+            return not bool(self.stats["discovered_urls_sampled"])
+        if self.discovered_urls_count is not None and self.total_discovered_urls > 0:
+            return self.discovered_urls_count >= self.total_discovered_urls
+        if self.discovered_urls:
+            return len(self.discovered_urls) >= self.total_discovered_urls
+        return True
 
     def to_dict(self) -> dict[str, Any]:
         """Convert audit run model to a JSON-serializable dictionary."""
@@ -130,10 +190,17 @@ class AuditRun:
             "stats": stats_data,
             "errors": self.errors,
             "discovered_urls": self.discovered_urls,
+            "discovered_urls_count": self.total_discovered_urls,
+            "discovered_urls_complete": self.is_discovered_urls_complete,
         }
 
     @classmethod
-    def from_row(cls, row: Mapping[str, Any] | Any) -> AuditRun:
+    def from_row(
+        cls,
+        row: Mapping[str, Any] | Any,
+        *,
+        include_discovered_urls: bool = True,
+    ) -> AuditRun:
         """Construct AuditRun model from a SQLite row or dictionary."""
         data = dict(row)
         status_raw = str(data["status"])
@@ -164,8 +231,25 @@ class AuditRun:
         else:
             stats_dict = stats_raw if isinstance(stats_raw, dict) else {}
 
+        discovered_urls_sampled = stats_dict.get("discovered_urls_sampled")
+        if discovered_urls_sampled is not None:
+            discovered_urls_sampled = bool(discovered_urls_sampled)
+
+        known_stats_fields = {
+            "pages_crawled",
+            "pages_success",
+            "pages_failed",
+            "pages_skipped",
+            "urls_discovered",
+            "internal_links_found",
+            "external_links_found",
+            "start_time",
+            "end_time",
+            "duration_seconds",
+        }
+        filtered_stats = {k: v for k, v in stats_dict.items() if k in known_stats_fields}
         try:
-            stats: CrawlStats | dict[str, Any] = CrawlStats(**stats_dict)
+            stats: CrawlStats | dict[str, Any] = CrawlStats(**filtered_stats)
         except Exception:
             stats = stats_dict
 
@@ -179,15 +263,31 @@ class AuditRun:
         else:
             errors = list(errors_raw) if isinstance(errors_raw, list) else []
 
-        # Deserialize discovered_urls_json
-        disc_raw = data.get("discovered_urls_json", "[]")
-        if isinstance(disc_raw, str):
+        # Parse discovered_urls_count if present in row
+        discovered_urls_count = None
+        if "discovered_urls_count" in data and data["discovered_urls_count"] is not None:
             try:
-                discovered_urls = json.loads(disc_raw) if disc_raw else []
-            except (json.JSONDecodeError, TypeError):
-                discovered_urls = []
+                discovered_urls_count = int(data["discovered_urls_count"])
+            except (ValueError, TypeError):
+                discovered_urls_count = None
+
+        # Parse discovered_urls_complete if explicitly provided
+        discovered_urls_complete = None
+        if "discovered_urls_complete" in data and data["discovered_urls_complete"] is not None:
+            discovered_urls_complete = bool(data["discovered_urls_complete"])
+
+        # Deserialize discovered_urls_json only if requested
+        if not include_discovered_urls:
+            discovered_urls = []
         else:
-            discovered_urls = list(disc_raw) if isinstance(disc_raw, list) else []
+            disc_raw = data.get("discovered_urls_json", "[]")
+            if isinstance(disc_raw, str):
+                try:
+                    discovered_urls = json.loads(disc_raw) if disc_raw else []
+                except (json.JSONDecodeError, TypeError):
+                    discovered_urls = []
+            else:
+                discovered_urls = list(disc_raw) if isinstance(disc_raw, list) else []
 
         return cls(
             id=str(data["id"]),
@@ -200,6 +300,9 @@ class AuditRun:
             stats=stats,
             errors=errors,
             discovered_urls=discovered_urls,
+            discovered_urls_count=discovered_urls_count,
+            discovered_urls_complete=discovered_urls_complete,
+            discovered_urls_sampled=discovered_urls_sampled,
         )
 
 

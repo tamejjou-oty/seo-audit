@@ -200,6 +200,18 @@ class ProjectRepository(_RepositoryBase):
 class AuditRunRepository(_RepositoryBase):
     """Repository managing AuditRun lifecycle, status updates, and queries."""
 
+    METADATA_COLUMNS: str = (
+        "id, project_id, seed_url, status, started_at, completed_at, "
+        "config_json, stats_json, errors_json, '[]' AS discovered_urls_json, "
+        "COALESCE(json_array_length(CASE WHEN discovered_urls_json IS NOT NULL AND json_valid(discovered_urls_json) THEN discovered_urls_json ELSE '[]' END), 0) AS discovered_urls_count"
+    )
+
+    FULL_COLUMNS: str = (
+        "id, project_id, seed_url, status, started_at, completed_at, "
+        "config_json, stats_json, errors_json, discovered_urls_json, "
+        "COALESCE(json_array_length(CASE WHEN discovered_urls_json IS NOT NULL AND json_valid(discovered_urls_json) THEN discovered_urls_json ELSE '[]' END), 0) AS discovered_urls_count"
+    )
+
     def create_audit_run(
         self,
         project_id: str,
@@ -267,14 +279,30 @@ class AuditRunRepository(_RepositoryBase):
             discovered_urls=[],
         )
 
-    def get_audit_run_by_id(self, audit_run_id: str) -> AuditRun | None:
-        """Fetch audit run by ID or return None if not found."""
-        sql = "SELECT * FROM audit_runs WHERE id = ?;"
+    def get_audit_run_by_id(
+        self,
+        audit_run_id: str,
+        *,
+        include_discovered_urls: bool = True,
+    ) -> AuditRun | None:
+        """Fetch audit run by ID or return None if not found.
+
+        Args:
+            audit_run_id: Unique UUID string of the audit run.
+            include_discovered_urls: When True (default), retrieves discovered_urls from SQLite.
+                For audits <= 1,000 URLs and legacy audits, this contains the complete collection.
+                For new large audits (> 1,000 URLs), this contains a deterministic bounded sample
+                of the first 1,000 sorted URLs (run.is_discovered_urls_complete == False),
+                while run.total_discovered_urls provides the authoritative exact count.
+                When False, leaves discovered_urls empty to eliminate JSON deserialization.
+        """
+        cols = self.FULL_COLUMNS if include_discovered_urls else self.METADATA_COLUMNS
+        sql = f"SELECT {cols} FROM audit_runs WHERE id = ?;"
         with self._read_conn() as conn:
             row = conn.execute(sql, (audit_run_id,)).fetchone()
             if row is None:
                 return None
-            return AuditRun.from_row(row)
+            return AuditRun.from_row(row, include_discovered_urls=include_discovered_urls)
 
     def list_audit_runs_for_project(
         self,
@@ -282,19 +310,30 @@ class AuditRunRepository(_RepositoryBase):
         *,
         limit: int | None = None,
         offset: int = 0,
+        include_discovered_urls: bool = False,
     ) -> list[AuditRun]:
-        """List audit runs for a given project ordered by started_at descending."""
+        """List audit runs for a given project ordered by started_at descending.
+
+        Args:
+            project_id: ID of the parent project.
+            limit: Maximum records to return, or None for unlimited.
+            offset: Number of records to skip.
+            include_discovered_urls: When False (default), selects metadata columns and avoids
+                loading discovered_urls_json into memory. Discovered URL counts are computed
+                authoritatively via stats or SQL json_array_length without string materialization.
+        """
+        cols = self.FULL_COLUMNS if include_discovered_urls else self.METADATA_COLUMNS
         if limit is not None:
-            sql = """
-            SELECT * FROM audit_runs
+            sql = f"""
+            SELECT {cols} FROM audit_runs
             WHERE project_id = ?
             ORDER BY started_at DESC, rowid DESC
             LIMIT ? OFFSET ?;
             """
             params: tuple[Any, ...] = (project_id, max(0, limit), max(0, offset))
         else:
-            sql = """
-            SELECT * FROM audit_runs
+            sql = f"""
+            SELECT {cols} FROM audit_runs
             WHERE project_id = ?
             ORDER BY started_at DESC, rowid DESC;
             """
@@ -302,7 +341,65 @@ class AuditRunRepository(_RepositoryBase):
 
         with self._read_conn() as conn:
             rows = conn.execute(sql, params).fetchall()
-            return [AuditRun.from_row(r) for r in rows]
+            if limit is None and offset > 0:
+                rows = rows[offset:]
+            return [
+                AuditRun.from_row(r, include_discovered_urls=include_discovered_urls)
+                for r in rows
+            ]
+
+    def list_all_audit_runs(
+        self,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+        include_discovered_urls: bool = False,
+    ) -> list[AuditRun]:
+        """List all audit runs across all projects ordered by started_at descending.
+
+        Args:
+            limit: Maximum records to return, or None for unlimited.
+            offset: Number of records to skip.
+            include_discovered_urls: When False (default), selects metadata columns without
+                deserializing discovered_urls_json. Exact counts remain authoritative.
+        """
+        cols = self.FULL_COLUMNS if include_discovered_urls else self.METADATA_COLUMNS
+        if limit is not None:
+            sql = f"""
+            SELECT {cols} FROM audit_runs
+            ORDER BY started_at DESC, rowid DESC
+            LIMIT ? OFFSET ?;
+            """
+            params: tuple[Any, ...] = (max(0, limit), max(0, offset))
+        else:
+            sql = f"""
+            SELECT {cols} FROM audit_runs
+            ORDER BY started_at DESC, rowid DESC;
+            """
+            params = ()
+
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            if limit is None and offset > 0:
+                rows = rows[offset:]
+            return [
+                AuditRun.from_row(r, include_discovered_urls=include_discovered_urls)
+                for r in rows
+            ]
+
+    def count_audit_runs(self, project_id: str | None = None) -> int:
+        """Count total audit runs, optionally filtered by project_id."""
+        clean_project_id = project_id.strip() if project_id else None
+        if clean_project_id:
+            sql = "SELECT COUNT(*) FROM audit_runs WHERE project_id = ?;"
+            params: tuple[Any, ...] = (clean_project_id,)
+        else:
+            sql = "SELECT COUNT(*) FROM audit_runs;"
+            params = ()
+
+        with self._read_conn() as conn:
+            row = conn.execute(sql, params).fetchone()
+            return int(row[0]) if row else 0
 
     def update_status(
         self,
@@ -330,6 +427,7 @@ class AuditRunRepository(_RepositoryBase):
         stats: CrawlStats | dict[str, Any] | None = None,
         errors: list[str] | None = None,
         discovered_urls: Sequence[str] | set[str] | None = None,
+        max_stored_discovered_urls: int | None = 1000,
     ) -> bool:
         """Update audit run upon crawl finalization (completion, limit, cancel, or failure).
 
@@ -339,14 +437,34 @@ class AuditRunRepository(_RepositoryBase):
         audit_status = status if isinstance(status, AuditStatus) else AuditStatus.from_str(status)
         finished_at = completed_at or _now_utc_iso()
 
-        stats_data = asdict(stats) if isinstance(stats, CrawlStats) else (stats or {})
+        raw_discovered = list(discovered_urls or [])
+        total_discovered_count = len(raw_discovered)
+
+        disc_list = sorted(raw_discovered)
+        is_sampled = (
+            max_stored_discovered_urls is not None
+            and len(disc_list) > max_stored_discovered_urls
+        )
+        if is_sampled:
+            stored_disc_urls = disc_list[:max_stored_discovered_urls]
+        else:
+            stored_disc_urls = disc_list
+        disc_json = json.dumps(stored_disc_urls)
+
+        stats_data = asdict(stats) if isinstance(stats, CrawlStats) else dict(stats or {})
+        if "urls_discovered" not in stats_data or stats_data["urls_discovered"] == 0:
+            stats_data["urls_discovered"] = total_discovered_count
+        elif total_discovered_count > stats_data["urls_discovered"]:
+            stats_data["urls_discovered"] = total_discovered_count
+
+        stats_data["discovered_urls_sampled"] = is_sampled
+        stats_data["discovered_urls_sample_limit"] = (
+            max_stored_discovered_urls if is_sampled else None
+        )
         stats_json = json.dumps(stats_data)
 
         errors_list = list(errors or [])
         errors_json = json.dumps(errors_list)
-
-        disc_list = sorted(list(discovered_urls or []))
-        disc_json = json.dumps(disc_list)
 
         sql = """
         UPDATE audit_runs
@@ -876,25 +994,45 @@ class LinkRepository(_RepositoryBase):
     def link_internal_targets(self, audit_run_id: str) -> int:
         """Resolve target_page_id for internal links to pages within the same audit run.
 
-        Matches target page by matching either initial url or final_url.
+        Uses a high-performance, two-pass set-based UPDATE ... FROM strategy:
+        1. Exact URL match: joins internal links against pages.url using the
+           unique index on (audit_run_id, url).
+        2. Final URL match: for any remaining unlinked internal links, joins
+           against pages.final_url with deterministic MIN(id) tie-breaking for
+           pages that redirected to identical destinations.
+
         Returns the number of link rows updated.
         """
-        sql = """
+        pass1_sql = """
         UPDATE links
-        SET target_page_id = (
-            SELECT p.id FROM pages p
-            WHERE p.audit_run_id = links.audit_run_id
-              AND (p.url = links.url OR p.final_url = links.url)
-            LIMIT 1
-        )
+        SET target_page_id = p.id
+        FROM pages p
         WHERE links.audit_run_id = ?
           AND links.is_internal = 1
-          AND links.target_page_id IS NULL;
+          AND links.target_page_id IS NULL
+          AND p.audit_run_id = links.audit_run_id
+          AND p.url = links.url;
+        """
+
+        pass2_sql = """
+        UPDATE links
+        SET target_page_id = p.id
+        FROM (
+            SELECT final_url, MIN(id) AS id
+            FROM pages
+            WHERE audit_run_id = ?
+            GROUP BY final_url
+        ) p
+        WHERE links.audit_run_id = ?
+          AND links.is_internal = 1
+          AND links.target_page_id IS NULL
+          AND links.url = p.final_url;
         """
 
         with self._write_conn() as conn:
-            cursor = conn.execute(sql, (audit_run_id,))
-            return cursor.rowcount
+            c1 = conn.execute(pass1_sql, (audit_run_id,)).rowcount
+            c2 = conn.execute(pass2_sql, (audit_run_id, audit_run_id)).rowcount
+            return c1 + c2
 
     def list_links(
         self,

@@ -51,6 +51,7 @@ export interface UseSiteAuditWorkspaceProps {
   clearPageDetails: () => void;
   clearSiteAuditData: () => void;
   initialAuditRunId?: string | null;
+  projectFilterId?: string;
   pageSize?: number;
 }
 
@@ -59,6 +60,7 @@ export interface UseSiteAuditWorkspaceReturn {
   selectedAuditRunId: string | null;
   selectedAuditRun: AuditRunSummary | null;
   selectAudit: (auditRunId: string) => Promise<void>;
+  filteredAuditRuns: AuditRunSummary[];
 
   // Tabs
   activeTab: SiteAuditTab;
@@ -135,16 +137,25 @@ export function useSiteAuditWorkspace(
     clearPageDetails,
     clearSiteAuditData,
     initialAuditRunId = null,
+    projectFilterId,
     pageSize = 25,
   } = props;
 
+  const filteredAuditRuns = useMemo(() => {
+    if (!projectFilterId) return auditRuns;
+    return auditRuns.filter((r) => r.project_id === projectFilterId);
+  }, [auditRuns, projectFilterId]);
+
   const [selectedAuditRunId, setSelectedAuditRunId] = useState<string | null>(() => {
     if (initialAuditRunId) return initialAuditRunId;
-    if (auditRuns.length === 0) return null;
+    const initialRuns = projectFilterId
+      ? auditRuns.filter((r) => r.project_id === projectFilterId)
+      : auditRuns;
+    if (initialRuns.length === 0) return null;
     const eligible =
-      auditRuns.find(
+      initialRuns.find(
         (r) => r.status === 'completed' || r.status === 'max_pages_reached'
-      ) ?? auditRuns[0];
+      ) ?? initialRuns[0];
     return eligible ? eligible.id : null;
   });
   const [activeTab, setActiveTab] = useState<SiteAuditTab>('overview');
@@ -235,9 +246,13 @@ export function useSiteAuditWorkspace(
   // Initial load on mount or when selectedAuditRunId resolves
   const lastFetchedAuditIdRef = useRef<string | null>(null);
   useEffect(() => {
-    if (selectedAuditRunId && lastFetchedAuditIdRef.current !== selectedAuditRunId) {
-      lastFetchedAuditIdRef.current = selectedAuditRunId;
-      void fetchAuditData(selectedAuditRunId);
+    if (selectedAuditRunId) {
+      if (lastFetchedAuditIdRef.current !== selectedAuditRunId) {
+        lastFetchedAuditIdRef.current = selectedAuditRunId;
+        void fetchAuditData(selectedAuditRunId);
+      }
+    } else {
+      lastFetchedAuditIdRef.current = null;
     }
   }, [selectedAuditRunId, fetchAuditData]);
 
@@ -298,12 +313,60 @@ export function useSiteAuditWorkspace(
   const [prevAuditRunsCount, setPrevAuditRunsCount] = useState<number>(auditRuns.length);
   if (auditRuns.length > 0 && prevAuditRunsCount === 0 && !selectedAuditRunId) {
     setPrevAuditRunsCount(auditRuns.length);
-    const eligible =
-      auditRuns.find(
-        (r) => r.status === 'completed' || r.status === 'max_pages_reached'
-      ) ?? auditRuns[0];
-    if (eligible) {
-      setSelectedAuditRunId(eligible.id);
+    const runsForSelection = projectFilterId
+      ? auditRuns.filter((r) => r.project_id === projectFilterId)
+      : auditRuns;
+    if (runsForSelection.length > 0) {
+      const eligible =
+        runsForSelection.find(
+          (r) => r.status === 'completed' || r.status === 'max_pages_reached'
+        ) ?? runsForSelection[0];
+      if (eligible) {
+        setSelectedAuditRunId(eligible.id);
+      }
+    }
+  }
+
+  // Adjust selectedAuditRunId during render when projectFilterId prop changes
+  const [prevProjectFilterId, setPrevProjectFilterId] = useState<string | undefined>(projectFilterId);
+  if (projectFilterId !== prevProjectFilterId) {
+    setPrevProjectFilterId(projectFilterId);
+    const runsForProject = projectFilterId
+      ? auditRuns.filter((r) => r.project_id === projectFilterId)
+      : auditRuns;
+
+    const isCurrentInFiltered = selectedAuditRunId
+      ? runsForProject.some((r) => r.id === selectedAuditRunId)
+      : false;
+
+    if (!isCurrentInFiltered) {
+      clearSiteAuditData();
+      clearAuditDetails();
+      setSelectedPageId(null);
+      setSeverityFilterState('all');
+      setCategoryFilterState('all');
+      setIssuesPageState(1);
+      setSearchQueryState('');
+      setStatusCodeFilterState(undefined);
+      setPagesPageState(1);
+      setLinksSearchQueryState('');
+      setLinksIsInternalFilterState(undefined);
+      setLinksIsNofollowFilterState(undefined);
+      setLinksIsSponsoredFilterState(undefined);
+      setLinksIsUgcFilterState(undefined);
+      setLinksSourcePageIdFilterState(undefined);
+      setLinksTargetPageIdFilterState(undefined);
+      setLinksPageState(1);
+
+      if (runsForProject.length > 0) {
+        const nextRun =
+          runsForProject.find(
+            (r) => r.status === 'completed' || r.status === 'max_pages_reached'
+          ) ?? runsForProject[0];
+        setSelectedAuditRunId(nextRun.id);
+      } else {
+        setSelectedAuditRunId(null);
+      }
     }
   }
 
@@ -312,6 +375,8 @@ export function useSiteAuditWorkspace(
   if (initialAuditRunId && initialAuditRunId !== prevInitialAuditRunId) {
     setPrevInitialAuditRunId(initialAuditRunId);
     if (initialAuditRunId !== selectedAuditRunId) {
+      clearSiteAuditData();
+      clearAuditDetails();
       setSelectedAuditRunId(initialAuditRunId);
       setSelectedPageId(null);
       setSeverityFilterState('all');
@@ -854,6 +919,7 @@ export function useSiteAuditWorkspace(
     selectedAuditRunId,
     selectedAuditRun,
     selectAudit,
+    filteredAuditRuns,
     activeTab,
     setActiveTab,
     severityFilter,

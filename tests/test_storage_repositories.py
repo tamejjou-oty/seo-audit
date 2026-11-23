@@ -16,8 +16,10 @@ Verifies:
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 import pytest
@@ -501,3 +503,455 @@ def test_repositories_with_manual_connection(db: DatabaseManager) -> None:
     # Verify committed
     p_repo_query = ProjectRepository(db)
     assert p_repo_query.get_project_by_id(proj.id) is not None
+
+
+def test_audit_runs_count_and_pagination(db: DatabaseManager) -> None:
+    """Verifies count_audit_runs and list_all_audit_runs across projects and with pagination."""
+    p_repo = ProjectRepository(db)
+    a_repo = AuditRunRepository(db)
+
+    # Initial empty state
+    assert a_repo.count_audit_runs() == 0
+    assert a_repo.list_all_audit_runs() == []
+
+    p1 = p_repo.create_project("Project 1", "p1.example.com")
+    p2 = p_repo.create_project("Project 2", "p2.example.com")
+
+    # Add 3 runs to p1
+    r1_1 = a_repo.create_audit_run(p1.id, "https://p1.example.com/1", CrawlConfig("https://p1.example.com/1"))
+    r1_2 = a_repo.create_audit_run(p1.id, "https://p1.example.com/2", CrawlConfig("https://p1.example.com/2"))
+    r1_3 = a_repo.create_audit_run(p1.id, "https://p1.example.com/3", CrawlConfig("https://p1.example.com/3"))
+
+    # Add 2 runs to p2
+    r2_1 = a_repo.create_audit_run(p2.id, "https://p2.example.com/1", CrawlConfig("https://p2.example.com/1"))
+    r2_2 = a_repo.create_audit_run(p2.id, "https://p2.example.com/2", CrawlConfig("https://p2.example.com/2"))
+
+    # Total counts
+    assert a_repo.count_audit_runs() == 5
+    assert a_repo.count_audit_runs(p1.id) == 3
+    assert a_repo.count_audit_runs(p2.id) == 2
+    assert a_repo.count_audit_runs("non-existent-uuid") == 0
+
+    # Paginated listing across all projects
+    page1 = a_repo.list_all_audit_runs(limit=2, offset=0)
+    assert len(page1) == 2
+
+    page2 = a_repo.list_all_audit_runs(limit=2, offset=2)
+    assert len(page2) == 2
+
+    page3 = a_repo.list_all_audit_runs(limit=2, offset=4)
+    assert len(page3) == 1
+
+    page4 = a_repo.list_all_audit_runs(limit=2, offset=10)
+    assert len(page4) == 0
+
+    # Ensure all 5 unique runs retrieved without duplication across pages
+    all_retrieved_ids = [r.id for r in page1] + [r.id for r in page2] + [r.id for r in page3]
+    assert len(all_retrieved_ids) == 5
+    assert len(set(all_retrieved_ids)) == 5
+    expected_ids = {r1_1.id, r1_2.id, r1_3.id, r2_1.id, r2_2.id}
+    assert set(all_retrieved_ids) == expected_ids
+
+    # Unlimited (limit=None) across all projects and with offset
+    all_runs = a_repo.list_all_audit_runs(limit=None)
+    assert len(all_runs) == 5
+    assert [r.id for r in all_runs] == [r.id for r in sorted(all_runs, key=lambda x: x.started_at, reverse=True)]
+
+    offset_runs = a_repo.list_all_audit_runs(limit=None, offset=2)
+    assert len(offset_runs) == 3
+    assert [r.id for r in offset_runs] == [r.id for r in all_runs[2:]]
+
+    # Unlimited (limit=None) for a specific project
+    p1_all_runs = a_repo.list_audit_runs_for_project(p1.id, limit=None)
+    assert len(p1_all_runs) == 3
+    assert {r.id for r in p1_all_runs} == {r1_1.id, r1_2.id, r1_3.id}
+
+    p1_offset_runs = a_repo.list_audit_runs_for_project(p1.id, limit=None, offset=1)
+    assert len(p1_offset_runs) == 2
+    assert [r.id for r in p1_offset_runs] == [r.id for r in p1_all_runs[1:]]
+
+
+# =============================================================================
+# 4. Stage B: Discovered URLs Memory Optimization Tests
+# =============================================================================
+
+
+def test_stage_b_lazy_discovered_urls_and_total_count(db: DatabaseManager) -> None:
+    """Verifies AuditRun lazy discovered URLs deserialization and total count calculation."""
+    aid = str(uuid.uuid4())
+    pid = str(uuid.uuid4())
+    row_data = {
+        "id": aid,
+        "project_id": pid,
+        "seed_url": "https://example.com",
+        "status": "completed",
+        "started_at": "2026-01-01T10:00:00Z",
+        "completed_at": "2026-01-01T10:05:00Z",
+        "config_json": '{"seed_url": "https://example.com"}',
+        "stats_json": '{"pages_crawled": 5, "urls_discovered": 500}',
+        "errors_json": "[]",
+        "discovered_urls_json": '["https://example.com/p1", "https://example.com/p2"]',
+        "discovered_urls_count": 2,
+    }
+
+    # Case 1: include_discovered_urls=False (metadata mode)
+    run_meta = AuditRun.from_row(row_data, include_discovered_urls=False)
+    assert run_meta.discovered_urls == []
+    # stats.urls_discovered has priority when > 0
+    assert run_meta.total_discovered_urls == 500
+    assert run_meta.is_discovered_urls_complete is False
+    assert run_meta.to_dict()["discovered_urls_count"] == 500
+    assert run_meta.to_dict()["discovered_urls"] == []
+    assert run_meta.to_dict()["discovered_urls_complete"] is False
+
+    # Case 2: include_discovered_urls=True (inspection mode with sample)
+    run_full = AuditRun.from_row(row_data, include_discovered_urls=True)
+    assert run_full.discovered_urls == ["https://example.com/p1", "https://example.com/p2"]
+    assert run_full.total_discovered_urls == 500
+    assert run_full.is_discovered_urls_complete is False
+    assert run_full.to_dict()["discovered_urls_count"] == 500
+    assert run_full.to_dict()["discovered_urls_complete"] is False
+    assert len(run_full.to_dict()["discovered_urls"]) == 2
+
+    # Case 3: stats.urls_discovered is 0, falls back to discovered_urls_count
+    row_no_stats = dict(row_data, stats_json='{"pages_crawled": 1, "urls_discovered": 0}')
+    run_fallback = AuditRun.from_row(row_no_stats, include_discovered_urls=False)
+    assert run_fallback.discovered_urls == []
+    assert run_fallback.total_discovered_urls == 2
+
+    # Case 4: discovered_urls_count is None, falls back to in-memory len(discovered_urls)
+    row_in_mem = dict(row_data, stats_json="{}", discovered_urls_count=None)
+    run_in_mem = AuditRun.from_row(row_in_mem, include_discovered_urls=True)
+    assert run_in_mem.total_discovered_urls == 2
+    assert run_in_mem.is_discovered_urls_complete is True
+
+
+def test_stage_b_new_audit_exactly_1000_urls(db: DatabaseManager) -> None:
+    """Verifies that an audit with exactly 1,000 URLs is stored completely with complete=True."""
+    p_repo = ProjectRepository(db)
+    a_repo = AuditRunRepository(db)
+
+    proj = p_repo.create_project("Exact 1000 Proj", "exact1000.com")
+    run = a_repo.create_audit_run(proj.id, "https://exact1000.com", CrawlConfig("https://exact1000.com"))
+
+    urls = [f"https://exact1000.com/page-{i:04d}" for i in range(1000)]
+    stats = CrawlStats(pages_crawled=50, urls_discovered=1000)
+
+    success = a_repo.update_completion(
+        audit_run_id=run.id,
+        status=AuditStatus.COMPLETED,
+        stats=stats,
+        discovered_urls=urls,
+    )
+    assert success is True
+
+    # Retrieve with include_discovered_urls=True
+    full_run = a_repo.get_audit_run_by_id(run.id, include_discovered_urls=True)
+    assert full_run is not None
+    assert len(full_run.discovered_urls) == 1000
+    assert full_run.total_discovered_urls == 1000
+    assert full_run.is_discovered_urls_complete is True
+    assert full_run.is_stored_discovered_urls_complete is True
+    assert full_run.to_dict()["discovered_urls_complete"] is True
+
+    # Check stats flags
+    assert isinstance(full_run.stats, CrawlStats) or isinstance(full_run.stats, dict)
+
+
+def test_stage_b_new_audit_over_1000_urls_explicit_completeness(db: DatabaseManager) -> None:
+    """Verifies that audits with > 1,000 URLs explicitly mark stored collections as sampled and incomplete."""
+    p_repo = ProjectRepository(db)
+    a_repo = AuditRunRepository(db)
+
+    proj = p_repo.create_project("Big Proj", "bigsample.com")
+    run = a_repo.create_audit_run(proj.id, "https://bigsample.com", CrawlConfig("https://bigsample.com"))
+
+    urls = [f"https://bigsample.com/page-{i:04d}" for i in range(1500)]
+    stats = CrawlStats(pages_crawled=80, urls_discovered=1500)
+
+    a_repo.update_completion(
+        audit_run_id=run.id,
+        status=AuditStatus.COMPLETED,
+        stats=stats,
+        discovered_urls=urls,
+    )
+
+    # 1. Inspection mode (include_discovered_urls=True)
+    full_run = a_repo.get_audit_run_by_id(run.id, include_discovered_urls=True)
+    assert full_run is not None
+    # Stored URLs bounded to 1,000
+    assert len(full_run.discovered_urls) == 1000
+    # Authoritative count is exact
+    assert full_run.total_discovered_urls == 1500
+    # Explicit completeness indicators confirm sampling
+    assert full_run.is_discovered_urls_complete is False
+    assert full_run.is_stored_discovered_urls_complete is False
+    assert full_run.to_dict()["discovered_urls_complete"] is False
+    assert full_run.to_dict()["discovered_urls_count"] == 1500
+
+    # 2. Metadata mode (include_discovered_urls=False)
+    meta_run = a_repo.get_audit_run_by_id(run.id, include_discovered_urls=False)
+    assert meta_run is not None
+    assert meta_run.discovered_urls == []
+    assert meta_run.total_discovered_urls == 1500
+    assert meta_run.is_discovered_urls_complete is False
+    assert meta_run.is_stored_discovered_urls_complete is False
+    assert meta_run.to_dict()["discovered_urls_complete"] is False
+
+
+def test_stage_b_legacy_record_complete_list_retrieval_and_fallback(db: DatabaseManager) -> None:
+    """Verifies full retrieval of legacy records holding complete URL lists and resilient count fallback."""
+    p_repo = ProjectRepository(db)
+    a_repo = AuditRunRepository(db)
+
+    proj = p_repo.create_project("Legacy Complete Proj", "legacycomplete.com")
+    aid1 = str(uuid.uuid4())
+    aid2 = str(uuid.uuid4())
+    now = datetime.now(timezone.utc).isoformat()
+
+    legacy_urls = [f"https://legacycomplete.com/item-{i}" for i in range(250)]
+    legacy_json = json.dumps(legacy_urls)
+
+    with db.get_connection() as conn:
+        # Legacy record 1: stats_json has NO urls_discovered key
+        conn.execute(
+            """
+            INSERT INTO audit_runs (
+                id, project_id, seed_url, status, started_at, completed_at,
+                config_json, stats_json, errors_json, discovered_urls_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            (
+                aid1,
+                proj.id,
+                "https://legacycomplete.com/1",
+                "completed",
+                now,
+                now,
+                '{"seed_url": "https://legacycomplete.com/1"}',
+                '{"pages_crawled": 50}',
+                "[]",
+                legacy_json,
+            ),
+        )
+        # Legacy record 2: stats_json contains "urls_discovered": 0 while JSON array is non-empty
+        conn.execute(
+            """
+            INSERT INTO audit_runs (
+                id, project_id, seed_url, status, started_at, completed_at,
+                config_json, stats_json, errors_json, discovered_urls_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            (
+                aid2,
+                proj.id,
+                "https://legacycomplete.com/2",
+                "completed",
+                now,
+                now,
+                '{"seed_url": "https://legacycomplete.com/2"}',
+                '{"pages_crawled": 50, "urls_discovered": 0}',
+                "[]",
+                legacy_json,
+            ),
+        )
+
+    # 1. Full retrieval of legacy record 1 (stats missing urls_discovered)
+    run1_full = a_repo.get_audit_run_by_id(aid1, include_discovered_urls=True)
+    assert run1_full is not None
+    assert len(run1_full.discovered_urls) == 250
+    assert run1_full.total_discovered_urls == 250
+    assert run1_full.is_discovered_urls_complete is True
+    assert run1_full.is_stored_discovered_urls_complete is True
+    assert run1_full.to_dict()["discovered_urls_complete"] is True
+
+    # 2. Metadata retrieval of legacy record 1
+    run1_meta = a_repo.get_audit_run_by_id(aid1, include_discovered_urls=False)
+    assert run1_meta is not None
+    assert run1_meta.discovered_urls == []
+    assert run1_meta.total_discovered_urls == 250
+    assert run1_meta.is_stored_discovered_urls_complete is True
+
+    # 3. Full retrieval of legacy record 2 (stats has urls_discovered: 0)
+    run2_full = a_repo.get_audit_run_by_id(aid2, include_discovered_urls=True)
+    assert run2_full is not None
+    assert len(run2_full.discovered_urls) == 250
+    assert run2_full.total_discovered_urls == 250
+    assert run2_full.is_discovered_urls_complete is True
+
+    # 4. Metadata retrieval of legacy record 2 (must NOT return 0!)
+    run2_meta = a_repo.get_audit_run_by_id(aid2, include_discovered_urls=False)
+    assert run2_meta is not None
+    assert run2_meta.discovered_urls == []
+    assert run2_meta.total_discovered_urls == 250
+    assert run2_meta.to_dict()["discovered_urls_count"] == 250
+
+
+def test_stage_b_count_fallback_matrix() -> None:
+    """Verifies that total_discovered_urls never returns zero when URLs exist in any layer."""
+    aid = str(uuid.uuid4())
+    pid = str(uuid.uuid4())
+    cfg = CrawlConfig("https://example.com")
+
+    # Case A: Modern crawl with stats > 0
+    run_modern = AuditRun(
+        id=aid, project_id=pid, seed_url="https://example.com", status=AuditStatus.COMPLETED,
+        started_at="", completed_at="", config=cfg,
+        stats=CrawlStats(urls_discovered=5000), discovered_urls_count=1000, discovered_urls=[],
+    )
+    assert run_modern.total_discovered_urls == 5000
+
+    # Case B: Legacy stats=0, SQL count > 0, in-memory empty
+    run_sql = AuditRun(
+        id=aid, project_id=pid, seed_url="https://example.com", status=AuditStatus.COMPLETED,
+        started_at="", completed_at="", config=cfg,
+        stats=CrawlStats(urls_discovered=0), discovered_urls_count=42, discovered_urls=[],
+    )
+    assert run_sql.total_discovered_urls == 42
+
+    # Case C: Legacy stats missing/0, SQL count None, in-memory non-empty
+    run_mem = AuditRun(
+        id=aid, project_id=pid, seed_url="https://example.com", status=AuditStatus.COMPLETED,
+        started_at="", completed_at="", config=cfg,
+        stats=CrawlStats(urls_discovered=0), discovered_urls_count=None, discovered_urls=["u1", "u2", "u3"],
+    )
+    assert run_mem.total_discovered_urls == 3
+
+    # Case D: Empty audit (actually 0 discovered)
+    run_empty = AuditRun(
+        id=aid, project_id=pid, seed_url="https://example.com", status=AuditStatus.COMPLETED,
+        started_at="", completed_at="", config=cfg,
+        stats=CrawlStats(urls_discovered=0), discovered_urls_count=0, discovered_urls=[],
+    )
+    assert run_empty.total_discovered_urls == 0
+    assert run_empty.is_discovered_urls_complete is True
+
+
+def test_stage_b_update_completion_bounds_large_crawls(db: DatabaseManager) -> None:
+    """Verifies that large discovered URL sets are bounded in SQLite while preserving exact stats count."""
+    p_repo = ProjectRepository(db)
+    a_repo = AuditRunRepository(db)
+
+    proj = p_repo.create_project("Big Project", "big.com")
+    run = a_repo.create_audit_run(proj.id, "https://big.com", CrawlConfig("https://big.com"))
+
+    # Generate 2,500 discovered URLs
+    urls = [f"https://big.com/item-{i}" for i in range(2500)]
+    stats = CrawlStats(pages_crawled=100, urls_discovered=2500)
+
+    success = a_repo.update_completion(
+        audit_run_id=run.id,
+        status=AuditStatus.COMPLETED,
+        stats=stats,
+        discovered_urls=urls,
+    )
+    assert success is True
+
+    # Check direct database content
+    with db.get_connection() as conn:
+        row = conn.execute(
+            "SELECT stats_json, discovered_urls_json, json_array_length(discovered_urls_json) as array_len FROM audit_runs WHERE id = ?;",
+            (run.id,),
+        ).fetchone()
+        assert row is not None
+        stored_stats = json.loads(row["stats_json"])
+        assert stored_stats["urls_discovered"] == 2500
+        # Discovered URLs should be bounded to 1,000 items in SQLite
+        assert row["array_len"] == 1000
+        stored_urls = json.loads(row["discovered_urls_json"])
+        assert len(stored_urls) == 1000
+
+    # Retrieve with get_audit_run_by_id (default include_discovered_urls=True)
+    full_run = a_repo.get_audit_run_by_id(run.id)
+    assert full_run is not None
+    assert len(full_run.discovered_urls) == 1000
+    assert full_run.total_discovered_urls == 2500
+    assert full_run.to_dict()["discovered_urls_count"] == 2500
+
+    # Retrieve with get_audit_run_by_id (include_discovered_urls=False)
+    meta_run = a_repo.get_audit_run_by_id(run.id, include_discovered_urls=False)
+    assert meta_run is not None
+    assert meta_run.discovered_urls == []
+    assert meta_run.total_discovered_urls == 2500
+    assert meta_run.to_dict()["discovered_urls_count"] == 2500
+
+
+def test_stage_b_list_audit_runs_skips_deserialization(db: DatabaseManager) -> None:
+    """Verifies that listing audit runs defaults to include_discovered_urls=False for memory safety."""
+    p_repo = ProjectRepository(db)
+    a_repo = AuditRunRepository(db)
+
+    proj = p_repo.create_project("Listing Project", "listing.com")
+    run1 = a_repo.create_audit_run(proj.id, "https://listing.com/1", CrawlConfig("https://listing.com/1"))
+    run2 = a_repo.create_audit_run(proj.id, "https://listing.com/2", CrawlConfig("https://listing.com/2"))
+
+    urls1 = [f"https://listing.com/1/u-{i}" for i in range(50)]
+    urls2 = [f"https://listing.com/2/u-{i}" for i in range(75)]
+
+    a_repo.update_completion(run1.id, AuditStatus.COMPLETED, stats=CrawlStats(urls_discovered=50), discovered_urls=urls1)
+    a_repo.update_completion(run2.id, AuditStatus.COMPLETED, stats=CrawlStats(urls_discovered=75), discovered_urls=urls2)
+
+    # list_audit_runs_for_project (default include_discovered_urls=False)
+    runs = a_repo.list_audit_runs_for_project(proj.id)
+    assert len(runs) == 2
+    for r in runs:
+        assert r.discovered_urls == []
+        assert r.total_discovered_urls in (50, 75)
+        assert r.to_dict()["discovered_urls_count"] in (50, 75)
+
+    # list_all_audit_runs (default include_discovered_urls=False)
+    all_runs = a_repo.list_all_audit_runs()
+    assert len(all_runs) >= 2
+    for r in all_runs:
+        assert r.discovered_urls == []
+
+    # Explicit include_discovered_urls=True
+    runs_with_urls = a_repo.list_audit_runs_for_project(proj.id, include_discovered_urls=True)
+    assert len(runs_with_urls) == 2
+    by_id = {r.id: r for r in runs_with_urls}
+    assert len(by_id[run1.id].discovered_urls) == 50
+    assert len(by_id[run2.id].discovered_urls) == 75
+
+
+def test_stage_b_legacy_audit_record_fallback(db: DatabaseManager) -> None:
+    """Verifies backward compatibility with older database records where stats had no urls_discovered."""
+    p_repo = ProjectRepository(db)
+    a_repo = AuditRunRepository(db)
+
+    proj = p_repo.create_project("Legacy Proj", "legacy.com")
+    aid = str(uuid.uuid4())
+    now = datetime.now(timezone.utc).isoformat()
+
+    # Insert raw legacy record: stats_json has no urls_discovered, but discovered_urls_json has 3 items
+    with db.get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO audit_runs (
+                id, project_id, seed_url, status, started_at, completed_at,
+                config_json, stats_json, errors_json, discovered_urls_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            (
+                aid,
+                proj.id,
+                "https://legacy.com",
+                "completed",
+                now,
+                now,
+                '{"seed_url": "https://legacy.com"}',
+                '{"pages_crawled": 3}',  # No urls_discovered
+                "[]",
+                '["https://legacy.com/a", "https://legacy.com/b", "https://legacy.com/c"]',
+            ),
+        )
+
+    # Query with default include_discovered_urls=False
+    runs = a_repo.list_audit_runs_for_project(proj.id)
+    assert len(runs) == 1
+    legacy_run = runs[0]
+    assert legacy_run.id == aid
+    assert legacy_run.discovered_urls == []
+    # SQL json_array_length successfully extracted 3 as discovered_urls_count
+    assert legacy_run.discovered_urls_count == 3
+    assert legacy_run.total_discovered_urls == 3
+    assert legacy_run.to_dict()["discovered_urls_count"] == 3

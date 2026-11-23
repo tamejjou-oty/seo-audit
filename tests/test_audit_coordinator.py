@@ -160,7 +160,8 @@ def test_run_audit_end_to_end_success(db: DatabaseManager, project_id: str) -> N
     )
 
     assert result.status == CrawlStatus.COMPLETED
-    assert len(result.pages) == 3
+    assert len(result.pages) == 0  # Production coordinator uses streaming mode (retain_pages=False)
+    assert result.stats.pages_crawled == 3
 
     # Verify audit_runs record
     a_repo = AuditRunRepository(db)
@@ -845,4 +846,86 @@ def test_run_audit_uncaught_exception_marks_audit_failed(
     assert runs[0].status == AuditStatus.FAILED
     assert runs[0].errors is not None
     assert any("Crawler fatal exception" in e for e in runs[0].errors)
+
+
+def test_run_audit_explicit_retain_pages_true(
+    db: DatabaseManager, project_id: str
+) -> None:
+    """Verifies that run_audit retains CrawledPage objects when retain_pages=True is passed."""
+    responses = {
+        "https://example.com/": (
+            200,
+            {"Content-Type": "text/html"},
+            b'<!DOCTYPE html><html><body><a href="/page1">Page 1</a></body></html>',
+        ),
+        "https://example.com/page1": (
+            200,
+            {"Content-Type": "text/html"},
+            b'<!DOCTYPE html><html><body><h1>Page 1</h1></body></html>',
+        ),
+    }
+    client = _make_mock_client(responses)
+    config = CrawlConfig(
+        seed_url="https://example.com/",
+        max_pages=5,
+        respect_robots_txt=False,
+    )
+
+    audit_id, result = run_audit(
+        db,
+        project_id=project_id,
+        config=config,
+        http_client=client,
+        retain_pages=True,
+    )
+
+    assert result.status == CrawlStatus.COMPLETED
+    assert len(result.pages) == 2
+    assert result.stats.pages_crawled == 2
+    assert PageRepository(db).count_pages(audit_id) == 2
+
+
+def test_run_audit_streaming_mode_persists_all_entities_without_retaining_pages(
+    db: DatabaseManager, project_id: str
+) -> None:
+    """Verifies that streaming mode releases in-memory pages while fully persisting to SQLite."""
+    responses = {
+        "https://example.com/": (
+            200,
+            {"Content-Type": "text/html"},
+            b'<!DOCTYPE html><html><body><a href="/p1">P1</a><a href="/p2">P2</a></body></html>',
+        ),
+        "https://example.com/p1": (
+            200,
+            {"Content-Type": "text/html"},
+            b'<!DOCTYPE html><html><body><h1>P1</h1></body></html>',
+        ),
+        "https://example.com/p2": (
+            200,
+            {"Content-Type": "text/html"},
+            b'<!DOCTYPE html><html><body><h1>P2</h1></body></html>',
+        ),
+    }
+    client = _make_mock_client(responses)
+    config = CrawlConfig(
+        seed_url="https://example.com/",
+        max_pages=10,
+        respect_robots_txt=False,
+    )
+
+    audit_id, result = run_audit(
+        db,
+        project_id=project_id,
+        config=config,
+        http_client=client,
+        batch_size=1,  # Force immediate batch commits per page
+        retain_pages=False,
+    )
+
+    assert result.status == CrawlStatus.COMPLETED
+    assert len(result.pages) == 0
+    assert result.stats.pages_crawled == 3
+    assert PageRepository(db).count_pages(audit_id) == 3
+    assert LinkRepository(db).count_links(audit_id) == 2
+
 

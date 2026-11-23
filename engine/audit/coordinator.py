@@ -42,6 +42,7 @@ def run_audit(
     cancellation_token: CancellationToken | None = None,
     batch_size: int = 50,
     on_progress: Callable[[dict[str, Any]], None] | None = None,
+    retain_pages: bool = False,
 ) -> tuple[str, CrawlResult]:
     """Execute a complete audit run with real-time streaming batch persistence.
 
@@ -130,6 +131,7 @@ def run_audit(
         on_page_crawled=(
             _page_crawled_callback if on_progress is not None else writer.on_page_crawled
         ),
+        retain_pages=retain_pages,
     )
 
     # 7. Execute crawl run

@@ -183,6 +183,8 @@ export interface UseEngineReturn {
   // Audit History State
   auditRuns: AuditRunSummary[];
   auditRunsCount: number;
+  totalAuditRuns: number;
+  auditRunsTotal: number;
   auditRunsData: ListAuditRunsData | null;
   isLoadingAuditRuns: boolean;
   auditRunsError: string | null;
@@ -407,6 +409,7 @@ export function useEngine(options?: UseEngineOptions): UseEngineReturn {
 
   const auditRuns = auditRunsData?.audit_runs ?? [];
   const auditRunsCount = auditRunsData?.count ?? 0;
+  const auditRunsTotal = auditRunsData?.total ?? auditRunsCount;
 
   const pages = pagesData?.pages ?? [];
   const pagesCount = pagesData?.total ?? 0;
@@ -1192,6 +1195,8 @@ export function useEngine(options?: UseEngineOptions): UseEngineReturn {
     projectsError,
     auditRuns,
     auditRunsCount,
+    totalAuditRuns: auditRunsTotal,
+    auditRunsTotal,
     auditRunsData,
     isLoadingAuditRuns,
     auditRunsError,
