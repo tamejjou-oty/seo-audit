@@ -27,6 +27,7 @@ export interface CrawlConfig {
   crawl_non_html?: boolean;
   verify_ssl?: boolean;
   excluded_patterns?: string[];
+  discover_sitemaps?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -75,6 +76,18 @@ export interface CancelAuditAck extends AckEvent {
   audit_run_id?: string;
 }
 
+export interface PauseAuditAck extends AckEvent {
+  action: 'pause_audit';
+  status: 'paused';
+  audit_run_id?: string;
+}
+
+export interface ResumeAuditAck extends AckEvent {
+  action: 'resume_audit';
+  status: 'resumed';
+  audit_run_id?: string;
+}
+
 export interface SystemStatusEvent extends AckEvent {
   action: 'get_system_status';
   status: 'ok';
@@ -113,10 +126,13 @@ export interface FinishedEvent {
   type: 'finished';
   request_id: string;
   audit_run_id: string | null;
+  project_id?: string | null;
   status: AuditStatus;
   pages_crawled: number;
   discovered_count: number;
   errors_count: number;
+  errors?: string[];
+  error_message?: string | null;
   health_score: number | null;
 }
 
@@ -238,6 +254,56 @@ export interface GenerateReportAck extends AckEvent {
   action: 'generate_report';
   status: 'generating';
   audit_run_id: string;
+}
+
+export type ExportDatasetType = 'pages' | 'links' | 'issues';
+export type ExportFileFormat = 'csv' | 'tsv' | 'json' | 'xlsx' | 'html';
+
+export interface ExportDataOptions {
+  auditRunId: string;
+  datasetType: ExportDatasetType;
+  fileFormat?: ExportFileFormat;
+  outputPath?: string;
+  filters?: Record<string, unknown>;
+}
+
+export interface ExportDataResult {
+  file_path: string;
+  filename: string;
+  dataset_type: ExportDatasetType;
+  file_format: ExportFileFormat;
+  row_count: number;
+  file_size_bytes: number;
+  generated_at: string;
+}
+
+export interface ExportDataAck extends AckEvent {
+  action: 'export_data';
+  status: 'ok';
+  audit_run_id: string;
+  data: ExportDataResult;
+}
+
+export interface DeleteProjectData {
+  deleted: boolean;
+  project_id: string;
+}
+
+export interface DeleteProjectAck extends AckEvent {
+  action: 'delete_project';
+  status: 'ok';
+  data: DeleteProjectData;
+}
+
+export interface DeleteAuditRunData {
+  deleted: boolean;
+  audit_run_id: string;
+}
+
+export interface DeleteAuditRunAck extends AckEvent {
+  action: 'delete_audit_run';
+  status: 'ok';
+  data: DeleteAuditRunData;
 }
 
 // ---------------------------------------------------------------------------
@@ -460,6 +526,9 @@ export type EngineEvent =
   | ListIssuesAck
   | GetPageDetailsAck
   | ListLinksAck
+  | ExportDataAck
+  | DeleteProjectAck
+  | DeleteAuditRunAck
   | ProgressEvent
   | AnalysisProgressEvent
   | FinishedEvent
@@ -549,6 +618,49 @@ export function isGenerateReportAck(event: EngineEvent): event is GenerateReport
 }
 
 /**
+ * Type guard to check if an EngineEvent is an ExportDataAck.
+ */
+export function isExportDataAck(event: EngineEvent): event is ExportDataAck {
+  return (
+    event.type === 'ack' &&
+    (event as AckEvent).action === 'export_data' &&
+    (event as AckEvent).status === 'ok' &&
+    typeof (event as AckEvent).data === 'object' &&
+    (event as AckEvent).data !== null &&
+    'file_path' in ((event as AckEvent).data as Record<string, unknown>) &&
+    'row_count' in ((event as AckEvent).data as Record<string, unknown>)
+  );
+}
+
+/**
+ * Type guard to check if an EngineEvent is a DeleteProjectAck.
+ */
+export function isDeleteProjectAck(event: EngineEvent): event is DeleteProjectAck {
+  return (
+    event.type === 'ack' &&
+    (event as AckEvent).action === 'delete_project' &&
+    (event as AckEvent).status === 'ok' &&
+    typeof (event as AckEvent).data === 'object' &&
+    (event as AckEvent).data !== null &&
+    'deleted' in ((event as AckEvent).data as Record<string, unknown>)
+  );
+}
+
+/**
+ * Type guard to check if an EngineEvent is a DeleteAuditRunAck.
+ */
+export function isDeleteAuditRunAck(event: EngineEvent): event is DeleteAuditRunAck {
+  return (
+    event.type === 'ack' &&
+    (event as AckEvent).action === 'delete_audit_run' &&
+    (event as AckEvent).status === 'ok' &&
+    typeof (event as AckEvent).data === 'object' &&
+    (event as AckEvent).data !== null &&
+    'deleted' in ((event as AckEvent).data as Record<string, unknown>)
+  );
+}
+
+/**
  * Type guard to check if an unknown value is a valid ReportGeneratedEvent.
  */
 export function isReportGeneratedEvent(value: unknown): value is ReportGeneratedEvent {
@@ -633,6 +745,34 @@ export async function cancelAudit(auditRunId?: string): Promise<CancelAuditAck> 
     args.auditRunId = auditRunId;
   }
   return invoke<CancelAuditAck>('cancel_audit', args);
+}
+
+/**
+ * Requests pause of the currently active audit.
+ *
+ * @param auditRunId Optional audit run ID to pause.
+ * @returns PauseAuditAck confirming pause has been requested.
+ */
+export async function pauseAudit(auditRunId?: string): Promise<PauseAuditAck> {
+  const args: Record<string, unknown> = {};
+  if (auditRunId !== undefined) {
+    args.auditRunId = auditRunId;
+  }
+  return invoke<PauseAuditAck>('pause_audit', args);
+}
+
+/**
+ * Requests resumption of the currently paused audit.
+ *
+ * @param auditRunId Optional audit run ID to resume.
+ * @returns ResumeAuditAck confirming resumption has been requested.
+ */
+export async function resumeAudit(auditRunId?: string): Promise<ResumeAuditAck> {
+  const args: Record<string, unknown> = {};
+  if (auditRunId !== undefined) {
+    args.auditRunId = auditRunId;
+  }
+  return invoke<ResumeAuditAck>('resume_audit', args);
 }
 
 /**
@@ -970,6 +1110,85 @@ export async function openReportFile(path: string): Promise<void> {
   }
 
   return invoke<void>('open_report_file', { path: trimmedPath });
+}
+
+/**
+ * Exports complete dataset (pages, links, issues) to CSV or TSV on disk.
+ *
+ * @param options Export configuration including auditRunId, datasetType, format, outputPath, and filters.
+ * @returns Promise resolving with ExportDataAck containing file path and row count statistics.
+ */
+export async function exportData(
+  options: ExportDataOptions
+): Promise<ExportDataAck> {
+  const { auditRunId, datasetType, fileFormat = 'csv', outputPath, filters } = options;
+  const trimmedId = auditRunId.trim();
+  if (trimmedId.length === 0) {
+    throw new Error('MISSING_FIELD: auditRunId cannot be empty');
+  }
+
+  const cleanDatasetType = datasetType.trim().toLowerCase() as ExportDatasetType;
+  if (!['pages', 'links', 'issues'].includes(cleanDatasetType)) {
+    throw new Error(
+      `INVALID_PARAMETER: datasetType must be 'pages', 'links', or 'issues', got '${datasetType}'`
+    );
+  }
+
+  const cleanFormat = (fileFormat || 'csv').trim().toLowerCase() as ExportFileFormat;
+  if (!['csv', 'tsv', 'json', 'xlsx', 'html'].includes(cleanFormat)) {
+    throw new Error(
+      `INVALID_PARAMETER: fileFormat must be 'csv', 'tsv', 'json', 'xlsx', or 'html', got '${fileFormat}'`
+    );
+  }
+
+  const args: Record<string, unknown> = {
+    auditRunId: trimmedId,
+    datasetType: cleanDatasetType,
+    fileFormat: cleanFormat,
+  };
+
+  if (outputPath !== undefined) {
+    const trimmedPath = outputPath.trim();
+    if (trimmedPath.length > 0) {
+      args.outputPath = trimmedPath;
+    }
+  }
+
+  if (filters && typeof filters === 'object' && Object.keys(filters).length > 0) {
+    args.filters = filters;
+  }
+
+  return invoke<ExportDataAck>('export_data', args);
+}
+
+export const openExportFile = openReportFile;
+
+/**
+ * Deletes a project and cascade deletes all its associated audit runs and crawl data.
+ *
+ * @param projectId UUID string of the project to delete.
+ * @returns Promise resolving with DeleteProjectAck.
+ */
+export async function deleteProject(projectId: string): Promise<DeleteProjectAck> {
+  const trimmedId = projectId.trim();
+  if (trimmedId.length === 0) {
+    throw new Error('MISSING_FIELD: projectId cannot be empty');
+  }
+  return invoke<DeleteProjectAck>('delete_project', { projectId: trimmedId });
+}
+
+/**
+ * Deletes an individual audit run and cascade deletes all its crawl data.
+ *
+ * @param auditRunId UUID string of the audit run to delete.
+ * @returns Promise resolving with DeleteAuditRunAck.
+ */
+export async function deleteAuditRun(auditRunId: string): Promise<DeleteAuditRunAck> {
+  const trimmedId = auditRunId.trim();
+  if (trimmedId.length === 0) {
+    throw new Error('MISSING_FIELD: auditRunId cannot be empty');
+  }
+  return invoke<DeleteAuditRunAck>('delete_audit_run', { auditRunId: trimmedId });
 }
 
 // ---------------------------------------------------------------------------

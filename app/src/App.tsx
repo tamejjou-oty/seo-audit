@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useEngine } from './hooks/useEngine.ts'
-import type { ReportType } from './api/engine.ts'
+import type { ReportType, ProjectSummary, AuditRunSummary, CrawlConfig } from './api/engine.ts'
 import { SiteAuditWorkspace } from './components/SiteAudit/SiteAuditWorkspace.tsx'
 import './App.css'
 
@@ -12,11 +12,41 @@ function App() {
   const [isCancelling, setIsCancelling] = useState(false)
   const [cancelError, setCancelError] = useState<string | null>(null)
   const [selectedProjectId, setSelectedProjectId] = useState<string>('')
+  const [hasUserChangedProject, setHasUserChangedProject] = useState<boolean>(false)
   const [detailsAuditRunId, setDetailsAuditRunId] = useState<string | null>(null)
   const [selectedReportAuditId, setSelectedReportAuditId] = useState<string | null>(null)
   const [reportTypeChoice, setReportTypeChoice] = useState<ReportType>('client')
   const [openReportError, setOpenReportError] = useState<string | null>(null)
   const [reportsFilterStatus, setReportsFilterStatus] = useState<'all' | 'eligible'>('all')
+
+  // Screaming Frog Crawl Configuration State
+  const [showCrawlSettingsModal, setShowCrawlSettingsModal] = useState<boolean>(false)
+  const [crawlSettings, setCrawlSettings] = useState<CrawlConfig>(() => {
+    try {
+      const saved = localStorage.getItem('seo_top_audit_crawl_settings')
+      if (saved) return JSON.parse(saved)
+    } catch {
+      // fallback to standard defaults
+    }
+    return {
+      max_pages: 500,
+      max_depth: 5,
+      concurrency: 5,
+      request_delay: 0.1,
+      respect_robots_txt: true,
+      discover_sitemaps: true,
+      user_agent: 'SEO-Top-Audit-Bot/1.0',
+    }
+  })
+
+  // Deletion Confirmation Modal States
+  const [confirmDeleteProject, setConfirmDeleteProject] = useState<ProjectSummary | null>(null)
+  const [isDeletingProject, setIsDeletingProject] = useState<boolean>(false)
+  const [deleteProjectError, setDeleteProjectError] = useState<string | null>(null)
+
+  const [confirmDeleteRun, setConfirmDeleteRun] = useState<AuditRunSummary | null>(null)
+  const [isDeletingRun, setIsDeletingRun] = useState<boolean>(false)
+  const [deleteRunError, setDeleteRunError] = useState<string | null>(null)
 
   // Audit History Pagination State
   const [auditHistoryPage, setAuditHistoryPage] = useState<number>(1)
@@ -26,7 +56,6 @@ function App() {
 
   // Cross-view Site Audit Inspection State
   const [workspaceInitialAuditRunId, setWorkspaceInitialAuditRunId] = useState<string | null>(null)
-  const [workspaceInitialProjectId, setWorkspaceInitialProjectId] = useState<string | null>(null)
 
   const {
     initStatus,
@@ -34,6 +63,7 @@ function App() {
     dbPath,
     systemStatus,
     isAuditRunning,
+    isAuditPaused,
     activeAuditId,
     crawlProgress,
     latestFinishedAudit,
@@ -55,6 +85,8 @@ function App() {
     reportError,
     startAudit: engineStartAudit,
     cancelAudit: engineCancelAudit,
+    pauseAudit: enginePauseAudit,
+    resumeAudit: engineResumeAudit,
     loadProjects,
     loadAuditRuns,
     loadAuditDetails,
@@ -83,6 +115,10 @@ function App() {
     generateReport,
     openReport,
     clearReportState,
+    exportData,
+    openExportFile,
+    deleteProject,
+    deleteAuditRun,
   } = useEngine()
 
   const totalAuditHistoryPages = Math.max(1, Math.ceil(totalAuditRuns / auditHistoryPageSize))
@@ -180,9 +216,122 @@ function App() {
     setDetailsAuditRunId(null)
   }
 
+  function handleSelectProject(projectId: string | null) {
+    setHasUserChangedProject(true)
+    const nextId = projectId || ''
+    setSelectedProjectId(nextId)
+    setWorkspaceInitialAuditRunId(null)
+    setSelectedReportAuditId(null)
+    clearSiteAuditData()
+    clearAuditDetails()
+    clearReportState()
+    setAuditHistoryPage(1)
+    setReportsPage(1)
+  }
+
+  // Auto-select latest project on initial load when projects become available
+  useEffect(() => {
+    if (!hasUserChangedProject && !selectedProjectId && projects.length > 0) {
+      const defaultProj = projects[0]
+      setSelectedProjectId(defaultProj.id)
+    }
+  }, [projects, selectedProjectId, hasUserChangedProject])
+
+  // Auto-activate the project and audit run when a crawl finishes successfully
+  useEffect(() => {
+    if (
+      latestFinishedAudit &&
+      (latestFinishedAudit.status === 'completed' || latestFinishedAudit.status === 'max_pages_reached')
+    ) {
+      const pid = latestFinishedAudit.project_id
+      if (pid) {
+        setSelectedProjectId(pid)
+      }
+      setWorkspaceInitialAuditRunId(latestFinishedAudit.audit_run_id)
+      setSelectedReportAuditId(latestFinishedAudit.audit_run_id)
+      void loadProjects()
+    }
+  }, [latestFinishedAudit, loadProjects])
+
+  async function handleConfirmDeleteProject(projectId: string) {
+    if (isAuditRunning) {
+      setDeleteProjectError('Cannot delete project while an audit crawl is running.')
+      return
+    }
+
+    try {
+      setIsDeletingProject(true)
+      setDeleteProjectError(null)
+      await deleteProject(projectId)
+
+      // If the deleted project was the active project, fallback cleanly
+      if (selectedProjectId === projectId) {
+        const remaining = projects.filter((p) => p.id !== projectId)
+        const fallbackId = remaining.length > 0 ? remaining[0].id : ''
+        handleSelectProject(fallbackId)
+      } else {
+        await loadProjects()
+        await loadAuditRuns(selectedProjectId || undefined, 0, 0)
+      }
+
+      setConfirmDeleteProject(null)
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err)
+      setDeleteProjectError(`Failed to delete project: ${msg}`)
+    } finally {
+      setIsDeletingProject(false)
+    }
+  }
+
+  async function handleConfirmDeleteRun(auditRunId: string) {
+    if (isAuditRunning && activeAuditId === auditRunId) {
+      setDeleteRunError('Cannot delete an audit run that is currently in progress.')
+      return
+    }
+
+    try {
+      setIsDeletingRun(true)
+      setDeleteRunError(null)
+      await deleteAuditRun(auditRunId)
+
+      if (selectedReportAuditId === auditRunId) {
+        setSelectedReportAuditId(null)
+      }
+      if (workspaceInitialAuditRunId === auditRunId) {
+        setWorkspaceInitialAuditRunId(null)
+      }
+      if (detailsAuditRunId === auditRunId) {
+        handleCloseAuditDetails()
+      }
+
+      setConfirmDeleteRun(null)
+      await loadAuditRuns(selectedProjectId || undefined, 0, 0)
+      await loadProjects()
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err)
+      setDeleteRunError(`Failed to delete audit run: ${msg}`)
+    } finally {
+      setIsDeletingRun(false)
+    }
+  }
+
+  async function handleDeleteAuditRunFromWorkspace(auditRunId: string): Promise<void> {
+    await deleteAuditRun(auditRunId)
+    if (selectedReportAuditId === auditRunId) {
+      setSelectedReportAuditId(null)
+    }
+    if (workspaceInitialAuditRunId === auditRunId) {
+      setWorkspaceInitialAuditRunId(null)
+    }
+    await loadAuditRuns(selectedProjectId || undefined, 0, 0)
+    await loadProjects()
+  }
+
   function handleInspectInSiteAudit(auditRunId: string, projectId?: string | null) {
+    if (projectId) {
+      setSelectedProjectId(projectId)
+    }
     setWorkspaceInitialAuditRunId(auditRunId)
-    setWorkspaceInitialProjectId(projectId ?? null)
     setDetailsAuditRunId(null)
     clearAuditDetails()
     setActivePage('Site Audit')
@@ -193,12 +342,18 @@ function App() {
     return s === 'completed' || s === 'max_pages_reached'
   }
 
+  function cleanDecorative(str?: string | null): string {
+    if (!str) return ''
+    return str.replace(/^[\s↗→▶►🔗🌐●•›»\-*–—"']+|[\s"']+$/g, '')
+  }
+
   function extractDomain(seedUrl: string): string {
+    const cleaned = cleanDecorative(seedUrl)
     try {
-      const parsed = new URL(seedUrl.startsWith('http') ? seedUrl : `https://${seedUrl}`)
-      return parsed.hostname || seedUrl
+      const parsed = new URL(cleaned.startsWith('http') ? cleaned : `https://${cleaned}`)
+      return parsed.hostname || cleaned
     } catch {
-      return seedUrl
+      return cleaned
     }
   }
 
@@ -223,10 +378,13 @@ function App() {
     }
   }
 
-  const eligibleAudits = auditRuns.filter((r) => isAuditEligibleForReport(r.status))
-  const displayedReportAudits = reportsFilterStatus === 'eligible' ? eligibleAudits : auditRuns
+  const projectScopedRuns = selectedProjectId
+    ? auditRuns.filter((r) => r.project_id === selectedProjectId)
+    : auditRuns
+  const eligibleAudits = projectScopedRuns.filter((r) => isAuditEligibleForReport(r.status))
+  const displayedReportAudits = reportsFilterStatus === 'eligible' ? eligibleAudits : projectScopedRuns
   const activeReportAudit =
-    auditRuns.find((r) => r.id === selectedReportAuditId) ??
+    (selectedReportAuditId ? projectScopedRuns.find((r) => r.id === selectedReportAuditId) : null) ??
     eligibleAudits[0] ??
     null
 
@@ -258,16 +416,28 @@ function App() {
       return
     }
 
-    const trimmed = website.trim()
-    if (!trimmed) {
+    // Sanitize input: strip quotes, brackets, and decorative characters (e.g. ↗, 🔗, bullets)
+    let cleaned = website.trim().replace(/^['"<>()[\]]+|['"<>()[\]]+$/g, '')
+    let scheme = ''
+    if (/^https?:\/\//i.test(cleaned)) {
+      const match = cleaned.match(/^https?:\/\//i)!
+      scheme = match[0].toLowerCase()
+      cleaned = cleaned.slice(scheme.length)
+    }
+    cleaned = cleaned.replace(/^[\s↗→▶►🔗🌐●•›»\-*–—]+|[\s↗→▶►🔗🌐●•›»\-*–—]+$/g, '')
+    const slashIdx = cleaned.indexOf('/')
+    if (slashIdx !== -1) {
+      cleaned = cleaned.slice(0, slashIdx).replace(/\s+/g, '') + cleaned.slice(slashIdx)
+    } else {
+      cleaned = cleaned.replace(/\s+/g, '')
+    }
+
+    if (!cleaned) {
       setUrlError('Please enter a website URL first.')
       return
     }
 
-    let url = trimmed
-    if (!/^https?:\/\//i.test(url)) {
-      url = `https://${url}`
-    }
+    let url = (scheme || 'https://') + cleaned
 
     try {
       const parsed = new URL(url)
@@ -283,7 +453,7 @@ function App() {
 
     try {
       setIsStarting(true)
-      await engineStartAudit(url)
+      await engineStartAudit(url, undefined, crawlSettings)
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err)
       setUrlError(`Failed to start audit: ${msg}`)
@@ -392,6 +562,24 @@ function App() {
           <div className="breadcrumb">
             Workspace <span>/</span> <strong>{activePage}</strong>
           </div>
+          {projects.length > 0 && (
+            <div className="topbar-project-container">
+              <span className="topbar-project-label">Active Project:</span>
+              <select
+                className="topbar-project-select"
+                value={selectedProjectId}
+                onChange={(e) => handleSelectProject(e.target.value)}
+                title="Select active project across workspace"
+              >
+                <option value="">All Projects ({projectsCount})</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {cleanDecorative(p.name)} ({cleanDecorative(p.domain)})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div className="topbar-right">
             <span className="local-badge">
               <span
@@ -465,6 +653,14 @@ function App() {
                           </>
                         )}
                     </button>
+                    <button
+                      type="button"
+                      className="crawl-settings-toggle-btn"
+                      onClick={() => setShowCrawlSettingsModal(true)}
+                      title="Configure Crawl Parameters (Max Pages, Depth, Concurrency, Robots, Sitemaps)"
+                    >
+                      ⚙ Settings
+                    </button>
                   </div>
 
                   {urlError && <div className="notice error">⚠ {urlError}</div>}
@@ -485,17 +681,27 @@ function App() {
                     <div className="telemetry-card running">
                       <div className="telemetry-header">
                         <div className="telemetry-title">
-                          <span className="status-dot active-pulse"></span>
-                          Live Crawl in Progress
+                          <span className={`status-dot ${isAuditPaused ? 'warning' : 'active-pulse'}`}></span>
+                          {isAuditPaused ? 'Crawl Paused' : 'Live Crawl in Progress'}
                         </div>
-                        <button
-                          className="cancel-audit-button"
-                          onClick={() => void handleCancelAudit()}
-                          disabled={isCancelling}
-                          title="Request cancellation of the active crawl run"
-                        >
-                          {isCancelling ? 'Cancelling...' : 'Cancel Audit ✕'}
-                        </button>
+                        <div style={{ display: 'flex', gap: '8px' }}>
+                          <button
+                            type="button"
+                            className="pause-resume-button"
+                            onClick={() => void (isAuditPaused ? engineResumeAudit() : enginePauseAudit())}
+                            title={isAuditPaused ? 'Resume crawler' : 'Pause crawler'}
+                          >
+                            {isAuditPaused ? '▶ Resume' : '⏸ Pause'}
+                          </button>
+                          <button
+                            className="cancel-audit-button"
+                            onClick={() => void handleCancelAudit()}
+                            disabled={isCancelling}
+                            title="Request cancellation of the active crawl run"
+                          >
+                            {isCancelling ? 'Cancelling...' : 'Cancel Audit ✕'}
+                          </button>
+                        </div>
                       </div>
 
                       <div className="telemetry-grid">
@@ -552,11 +758,34 @@ function App() {
                           Audit Summary — {latestFinishedAudit.status.toUpperCase()}
                         </div>
                         <span className="telemetry-label">
-                          {latestFinishedAudit.health_score != null
+                          {latestFinishedAudit.status === 'failed'
+                            ? 'Crawl Failed'
+                            : latestFinishedAudit.status === 'cancelled'
+                            ? 'Crawl Cancelled'
+                            : latestFinishedAudit.pages_crawled === 0
+                            ? 'No Pages Crawled'
+                            : latestFinishedAudit.health_score != null
                             ? `Health Score: ${latestFinishedAudit.health_score}/100`
                             : 'Crawl Completed'}
                         </span>
                       </div>
+
+                      {(latestFinishedAudit.error_message || (latestFinishedAudit.errors && latestFinishedAudit.errors.length > 0)) && (
+                        <div
+                          style={{
+                            padding: '8px 12px',
+                            margin: '8px 0 12px 0',
+                            background: 'rgba(239, 68, 68, 0.1)',
+                            border: '1px solid rgba(239, 68, 68, 0.3)',
+                            borderRadius: '4px',
+                            color: '#ef4444',
+                            fontSize: '12px',
+                            lineHeight: '1.4',
+                          }}
+                        >
+                          <strong>Diagnostic Error:</strong> {latestFinishedAudit.error_message || latestFinishedAudit.errors?.[0]}
+                        </div>
+                      )}
 
                       <div className="telemetry-grid">
                         <div className="telemetry-item">
@@ -725,15 +954,14 @@ function App() {
                           className="filter-select"
                           value={selectedProjectId}
                           onChange={(e) => {
-                            setSelectedProjectId(e.target.value)
-                            setAuditHistoryPage(1)
+                            handleSelectProject(e.target.value)
                           }}
                           title="Filter audits by project"
                         >
                           <option value="">All Projects ({projectsCount})</option>
                           {projects.map((p) => (
                             <option key={p.id} value={p.id}>
-                              {p.name} ({p.domain})
+                              {cleanDecorative(p.name)} ({cleanDecorative(p.domain)})
                             </option>
                           ))}
                         </select>
@@ -816,6 +1044,17 @@ function App() {
                             >
                               ⌕ Inspect
                             </button>
+                            <button
+                              className="delete-row-btn"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setConfirmDeleteRun(run)
+                                setDeleteRunError(null)
+                              }}
+                              title="Delete this audit run"
+                            >
+                              🗑
+                            </button>
                             <span className="nav-arrow" style={{ fontSize: '16px' }}>›</span>
                           </div>
                         </div>
@@ -881,10 +1120,10 @@ function App() {
                         : 'Your website audits will appear here once executed.'}
                     </p>
                     {selectedProjectId ? (
-                      <button onClick={() => { setSelectedProjectId(''); setAuditHistoryPage(1); }}>
+                      <button onClick={() => handleSelectProject('')}>
                         Show All Projects
-                        </button>
-                      ) : (
+                      </button>
+                    ) : (
                         <button
                           onClick={() => {
                             document
@@ -1034,8 +1273,16 @@ function App() {
                       <div>
                         <div className="project-card-top">
                           <div>
-                            <h3 className="project-card-name">{p.name}</h3>
-                            <div className="project-card-domain">↗ {p.domain}</div>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+                              <h3 className="project-card-name" style={{ margin: 0 }}>{cleanDecorative(p.name)}</h3>
+                              {p.id === selectedProjectId && (
+                                <span className="active-project-badge">✓ Active Project</span>
+                              )}
+                            </div>
+                            <div className="project-card-domain">
+                              <span style={{ userSelect: 'none' }} aria-hidden="true">↗ </span>
+                              {cleanDecorative(p.domain)}
+                            </div>
                           </div>
                           <span className="project-audits-badge">
                             {p.audit_count} {p.audit_count === 1 ? 'audit' : 'audits'}
@@ -1050,11 +1297,29 @@ function App() {
                       </div>
 
                       <div className="project-card-actions">
+                        {p.id !== selectedProjectId && (
+                          <button
+                            className="btn-secondary"
+                            onClick={() => handleSelectProject(p.id)}
+                            title="Set as active project"
+                          >
+                            Set Active
+                          </button>
+                        )}
                         <button
                           className="btn-secondary"
                           onClick={() => {
-                            setSelectedProjectId(p.id)
-                            setAuditHistoryPage(1)
+                            handleSelectProject(p.id)
+                            setActivePage('Site Audit')
+                          }}
+                          title="Open Site Audit workspace for this project"
+                        >
+                          Site Audit ⌕
+                        </button>
+                        <button
+                          className="btn-secondary"
+                          onClick={() => {
+                            handleSelectProject(p.id)
                             setActivePage('Overview')
                           }}
                         >
@@ -1063,11 +1328,23 @@ function App() {
                         <button
                           className="btn-primary"
                           onClick={() => {
-                            setWebsite(`https://${p.domain}`)
+                            handleSelectProject(p.id)
+                            setWebsite(`https://${cleanDecorative(p.domain)}`)
                             setActivePage('Overview')
                           }}
                         >
                           Audit Domain
+                        </button>
+                        <button
+                          className="delete-row-btn"
+                          style={{ marginLeft: 'auto' }}
+                          onClick={() => {
+                            setConfirmDeleteProject(p)
+                            setDeleteProjectError(null)
+                          }}
+                          title="Delete this project and all associated audits"
+                        >
+                          🗑 Delete
                         </button>
                       </div>
                     </div>
@@ -1203,7 +1480,8 @@ function App() {
 
                   <div className="selected-audit-preview">
                     <div className="selected-audit-domain">
-                      ↗ {extractDomain(activeReportAudit.seed_url)}
+                      <span style={{ userSelect: 'none' }} aria-hidden="true">↗ </span>
+                      {extractDomain(activeReportAudit.seed_url)}
                     </div>
                     <div className="selected-audit-meta">
                       <span><strong>URL:</strong> {activeReportAudit.seed_url}</span>
@@ -1292,15 +1570,14 @@ function App() {
                       className="filter-select"
                       value={selectedProjectId}
                       onChange={(e) => {
-                        setSelectedProjectId(e.target.value)
-                        setReportsPage(1)
+                        handleSelectProject(e.target.value)
                       }}
                       title="Filter audits by project"
                     >
                       <option value="">All Projects</option>
                       {projects.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.name} ({p.domain})
+                          {cleanDecorative(p.name)} ({cleanDecorative(p.domain)})
                         </option>
                       ))}
                     </select>
@@ -1438,6 +1715,17 @@ function App() {
                             >
                               ⌕ Details
                             </button>
+                            <button
+                              className="delete-row-btn"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setConfirmDeleteRun(run)
+                                setDeleteRunError(null)
+                              }}
+                              title="Delete this audit run"
+                            >
+                              🗑
+                            </button>
                           </div>
                         </div>
                       )
@@ -1552,8 +1840,12 @@ function App() {
               clearSiteAuditData={clearSiteAuditData}
               projects={projects}
               initialAuditRunId={workspaceInitialAuditRunId}
-              initialProjectId={workspaceInitialProjectId}
+              initialProjectId={selectedProjectId || null}
               onNavigateToOverview={() => setActivePage('Overview')}
+              exportData={exportData}
+              openExportFile={openExportFile}
+              onSelectProject={handleSelectProject}
+              onDeleteAuditRun={handleDeleteAuditRunFromWorkspace}
             />
           )}
 
@@ -1640,7 +1932,7 @@ function App() {
                             <span>Project:</span>
                             <strong>
                               {selectedAuditDetails.project
-                                ? `${selectedAuditDetails.project.name} (${selectedAuditDetails.project.domain})`
+                                ? `${cleanDecorative(selectedAuditDetails.project.name)} (${cleanDecorative(selectedAuditDetails.project.domain)})`
                                 : 'Standalone (No Project)'}
                             </strong>
                           </div>
@@ -1738,6 +2030,313 @@ function App() {
                       )}
                     </>
                   ) : null}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Project Deletion Confirmation Modal */}
+          {confirmDeleteProject && (
+            <div className="modal-overlay" onClick={() => !isDeletingProject && setConfirmDeleteProject(null)}>
+              <div
+                className="modal-dialog"
+                style={{ maxWidth: '520px' }}
+                onClick={(e) => e.stopPropagation()}
+                role="dialog"
+                aria-modal="true"
+              >
+                <div className="modal-header">
+                  <div>
+                    <h3 style={{ color: 'var(--danger)' }}>Delete Project Permanently</h3>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                      Project ID: {confirmDeleteProject.id}
+                    </span>
+                  </div>
+                  <button
+                    className="modal-close-button"
+                    onClick={() => !isDeletingProject && setConfirmDeleteProject(null)}
+                    disabled={isDeletingProject}
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <div className="modal-body">
+                  <p style={{ margin: '0 0 12px', fontSize: '14px', lineHeight: 1.5 }}>
+                    Are you sure you want to delete project <strong>{confirmDeleteProject.name}</strong> (<code>{confirmDeleteProject.domain}</code>)?
+                  </p>
+                  <div className="notice error" style={{ margin: '0 0 16px' }}>
+                    <strong>Warning:</strong> Deleting this project will permanently remove all associated audit runs, crawled pages, links, subresources, and detected SEO issues ({confirmDeleteProject.audit_count} {confirmDeleteProject.audit_count === 1 ? 'audit' : 'audits'}). This action cannot be undone.
+                  </div>
+
+                  {deleteProjectError && (
+                    <div className="notice error" style={{ margin: '0 0 16px' }}>
+                      ⚠ {deleteProjectError}
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                    <button
+                      className="btn-secondary"
+                      onClick={() => setConfirmDeleteProject(null)}
+                      disabled={isDeletingProject}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      className="btn-danger"
+                      onClick={() => void handleConfirmDeleteProject(confirmDeleteProject.id)}
+                      disabled={isDeletingProject}
+                    >
+                      {isDeletingProject ? 'Deleting Project...' : 'Yes, Delete Project'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Audit Run Deletion Confirmation Modal */}
+          {confirmDeleteRun && (
+            <div className="modal-overlay" onClick={() => !isDeletingRun && setConfirmDeleteRun(null)}>
+              <div
+                className="modal-dialog"
+                style={{ maxWidth: '500px' }}
+                onClick={(e) => e.stopPropagation()}
+                role="dialog"
+                aria-modal="true"
+              >
+                <div className="modal-header">
+                  <div>
+                    <h3 style={{ color: 'var(--danger)' }}>Delete Audit Run</h3>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                      Run ID: {confirmDeleteRun.id}
+                    </span>
+                  </div>
+                  <button
+                    className="modal-close-button"
+                    onClick={() => !isDeletingRun && setConfirmDeleteRun(null)}
+                    disabled={isDeletingRun}
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <div className="modal-body">
+                  <p style={{ margin: '0 0 12px', fontSize: '14px', lineHeight: 1.5 }}>
+                    Are you sure you want to delete the audit run for <strong>{confirmDeleteRun.seed_url}</strong>?
+                  </p>
+                  <p style={{ margin: '0 0 12px', fontSize: '13px', color: 'var(--text-muted)' }}>
+                    Crawl started on <strong>{formatDate(confirmDeleteRun.started_at)}</strong> with <strong>{confirmDeleteRun.pages_crawled}</strong> pages crawled and <strong>{confirmDeleteRun.errors_count}</strong> issues logged.
+                  </p>
+                  <div className="notice error" style={{ margin: '0 0 16px' }}>
+                    <strong>Warning:</strong> All crawled pages, discovered links, and SEO issues associated with this run will be permanently removed.
+                  </div>
+
+                  {deleteRunError && (
+                    <div className="notice error" style={{ margin: '0 0 16px' }}>
+                      ⚠ {deleteRunError}
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                    <button
+                      className="btn-secondary"
+                      onClick={() => setConfirmDeleteRun(null)}
+                      disabled={isDeletingRun}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      className="btn-danger"
+                      onClick={() => void handleConfirmDeleteRun(confirmDeleteRun.id)}
+                      disabled={isDeletingRun}
+                    >
+                      {isDeletingRun ? 'Deleting Run...' : 'Yes, Delete Run'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Crawl Settings Modal */}
+          {showCrawlSettingsModal && (
+            <div className="modal-overlay" onClick={() => setShowCrawlSettingsModal(false)}>
+              <div
+                className="modal-dialog"
+                style={{ maxWidth: '520px' }}
+                onClick={(e) => e.stopPropagation()}
+                role="dialog"
+                aria-modal="true"
+              >
+                <div className="modal-header">
+                  <div>
+                    <h3 style={{ margin: 0, color: 'var(--cyan)' }}>🕷 Crawl Settings</h3>
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                      Configure crawler behavior, concurrency, and scope
+                    </span>
+                  </div>
+                  <button
+                    className="modal-close-button"
+                    onClick={() => setShowCrawlSettingsModal(false)}
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                    <div>
+                      <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                        Max Crawl Pages:
+                      </label>
+                      <input
+                        type="number"
+                        className="site-audit-input"
+                        min={1}
+                        max={100000}
+                        value={crawlSettings.max_pages ?? 500}
+                        onChange={(e) => {
+                          const val = parseInt(e.target.value, 10)
+                          setCrawlSettings((prev) => ({ ...prev, max_pages: isNaN(val) ? 500 : val }))
+                        }}
+                        style={{ width: '100%', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                        Max Depth:
+                      </label>
+                      <input
+                        type="number"
+                        className="site-audit-input"
+                        min={1}
+                        max={50}
+                        value={crawlSettings.max_depth ?? 5}
+                        onChange={(e) => {
+                          const val = parseInt(e.target.value, 10)
+                          setCrawlSettings((prev) => ({ ...prev, max_depth: isNaN(val) ? 5 : val }))
+                        }}
+                        style={{ width: '100%', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                    <div>
+                      <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                        Concurrency (Threads):
+                      </label>
+                      <input
+                        type="number"
+                        className="site-audit-input"
+                        min={1}
+                        max={20}
+                        value={crawlSettings.concurrency ?? 5}
+                        onChange={(e) => {
+                          const val = parseInt(e.target.value, 10)
+                          setCrawlSettings((prev) => ({ ...prev, concurrency: isNaN(val) ? 5 : val }))
+                        }}
+                        style={{ width: '100%', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                        Request Delay (Seconds):
+                      </label>
+                      <input
+                        type="number"
+                        className="site-audit-input"
+                        min={0}
+                        max={10}
+                        step={0.1}
+                        value={crawlSettings.request_delay ?? 0.1}
+                        onChange={(e) => {
+                          const val = parseFloat(e.target.value)
+                          setCrawlSettings((prev) => ({ ...prev, request_delay: isNaN(val) ? 0.1 : val }))
+                        }}
+                        style={{ width: '100%', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                      User-Agent Header:
+                    </label>
+                    <input
+                      type="text"
+                      className="site-audit-input"
+                      value={crawlSettings.user_agent ?? 'SEO-Top-Audit-Bot/1.0'}
+                      onChange={(e) => setCrawlSettings((prev) => ({ ...prev, user_agent: e.target.value }))}
+                      style={{ width: '100%', boxSizing: 'border-box' }}
+                    />
+                  </div>
+
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px' }}>
+                      <input
+                        type="checkbox"
+                        checked={crawlSettings.respect_robots_txt ?? true}
+                        onChange={(e) => setCrawlSettings((prev) => ({ ...prev, respect_robots_txt: e.target.checked }))}
+                      />
+                      <span>Respect robots.txt Directives</span>
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px' }}>
+                      <input
+                        type="checkbox"
+                        checked={crawlSettings.discover_sitemaps ?? true}
+                        onChange={(e) => setCrawlSettings((prev) => ({ ...prev, discover_sitemaps: e.target.checked }))}
+                      />
+                      <span>Auto-Discover XML Sitemaps from robots.txt</span>
+                    </label>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '8px' }}>
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={() => {
+                        const defaults: CrawlConfig = {
+                          max_pages: 500,
+                          max_depth: 5,
+                          concurrency: 5,
+                          request_delay: 0.1,
+                          respect_robots_txt: true,
+                          discover_sitemaps: true,
+                          user_agent: 'SEO-Top-Audit-Bot/1.0',
+                        }
+                        setCrawlSettings(defaults)
+                        try {
+                          localStorage.setItem('seo_top_audit_crawl_settings', JSON.stringify(defaults))
+                        } catch {}
+                      }}
+                    >
+                      Reset Defaults
+                    </button>
+                    <div style={{ display: 'flex', gap: '8px' }}>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => setShowCrawlSettingsModal(false)}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={() => {
+                          try {
+                            localStorage.setItem('seo_top_audit_crawl_settings', JSON.stringify(crawlSettings))
+                          } catch {}
+                          setShowCrawlSettingsModal(false)
+                        }}
+                      >
+                        Save Settings
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>

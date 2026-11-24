@@ -10,6 +10,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   cancelAudit as apiCancelAudit,
+  deleteAuditRun as apiDeleteAuditRun,
+  deleteProject as apiDeleteProject,
+  exportData as apiExportData,
   generateReport as apiGenerateReport,
   getAuditDetails as apiGetAuditDetails,
   getPageDetails as apiGetPageDetails,
@@ -22,7 +25,10 @@ import {
   listLinks as apiListLinks,
   listPages as apiListPages,
   listProjects as apiListProjects,
+  openExportFile as apiOpenExportFile,
   openReportFile as apiOpenReportFile,
+  pauseAudit as apiPauseAudit,
+  resumeAudit as apiResumeAudit,
   startAudit as apiStartAudit,
   subscribeToEngineEvents as defaultSubscribeToEngineEvents,
 } from '../api/engine.ts';
@@ -31,8 +37,12 @@ import type {
   AuditRunSummary,
   CancelAuditAck,
   CrawlConfig,
+  DeleteAuditRunAck,
+  DeleteProjectAck,
   EngineErrorEvent,
   EngineEvent,
+  ExportDataAck,
+  ExportDataOptions,
   FinishedEvent,
   GenerateReportAck,
   GetAuditDetailsAck,
@@ -54,11 +64,13 @@ import type {
   ListProjectsData,
   PageDetailsData,
   PageItemRecord,
+  PauseAuditAck,
   ProgressEvent,
   ProjectSummary,
   ReadyEvent,
   ReportGeneratedEvent,
   ReportType,
+  ResumeAuditAck,
   StartAuditAck,
   SystemStatusData,
 } from '../api/engine.ts';
@@ -143,6 +155,8 @@ export interface UseEngineOptions {
     subscribeToEngineEvents?: typeof defaultSubscribeToEngineEvents;
     startAudit?: typeof apiStartAudit;
     cancelAudit?: typeof apiCancelAudit;
+    pauseAudit?: typeof apiPauseAudit;
+    resumeAudit?: typeof apiResumeAudit;
     listProjects?: typeof apiListProjects;
     listAuditRuns?: typeof apiListAuditRuns;
     getAuditDetails?: typeof apiGetAuditDetails;
@@ -152,6 +166,10 @@ export interface UseEngineOptions {
     listLinks?: typeof apiListLinks;
     generateReport?: typeof apiGenerateReport;
     openReportFile?: typeof apiOpenReportFile;
+    exportData?: typeof apiExportData;
+    openExportFile?: typeof apiOpenExportFile;
+    deleteProject?: typeof apiDeleteProject;
+    deleteAuditRun?: typeof apiDeleteAuditRun;
   };
 }
 
@@ -166,6 +184,7 @@ export interface UseEngineReturn {
 
   // Active Audit State
   isAuditRunning: boolean;
+  isAuditPaused: boolean;
   activeAuditId: string | null;
   crawlProgress: ProgressEvent | null;
 
@@ -236,6 +255,8 @@ export interface UseEngineReturn {
     config?: CrawlConfig
   ) => Promise<StartAuditAck>;
   cancelAudit: (auditRunId?: string) => Promise<CancelAuditAck>;
+  pauseAudit: (auditRunId?: string) => Promise<PauseAuditAck>;
+  resumeAudit: (auditRunId?: string) => Promise<ResumeAuditAck>;
   refreshStatus: () => Promise<void>;
 
   // Read Query Actions
@@ -279,6 +300,10 @@ export interface UseEngineReturn {
   ) => Promise<GenerateReportAck>;
   openReport: (path?: string) => Promise<void>;
   clearReportState: () => void;
+  exportData: (options: ExportDataOptions) => Promise<ExportDataAck>;
+  openExportFile: (path: string) => Promise<void>;
+  deleteProject: (projectId: string) => Promise<DeleteProjectAck>;
+  deleteAuditRun: (auditRunId: string) => Promise<DeleteAuditRunAck>;
 
   // Query Aliases matching API function names
   listProjects: (limit?: number, offset?: number) => Promise<ListProjectsAck>;
@@ -318,6 +343,8 @@ export function useEngine(options?: UseEngineOptions): UseEngineReturn {
   const subscribeFn = options?._testOverrides?.subscribeToEngineEvents ?? defaultSubscribeToEngineEvents;
   const startAuditFn = options?._testOverrides?.startAudit ?? apiStartAudit;
   const cancelAuditFn = options?._testOverrides?.cancelAudit ?? apiCancelAudit;
+  const pauseAuditFn = options?._testOverrides?.pauseAudit ?? apiPauseAudit;
+  const resumeAuditFn = options?._testOverrides?.resumeAudit ?? apiResumeAudit;
   const listProjectsFn = options?._testOverrides?.listProjects ?? apiListProjects;
   const listAuditRunsFn = options?._testOverrides?.listAuditRuns ?? apiListAuditRuns;
   const getAuditDetailsFn = options?._testOverrides?.getAuditDetails ?? apiGetAuditDetails;
@@ -327,6 +354,10 @@ export function useEngine(options?: UseEngineOptions): UseEngineReturn {
   const listLinksFn = options?._testOverrides?.listLinks ?? apiListLinks;
   const generateReportFn = options?._testOverrides?.generateReport ?? apiGenerateReport;
   const openReportFileFn = options?._testOverrides?.openReportFile ?? apiOpenReportFile;
+  const exportDataFn = options?._testOverrides?.exportData ?? apiExportData;
+  const openExportFileFn = options?._testOverrides?.openExportFile ?? apiOpenExportFile;
+  const deleteProjectFn = options?._testOverrides?.deleteProject ?? apiDeleteProject;
+  const deleteAuditRunFn = options?._testOverrides?.deleteAuditRun ?? apiDeleteAuditRun;
 
   const [initStatus, setInitStatus] = useState<EngineInitStatus>(() =>
     autoInit ? 'initializing' : 'uninitialized'
@@ -377,6 +408,9 @@ export function useEngine(options?: UseEngineOptions): UseEngineReturn {
   const [linksData, setLinksData] = useState<ListLinksData | null>(null);
   const [isLoadingLinks, setIsLoadingLinks] = useState<boolean>(false);
   const [linksError, setLinksError] = useState<string | null>(null);
+
+  // Crawler Pause/Resume State (Slot 32)
+  const [isAuditPaused, setIsAuditPaused] = useState<boolean>(false);
 
   const isMountedRef = useRef<boolean>(true);
   const effectGenRef = useRef<number>(0);
@@ -477,6 +511,7 @@ export function useEngine(options?: UseEngineOptions): UseEngineReturn {
 
         case 'finished':
           setIsAuditRunning(false);
+          setIsAuditPaused(false);
           setActiveAuditId(null);
           setLatestFinishedAudit(event);
           // Refresh project and audit counts after completion, preserving the active effect generation
@@ -487,6 +522,7 @@ export function useEngine(options?: UseEngineOptions): UseEngineReturn {
           setLatestError(event);
           if (event.error_code === 'AUDIT_FAILED') {
             setIsAuditRunning(false);
+            setIsAuditPaused(false);
             setActiveAuditId(null);
             void refreshStatus(gen);
           } else if (event.error_code === 'REPORT_FAILED') {
@@ -620,6 +656,7 @@ export function useEngine(options?: UseEngineOptions): UseEngineReturn {
       try {
         const targetId = auditRunId ?? activeAuditId ?? undefined;
         const ack = await cancelAuditFn(targetId);
+        setIsAuditPaused(false);
         return ack;
       } catch (err: unknown) {
         if (isMountedRef.current && targetGen > 0 && effectGenRef.current === targetGen) {
@@ -636,6 +673,32 @@ export function useEngine(options?: UseEngineOptions): UseEngineReturn {
       }
     },
     [activeAuditId, cancelAuditFn]
+  );
+
+  // Pause the active audit run
+  const pauseAudit = useCallback(
+    async (auditRunId?: string): Promise<PauseAuditAck> => {
+      const targetId = auditRunId ?? activeAuditId ?? undefined;
+      const ack = await pauseAuditFn(targetId);
+      if (isMountedRef.current) {
+        setIsAuditPaused(true);
+      }
+      return ack;
+    },
+    [activeAuditId, pauseAuditFn]
+  );
+
+  // Resume the active audit run
+  const resumeAudit = useCallback(
+    async (auditRunId?: string): Promise<ResumeAuditAck> => {
+      const targetId = auditRunId ?? activeAuditId ?? undefined;
+      const ack = await resumeAuditFn(targetId);
+      if (isMountedRef.current) {
+        setIsAuditPaused(false);
+      }
+      return ack;
+    },
+    [activeAuditId, resumeAuditFn]
   );
 
   // Load projects with pagination
@@ -1178,12 +1241,52 @@ export function useEngine(options?: UseEngineOptions): UseEngineReturn {
     setReportError(null);
   }, [updateGeneratingReportState]);
 
+  // Export dataset to CSV or TSV file
+  const exportData = useCallback(
+    async (opts: ExportDataOptions): Promise<ExportDataAck> => {
+      return exportDataFn(opts);
+    },
+    [exportDataFn]
+  );
+
+  // Open exported file using desktop launcher
+  const openExportFile = useCallback(
+    async (path: string): Promise<void> => {
+      return openExportFileFn(path);
+    },
+    [openExportFileFn]
+  );
+
+  // Delete project and cascade delete all its audit runs
+  const deleteProject = useCallback(
+    async (projectId: string): Promise<DeleteProjectAck> => {
+      const ack = await deleteProjectFn(projectId);
+      void loadProjects();
+      void refreshStatus();
+      return ack;
+    },
+    [deleteProjectFn, loadProjects, refreshStatus]
+  );
+
+  // Delete individual audit run and cascade delete its crawl data
+  const deleteAuditRun = useCallback(
+    async (auditRunId: string): Promise<DeleteAuditRunAck> => {
+      const ack = await deleteAuditRunFn(auditRunId);
+      void loadAuditRuns();
+      void loadProjects();
+      void refreshStatus();
+      return ack;
+    },
+    [deleteAuditRunFn, loadAuditRuns, loadProjects, refreshStatus]
+  );
+
   return {
     initStatus,
     initError,
     dbPath,
     systemStatus,
     isAuditRunning,
+    isAuditPaused,
     activeAuditId,
     crawlProgress,
     latestFinishedAudit,
@@ -1230,6 +1333,8 @@ export function useEngine(options?: UseEngineOptions): UseEngineReturn {
     reportError,
     startAudit,
     cancelAudit,
+    pauseAudit,
+    resumeAudit,
     refreshStatus,
     loadProjects,
     loadAuditRuns,
@@ -1247,6 +1352,10 @@ export function useEngine(options?: UseEngineOptions): UseEngineReturn {
     generateReport,
     openReport,
     clearReportState,
+    exportData,
+    openExportFile,
+    deleteProject,
+    deleteAuditRun,
     listProjects: loadProjects,
     listAuditRuns: loadAuditRuns,
     getAuditDetails: loadAuditDetails,

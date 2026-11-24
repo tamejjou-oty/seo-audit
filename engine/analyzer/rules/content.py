@@ -1,13 +1,14 @@
 """Content and heading SEO analysis rules.
 
 Evaluates H1 headings, empty/duplicate titles, duplicate meta descriptions,
-title/description length thresholds, and page language declarations.
+title/description length thresholds, page language declarations, heading hierarchy,
+thin content, character encodings, and viewport meta tags.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from engine.analyzer.base import BaseRule
 from engine.analyzer.models import Finding, IssueCategory, IssueSeverity
@@ -42,6 +43,7 @@ class H1MissingRule(BaseRule):
                 )
         return findings
 
+
 class H1MultipleRule(BaseRule):
     """Flags HTML pages with more than one <h1> heading."""
 
@@ -73,6 +75,7 @@ class H1MultipleRule(BaseRule):
                 )
         return findings
 
+
 class TitleEmptyRule(BaseRule):
     """Flags HTML pages where <title> exists but contains only whitespace."""
 
@@ -98,6 +101,7 @@ class TitleEmptyRule(BaseRule):
                     )
                 )
         return findings
+
 
 class TitleDuplicateRule(BaseRule):
     """Flags pages sharing duplicate title tags across the site."""
@@ -341,6 +345,7 @@ class LanguageMissingRule(BaseRule):
                 )
         return findings
 
+
 class OversizedHtmlRule(BaseRule):
     """Flags successfully crawled HTML pages whose uncompressed body exceeds the threshold."""
 
@@ -377,6 +382,343 @@ class OversizedHtmlRule(BaseRule):
                             "content_length_kb": content_length_kb,
                             "max_size_bytes": self.max_size_bytes,
                             "max_size_kb": max_size_kb,
+                        },
+                    )
+                )
+        return findings
+
+
+class HeadingHierarchyRule(BaseRule):
+    """Flags HTML pages that skip heading levels (e.g. H1 to H3 without an H2) or start with H2 before H1."""
+
+    code = "heading_hierarchy_skipped"
+    name = "Skipped Heading Level"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Page heading levels are not structured sequentially (e.g., jumping from H1 to H3 "
+        "or placing an H2 before any H1), which impairs semantic document accessibility and outline clarity."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.headings:
+                continue
+
+            hierarchy_issues: list[dict[str, Any]] = []
+            prev_level = 0
+            has_h1 = False
+
+            for h in meta.headings:
+                level = h.get("level")
+                if not isinstance(level, int) or level < 1 or level > 6:
+                    continue
+
+                if level == 1:
+                    has_h1 = True
+                elif not has_h1 and level > 1:
+                    hierarchy_issues.append({
+                        "issue_type": "heading_before_h1",
+                        "level": level,
+                        "text": h.get("text", ""),
+                    })
+
+                if prev_level > 0 and level > prev_level + 1:
+                    hierarchy_issues.append({
+                        "issue_type": "skipped_level",
+                        "from_level": prev_level,
+                        "to_level": level,
+                        "text": h.get("text", ""),
+                    })
+
+                prev_level = level
+
+            if hierarchy_issues:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page heading structure skips heading levels ({len(hierarchy_issues)} hierarchy anomaly detected)",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "issue_count": len(hierarchy_issues),
+                            "hierarchy_issues": hierarchy_issues[:10],
+                        },
+                    )
+                )
+        return findings
+
+
+class ThinContentRule(BaseRule):
+    """Flags indexable HTML pages with low body word count (< 200 words)."""
+
+    code = "thin_content"
+    name = "Thin Content"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Page contains low word count, which may signal thin or uninformative content "
+        "to search engines."
+    )
+
+    def __init__(self, min_word_count: int = 200) -> None:
+        self.min_word_count = min_word_count
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            if not (page.success and page.status_code == 200 and not page.is_redirect):
+                continue
+
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None:
+                continue
+
+            # False-positive guard: skip intentionally non-indexed pages
+            robots_set = {d.strip().lower() for d in meta.robots_directives}
+            if "noindex" in robots_set:
+                continue
+
+            x_robots = page.headers.get("x-robots-tag", "").lower()
+            if "noindex" in x_robots or "none" in x_robots:
+                continue
+
+            if meta.word_count < self.min_word_count:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page contains thin content ({meta.word_count} words; minimum recommended is {self.min_word_count})",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "word_count": meta.word_count,
+                            "min_word_count": self.min_word_count,
+                        },
+                    )
+                )
+        return findings
+
+
+class CharsetMissingRule(BaseRule):
+    """Flags HTML pages missing character encoding declaration in <meta charset> or HTTP headers."""
+
+    code = "charset_missing"
+    name = "Missing Character Encoding"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Page does not specify a character encoding in <meta charset> or the Content-Type HTTP header, "
+        "which can cause browser character rendering errors."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            if not (page.success and page.status_code == 200):
+                continue
+
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            has_charset = bool(meta and meta.charset and meta.charset.strip())
+
+            if not has_charset:
+                content_type = page.headers.get("content-type", "").lower()
+                if "charset=" in content_type:
+                    has_charset = True
+
+            if not has_charset:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page is missing character encoding declaration (charset)",
+                        page_id=page.id,
+                        affected_url=page.url,
+                    )
+                )
+        return findings
+
+
+class ViewportMissingRule(BaseRule):
+    """Flags HTML pages missing a responsive <meta name="viewport"> tag."""
+
+    code = "viewport_missing"
+    name = "Missing Viewport Tag"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Page lacks a <meta name=\"viewport\"> tag, preventing proper mobile viewport scaling "
+        "and mobile-friendly indexing."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            if not (page.success and page.status_code == 200):
+                continue
+
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            has_viewport = bool(meta and meta.viewport and meta.viewport.strip())
+
+            if not has_viewport:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page is missing responsive <meta name=\"viewport\"> tag",
+                        page_id=page.id,
+                        affected_url=page.url,
+                    )
+                )
+        return findings
+
+
+class TitleSameAsH1Rule(BaseRule):
+    """Flags HTML pages where <title> and <h1> are completely identical."""
+
+    code = "title_same_as_h1"
+    name = "Title Same as H1"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Page title and primary H1 heading are identical. Best practice recommends "
+        "tailoring the title for SERP CTR and branding, while keeping the H1 focused on on-page context."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.title or not meta.title.strip() or meta.h1_count != 1:
+                continue
+
+            h1_texts = [h.get("text", "").strip() for h in meta.headings if h.get("level") == 1]
+            if not h1_texts:
+                continue
+
+            clean_title = " ".join(meta.title.strip().split()).lower()
+            clean_h1 = " ".join(h1_texts[0].split()).lower()
+
+            if clean_title == clean_h1:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page title and <h1> heading are identical: '{h1_texts[0]}'",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "title": meta.title.strip(),
+                            "h1": h1_texts[0],
+                        },
+                    )
+                )
+        return findings
+
+
+class DuplicateH1Rule(BaseRule):
+    """Flags multiple pages that share the exact same H1 heading text."""
+
+    code = "h1_duplicate"
+    name = "Duplicate H1 Heading"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Two or more pages have identical <h1> headings, which may indicate duplicate content "
+        "or ambiguous page hierarchy across the site."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        h1_groups: dict[str, list[tuple[int, str, str]]] = defaultdict(list)
+
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or meta.h1_count == 0 or page.id is None:
+                continue
+
+            h1_texts = [
+                h.get("text", "").strip()
+                for h in meta.headings
+                if h.get("level") == 1 and h.get("text", "").strip()
+            ]
+            for raw_h1 in h1_texts:
+                norm_h1 = " ".join(raw_h1.split()).lower()
+                h1_groups[norm_h1].append((page.id, page.url, raw_h1))
+
+        for norm_h1, group in h1_groups.items():
+            if len(group) > 1:
+                all_urls = [u for _, u, _ in group]
+                raw_h1_text = group[0][2]
+                for p_id, p_url, _ in group:
+                    other_urls = [u for u in all_urls if u != p_url]
+                    findings.append(
+                        Finding(
+                            code=self.code,
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=f"Duplicate <h1> heading shared with {len(other_urls)} other page(s): '{raw_h1_text}'",
+                            page_id=p_id,
+                            affected_url=p_url,
+                            details={
+                                "h1": raw_h1_text,
+                                "duplicate_count": len(group),
+                                "duplicate_urls": other_urls,
+                            },
+                        )
+                    )
+        return findings
+
+
+class H2MissingRule(BaseRule):
+    """Flags long-form indexable content pages that have no <h2> subheadings."""
+
+    code = "h2_missing"
+    name = "Missing H2 Headings"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Indexable content page lacks <h2> subheadings, which help break up text "
+        "and establish topical hierarchy."
+    )
+
+    def __init__(self, min_word_count: int = 300) -> None:
+        self.min_word_count = min_word_count
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            if not (page.success and page.status_code == 200 and not page.is_redirect):
+                continue
+
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None:
+                continue
+
+            robots_set = {d.strip().lower() for d in meta.robots_directives}
+            if "noindex" in robots_set:
+                continue
+
+            if meta.word_count >= self.min_word_count and meta.h2_count == 0:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Content page ({meta.word_count} words) contains 0 <h2> subheadings",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "word_count": meta.word_count,
+                            "h2_count": 0,
                         },
                     )
                 )

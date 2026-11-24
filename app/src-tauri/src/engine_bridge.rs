@@ -597,6 +597,30 @@ pub async fn cancel_audit(
     state.send_command("cancel_audit", payload, Duration::from_secs(5))
 }
 
+#[tauri::command]
+pub async fn pause_audit(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    audit_run_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let mut payload = serde_json::Map::new();
+    if let Some(aid) = audit_run_id {
+        payload.insert("audit_run_id".to_string(), serde_json::json!(aid));
+    }
+    state.send_command("pause_audit", payload, Duration::from_secs(5))
+}
+
+#[tauri::command]
+pub async fn resume_audit(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    audit_run_id: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let mut payload = serde_json::Map::new();
+    if let Some(aid) = audit_run_id {
+        payload.insert("audit_run_id".to_string(), serde_json::json!(aid));
+    }
+    state.send_command("resume_audit", payload, Duration::from_secs(5))
+}
+
 pub fn build_list_projects_payload(
     limit: Option<u32>,
     offset: Option<u32>,
@@ -1004,6 +1028,118 @@ pub async fn generate_report(
 pub async fn open_report_file(path: String) -> Result<(), String> {
     let valid_path = validate_report_file_path(&path)?;
     launch_viewer_for_path(&valid_path)
+}
+
+pub fn build_export_data_payload(
+    audit_run_id: &str,
+    dataset_type: &str,
+    file_format: Option<&str>,
+    output_path: Option<&str>,
+    filters: Option<serde_json::Value>,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let trimmed_id = audit_run_id.trim();
+    if trimmed_id.is_empty() {
+        return Err("MISSING_FIELD: audit_run_id cannot be empty".to_string());
+    }
+
+    let trimmed_dt = dataset_type.trim().to_lowercase();
+    if trimmed_dt != "pages" && trimmed_dt != "links" && trimmed_dt != "issues" {
+        return Err(format!(
+            "INVALID_PARAMETER: dataset_type must be 'pages', 'links', or 'issues', got '{}'",
+            dataset_type
+        ));
+    }
+
+    let mut payload = serde_json::Map::new();
+    payload.insert("audit_run_id".to_string(), serde_json::json!(trimmed_id));
+    payload.insert("dataset_type".to_string(), serde_json::json!(trimmed_dt));
+
+    if let Some(ff) = file_format {
+        let trimmed_ff = ff.trim().to_lowercase();
+        if trimmed_ff != "csv" && trimmed_ff != "tsv" && trimmed_ff != "json" && trimmed_ff != "xlsx" && trimmed_ff != "html" {
+            return Err(format!(
+                "INVALID_PARAMETER: file_format must be 'csv', 'tsv', 'json', 'xlsx', or 'html', got '{}'",
+                ff
+            ));
+        }
+        payload.insert("file_format".to_string(), serde_json::json!(trimmed_ff));
+    } else {
+        payload.insert("file_format".to_string(), serde_json::json!("csv"));
+    }
+
+    if let Some(op) = output_path {
+        let trimmed_op = op.trim();
+        if !trimmed_op.is_empty() {
+            payload.insert("output_path".to_string(), serde_json::json!(trimmed_op));
+        }
+    }
+
+    if let Some(f) = filters {
+        if f.is_object() {
+            payload.insert("filters".to_string(), f);
+        } else if !f.is_null() {
+            return Err("INVALID_PARAMETER: filters must be a JSON object".to_string());
+        }
+    }
+
+    Ok(payload)
+}
+
+#[tauri::command]
+pub async fn export_data(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    audit_run_id: String,
+    dataset_type: String,
+    file_format: Option<String>,
+    output_path: Option<String>,
+    filters: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let payload = build_export_data_payload(
+        &audit_run_id,
+        &dataset_type,
+        file_format.as_deref(),
+        output_path.as_deref(),
+        filters,
+    )?;
+    state.send_command("export_data", payload, Duration::from_secs(30))
+}
+
+pub fn build_delete_project_payload(project_id: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let trimmed = project_id.trim();
+    if trimmed.is_empty() {
+        return Err("MISSING_FIELD: project_id cannot be empty".to_string());
+    }
+    let mut payload = serde_json::Map::new();
+    payload.insert("project_id".to_string(), serde_json::json!(trimmed));
+    Ok(payload)
+}
+
+#[tauri::command]
+pub async fn delete_project(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    project_id: String,
+) -> Result<serde_json::Value, String> {
+    let payload = build_delete_project_payload(&project_id)?;
+    state.send_command("delete_project", payload, Duration::from_secs(15))
+}
+
+pub fn build_delete_audit_run_payload(audit_run_id: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let trimmed = audit_run_id.trim();
+    if trimmed.is_empty() {
+        return Err("MISSING_FIELD: audit_run_id cannot be empty".to_string());
+    }
+    let mut payload = serde_json::Map::new();
+    payload.insert("audit_run_id".to_string(), serde_json::json!(trimmed));
+    Ok(payload)
+}
+
+#[tauri::command]
+pub async fn delete_audit_run(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    audit_run_id: String,
+) -> Result<serde_json::Value, String> {
+    let payload = build_delete_audit_run_payload(&audit_run_id)?;
+    state.send_command("delete_audit_run", payload, Duration::from_secs(15))
 }
 
 // ---------------------------------------------------------------------------
@@ -2092,5 +2228,118 @@ mod tests {
         assert_eq!(received["error_code"], "AUDIT_NOT_FOUND");
         assert_eq!(received["message"], "Audit run 'fake-id' not found.");
         assert!(!replies.lock().unwrap().contains_key("req-llk-err"));
+    }
+
+    #[test]
+    fn test_build_export_data_payload_pages_csv() {
+        let payload = build_export_data_payload("audit-123", "pages", Some("csv"), Some("/tmp/out.csv"), None)
+            .expect("Expected payload to succeed");
+        assert_eq!(payload["audit_run_id"], "audit-123");
+        assert_eq!(payload["dataset_type"], "pages");
+        assert_eq!(payload["file_format"], "csv");
+        assert_eq!(payload["output_path"], "/tmp/out.csv");
+        assert!(!payload.contains_key("filters"));
+    }
+
+    #[test]
+    fn test_build_export_data_payload_with_filters() {
+        let filters = serde_json::json!({ "search": "about", "status_code": 200 });
+        let payload = build_export_data_payload("audit-456", "links", Some("tsv"), None, Some(filters))
+            .expect("Expected payload to succeed");
+        assert_eq!(payload["audit_run_id"], "audit-456");
+        assert_eq!(payload["dataset_type"], "links");
+        assert_eq!(payload["file_format"], "tsv");
+        assert_eq!(payload["filters"]["search"], "about");
+        assert_eq!(payload["filters"]["status_code"], 200);
+        assert!(!payload.contains_key("output_path"));
+    }
+
+    #[test]
+    fn test_build_export_data_payload_defaults_and_validation() {
+        let payload = build_export_data_payload("audit-789", "issues", None, None, None)
+            .expect("Expected payload to succeed");
+        assert_eq!(payload["file_format"], "csv");
+
+        assert!(build_export_data_payload("", "pages", None, None, None).is_err());
+        assert!(build_export_data_payload("   ", "pages", None, None, None).is_err());
+        assert!(build_export_data_payload("audit-1", "unknown_type", None, None, None).is_err());
+        assert!(build_export_data_payload("audit-1", "pages", Some("pdf"), None, None).is_err());
+    }
+
+    #[test]
+    fn test_export_data_ack_resolves_pending_reply() {
+        let replies = Mutex::new(HashMap::new());
+        let (tx, rx) = channel();
+        replies.lock().unwrap().insert("req-exp-1".to_string(), tx);
+
+        let ack_event = serde_json::json!({
+            "type": "ack",
+            "request_id": "req-exp-1",
+            "action": "export_data",
+            "status": "ok",
+            "audit_run_id": "audit-exp-1",
+            "data": {
+                "file_path": "/tmp/out.csv",
+                "filename": "out.csv",
+                "dataset_type": "pages",
+                "file_format": "csv",
+                "row_count": 42,
+                "file_size_bytes": 1024,
+                "generated_at": "2026-11-23T18:00:00Z"
+            }
+        });
+
+        assert!(is_synchronous_reply(&ack_event));
+        let resolved = try_resolve_pending_reply(&ack_event, &replies);
+        assert!(resolved);
+
+        let received = rx.try_recv().expect("Expected response on channel");
+        assert_eq!(received["status"], "ok");
+        assert_eq!(received["action"], "export_data");
+        assert_eq!(received["data"]["row_count"], 42);
+        assert_eq!(received["data"]["file_path"], "/tmp/out.csv");
+        assert!(!replies.lock().unwrap().contains_key("req-exp-1"));
+    }
+
+    #[test]
+    fn test_build_delete_project_payload() {
+        let payload = build_delete_project_payload("proj-123").expect("Payload should succeed");
+        assert_eq!(payload["project_id"], "proj-123");
+
+        assert!(build_delete_project_payload("").is_err());
+        assert!(build_delete_project_payload("   ").is_err());
+    }
+
+    #[test]
+    fn test_build_delete_audit_run_payload() {
+        let payload = build_delete_audit_run_payload("run-456").expect("Payload should succeed");
+        assert_eq!(payload["audit_run_id"], "run-456");
+
+        assert!(build_delete_audit_run_payload("").is_err());
+        assert!(build_delete_audit_run_payload("   ").is_err());
+    }
+
+    #[test]
+    fn test_delete_project_and_run_ack_resolves_pending_reply() {
+        let replies = Mutex::new(HashMap::new());
+        let (tx, rx) = channel();
+        replies.lock().unwrap().insert("req-del-proj-1".to_string(), tx);
+
+        let ack_event = serde_json::json!({
+            "type": "ack",
+            "request_id": "req-del-proj-1",
+            "action": "delete_project",
+            "status": "ok",
+            "data": {
+                "deleted": true,
+                "project_id": "proj-del-1"
+            }
+        });
+
+        assert!(is_synchronous_reply(&ack_event));
+        assert!(try_resolve_pending_reply(&ack_event, &replies));
+        let received = rx.try_recv().expect("Expected response");
+        assert_eq!(received["action"], "delete_project");
+        assert_eq!(received["data"]["deleted"], true);
     }
 }

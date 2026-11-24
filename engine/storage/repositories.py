@@ -191,9 +191,13 @@ class ProjectRepository(_RepositoryBase):
         Returns:
             True if project existed and was deleted, False otherwise.
         """
+        clean_id = project_id.strip()
+        if not clean_id:
+            return False
+
         sql = "DELETE FROM projects WHERE id = ?;"
         with self._write_conn() as conn:
-            cursor = conn.execute(sql, (project_id,))
+            cursor = conn.execute(sql, (clean_id,))
             return cursor.rowcount > 0
 
 
@@ -438,26 +442,35 @@ class AuditRunRepository(_RepositoryBase):
         finished_at = completed_at or _now_utc_iso()
 
         raw_discovered = list(discovered_urls or [])
-        total_discovered_count = len(raw_discovered)
+        supplied_urls_count = len(raw_discovered)
 
+        # 1. Determine authoritative total discovered count
+        stats_data = asdict(stats) if isinstance(stats, CrawlStats) else dict(stats or {})
+        existing_stats_urls = stats_data.get("urls_discovered")
+        try:
+            parsed_stats_urls = max(0, int(existing_stats_urls or 0))
+        except (ValueError, TypeError):
+            parsed_stats_urls = 0
+
+        authoritative_total = max(parsed_stats_urls, supplied_urls_count)
+        stats_data["urls_discovered"] = authoritative_total
+
+        # 2. Persisted SQLite JSON storage (bounded to max_stored_discovered_urls if set)
         disc_list = sorted(raw_discovered)
-        is_sampled = (
-            max_stored_discovered_urls is not None
-            and len(disc_list) > max_stored_discovered_urls
-        )
-        if is_sampled:
+        if max_stored_discovered_urls is not None and len(disc_list) > max_stored_discovered_urls:
             stored_disc_urls = disc_list[:max_stored_discovered_urls]
         else:
             stored_disc_urls = disc_list
         disc_json = json.dumps(stored_disc_urls)
+        stored_count = len(stored_disc_urls)
 
-        stats_data = asdict(stats) if isinstance(stats, CrawlStats) else dict(stats or {})
-        if "urls_discovered" not in stats_data or stats_data["urls_discovered"] == 0:
-            stats_data["urls_discovered"] = total_discovered_count
-        elif total_discovered_count > stats_data["urls_discovered"]:
-            stats_data["urls_discovered"] = total_discovered_count
+        # 3. Completeness / sampling determination:
+        # A stored collection is sampled/incomplete if fewer URLs were stored than the authoritative total.
+        is_sampled = (stored_count < authoritative_total) if authoritative_total > 0 else False
+        is_complete = not is_sampled
 
         stats_data["discovered_urls_sampled"] = is_sampled
+        stats_data["discovered_urls_complete"] = is_complete
         stats_data["discovered_urls_sample_limit"] = (
             max_stored_discovered_urls if is_sampled else None
         )
@@ -534,6 +547,24 @@ class AuditRunRepository(_RepositoryBase):
                 )
 
             return len(orphans)
+
+    def delete_audit_run(self, audit_run_id: str) -> bool:
+        """Delete an audit run and cascade delete all its associated crawl data.
+
+        Foreign key cascades defined in schema will automatically delete rows
+        in pages, page_seo_metadata, links, issues, and subresources.
+
+        Returns:
+            True if audit run existed and was deleted, False otherwise.
+        """
+        clean_id = audit_run_id.strip()
+        if not clean_id:
+            return False
+
+        sql = "DELETE FROM audit_runs WHERE id = ?;"
+        with self._write_conn() as conn:
+            cursor = conn.execute(sql, (clean_id,))
+            return cursor.rowcount > 0
 
 
 class PageRepository(_RepositoryBase):

@@ -16,6 +16,7 @@ from engine.common.url_utils import (
     normalize_url,
     parse_url,
     resolve_url,
+    sanitize_seed_url,
     strip_fragment,
 )
 
@@ -355,3 +356,39 @@ class TestURLInspection:
     def test_parse_url_invalid(self):
         assert parse_url("ftp://example.com") is None
         assert parse_url("not a url") is None
+
+
+class TestSanitizeSeedUrl:
+    """Tests for sanitize_seed_url cleaning decorative symbols, quotes, and scheme handling."""
+
+    def test_strips_decorative_arrows_and_spaces(self):
+        assert sanitize_seed_url("https://↗ www.example-shop.com") == "https://www.example-shop.com"
+        assert sanitize_seed_url("↗ www.example-shop.com") == "https://www.example-shop.com"
+        assert sanitize_seed_url("→ example.com") == "https://example.com"
+        assert sanitize_seed_url("🔗 https://example.com/about") == "https://example.com/about"
+
+    def test_prepends_https_to_bare_domains(self):
+        assert sanitize_seed_url("example.com") == "https://example.com"
+        assert sanitize_seed_url("sub.domain.org/path") == "https://sub.domain.org/path"
+        assert sanitize_seed_url("localhost:8080") == "https://localhost:8080"
+        assert sanitize_seed_url("127.0.0.1:3000/api") == "https://127.0.0.1:3000/api"
+
+    def test_preserves_explicit_http_scheme(self):
+        assert sanitize_seed_url("http://example.com") == "http://example.com"
+        assert sanitize_seed_url("http://localhost:8080/") == "http://localhost:8080/"
+
+    def test_strips_wrapping_quotes_and_brackets(self):
+        assert sanitize_seed_url("'https://example.com'") == "https://example.com"
+        assert sanitize_seed_url('"https://example.com"') == "https://example.com"
+        assert sanitize_seed_url("<https://example.com>") == "https://example.com"
+        assert sanitize_seed_url("[https://example.com]") == "https://example.com"
+
+    def test_preserves_unsupported_schemes_for_rejection(self):
+        assert sanitize_seed_url("ftp://example.com/file") == "ftp://example.com/file"
+        assert sanitize_seed_url("mailto:user@example.com") == "mailto:user@example.com"
+
+    def test_invalid_and_empty_inputs(self):
+        assert sanitize_seed_url("") == ""
+        assert sanitize_seed_url("   ") == ""
+        assert sanitize_seed_url("invalid-not-a-url") == "invalid-not-a-url"
+

@@ -1469,4 +1469,69 @@ describe('useSiteAuditWorkspace', () => {
     assert.strictEqual(getHeadingTagLabel({}), 'H');
     assert.strictEqual(getHeadingTagLabel({ tag: '', level: null }), 'H');
   });
+
+  test('31. Phase 8.3: When active audit run is deleted, automatically falls back to next remaining completed run and purges stale data', () => {
+    const run1 = makeAuditRun('run-1', 'completed', 'https://zoulat.com/1', 'p-zoulat');
+    const run2 = makeAuditRun('run-2', 'completed', 'https://zoulat.com/2', 'p-zoulat');
+    const runs = [run1, run2];
+
+    let currentProps: UseSiteAuditWorkspaceProps;
+    const { props, calls } = createMockProps({
+      auditRuns: runs,
+      projectFilterId: 'p-zoulat',
+    });
+    currentProps = props;
+
+    const harness = createHookHarness(() => useSiteAuditWorkspace(currentProps));
+    harness.render();
+    harness.runEffects();
+
+    assert.strictEqual(harness.getResult().selectedAuditRunId, 'run-1');
+
+    // Simulate deleting 'run-1': auditRuns now only has 'run-2'
+    const clearSiteAuditBefore = calls.clearSiteAuditData;
+    const clearDetailsBefore = calls.clearAuditDetails;
+
+    currentProps = { ...props, auditRuns: [run2], projectFilterId: 'p-zoulat' };
+    harness.render();
+    harness.runEffects();
+
+    // Verify stale data and details were cleared
+    assert.strictEqual(calls.clearSiteAuditData, clearSiteAuditBefore + 1);
+    assert.strictEqual(calls.clearAuditDetails, clearDetailsBefore + 1);
+
+    // Verify automatic fallback to run-2
+    assert.strictEqual(harness.getResult().selectedAuditRunId, 'run-2');
+    assert.strictEqual(harness.getResult().filteredAuditRuns.length, 1);
+    assert.strictEqual(harness.getResult().filteredAuditRuns[0].id, 'run-2');
+
+    // Verify data fetch was triggered for run-2
+    assert.strictEqual(calls.loadAuditDetails[calls.loadAuditDetails.length - 1], 'run-2');
+  });
+
+  test('32. Phase 8.3: When all audit runs are deleted for active project, selection clears cleanly to null without errors', () => {
+    const run1 = makeAuditRun('run-1', 'completed', 'https://zoulat.com/1', 'p-zoulat');
+    let currentProps: UseSiteAuditWorkspaceProps;
+    const { props, calls } = createMockProps({
+      auditRuns: [run1],
+      projectFilterId: 'p-zoulat',
+    });
+    currentProps = props;
+
+    const harness = createHookHarness(() => useSiteAuditWorkspace(currentProps));
+    harness.render();
+    harness.runEffects();
+
+    assert.strictEqual(harness.getResult().selectedAuditRunId, 'run-1');
+
+    // Delete the only run
+    const clearSiteAuditBefore = calls.clearSiteAuditData;
+    currentProps = { ...props, auditRuns: [], projectFilterId: 'p-zoulat' };
+    harness.render();
+    harness.runEffects();
+
+    assert.strictEqual(harness.getResult().selectedAuditRunId, null);
+    assert.strictEqual(harness.getResult().filteredAuditRuns.length, 0);
+    assert.ok(calls.clearSiteAuditData > clearSiteAuditBefore);
+  });
 });

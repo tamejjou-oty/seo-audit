@@ -51,6 +51,10 @@ const {
   listLinks,
   generateReport,
   openReportFile,
+  exportData,
+  openExportFile,
+  deleteProject,
+  deleteAuditRun,
   isListProjectsAck,
   isListAuditRunsAck,
   isGetAuditDetailsAck,
@@ -59,6 +63,9 @@ const {
   isGetPageDetailsAck,
   isListLinksAck,
   isGenerateReportAck,
+  isExportDataAck,
+  isDeleteProjectAck,
+  isDeleteAuditRunAck,
   isReportGeneratedEvent,
   isSystemStatusEvent,
   isStartAuditAck,
@@ -1138,6 +1145,244 @@ describe('Engine API Client — Read Query Commands', () => {
     });
   });
 
+  describe('exportData', () => {
+    test('invokes "export_data" with required parameters and default fileFormat "csv"', async () => {
+      mockInvokeHandler = async () => ({
+        type: 'ack',
+        request_id: 'req-exp-1',
+        action: 'export_data',
+        status: 'ok',
+        audit_run_id: 'audit-run-exp-1',
+        data: {
+          file_path: 'C:\\exports\\pages.csv',
+          filename: 'pages.csv',
+          dataset_type: 'pages',
+          file_format: 'csv',
+          row_count: 42,
+          file_size_bytes: 4096,
+          generated_at: '2026-11-23T12:00:00Z',
+        },
+      });
+
+      const res = await exportData({
+        auditRunId: '  audit-run-exp-1  ',
+        datasetType: 'pages',
+      });
+
+      assert.strictEqual(lastInvokeCall?.cmd, 'export_data');
+      assert.deepStrictEqual(lastInvokeCall?.args, {
+        auditRunId: 'audit-run-exp-1',
+        datasetType: 'pages',
+        fileFormat: 'csv',
+      });
+      assert.strictEqual(res.action, 'export_data');
+      assert.strictEqual(res.status, 'ok');
+      assert.strictEqual(res.data.row_count, 42);
+      assert.strictEqual(res.data.file_format, 'csv');
+    });
+
+    test('invokes "export_data" with explicit "tsv" format, custom outputPath, and filters', async () => {
+      mockInvokeHandler = async () => ({
+        type: 'ack',
+        request_id: 'req-exp-2',
+        action: 'export_data',
+        status: 'ok',
+        audit_run_id: 'audit-run-exp-2',
+        data: {
+          file_path: 'D:\\custom\\links.tsv',
+          filename: 'links.tsv',
+          dataset_type: 'links',
+          file_format: 'tsv',
+          row_count: 15,
+          file_size_bytes: 1024,
+          generated_at: '2026-11-23T12:00:00Z',
+        },
+      });
+
+      const filters = { isInternal: true, isNofollow: false, search: 'blog' };
+      const res = await exportData({
+        auditRunId: 'audit-run-exp-2',
+        datasetType: 'links',
+        fileFormat: 'tsv',
+        outputPath: '  D:\\custom\\links.tsv  ',
+        filters,
+      });
+
+      assert.strictEqual(lastInvokeCall?.cmd, 'export_data');
+      assert.deepStrictEqual(lastInvokeCall?.args, {
+        auditRunId: 'audit-run-exp-2',
+        datasetType: 'links',
+        fileFormat: 'tsv',
+        outputPath: 'D:\\custom\\links.tsv',
+        filters: { isInternal: true, isNofollow: false, search: 'blog' },
+      });
+      assert.strictEqual(res.data.dataset_type, 'links');
+      assert.strictEqual(res.data.file_format, 'tsv');
+      assert.strictEqual(res.data.file_path, 'D:\\custom\\links.tsv');
+    });
+
+    test('rejects without invoking Tauri when auditRunId is empty or whitespace', async () => {
+      await assert.rejects(
+        async () => exportData({ auditRunId: '', datasetType: 'pages' }),
+        /MISSING_FIELD: auditRunId cannot be empty/
+      );
+      assert.strictEqual(lastInvokeCall, null);
+
+      await assert.rejects(
+        async () => exportData({ auditRunId: '   ', datasetType: 'pages' }),
+        /MISSING_FIELD: auditRunId cannot be empty/
+      );
+      assert.strictEqual(lastInvokeCall, null);
+    });
+
+    test('rejects without invoking Tauri when datasetType is invalid', async () => {
+      await assert.rejects(
+        async () => exportData({ auditRunId: 'run-1', datasetType: 'invalid' as unknown as 'pages' }),
+        /INVALID_PARAMETER: datasetType must be 'pages', 'links', or 'issues'/
+      );
+      assert.strictEqual(lastInvokeCall, null);
+    });
+
+    test('rejects without invoking Tauri when fileFormat is invalid', async () => {
+      await assert.rejects(
+        async () => exportData({ auditRunId: 'run-1', datasetType: 'pages', fileFormat: 'xml' as unknown as 'csv' }),
+        /INVALID_PARAMETER: fileFormat must be 'csv', 'tsv', 'json', 'xlsx', or 'html'/
+      );
+      assert.strictEqual(lastInvokeCall, null);
+    });
+
+    test('propagates native errors when invoke rejects', async () => {
+      mockInvokeHandler = async () => {
+        throw new Error('EXPORT_FAILED: Disk full or write permission denied');
+      };
+
+      await assert.rejects(
+        async () => exportData({ auditRunId: 'run-fail', datasetType: 'issues' }),
+        /EXPORT_FAILED/
+      );
+    });
+  });
+
+  describe('openExportFile', () => {
+    test('invokes "open_report_file" with target file path', async () => {
+      mockInvokeHandler = async () => undefined;
+
+      await openExportFile('C:\\exports\\issues.csv');
+      assert.strictEqual(lastInvokeCall?.cmd, 'open_report_file');
+      assert.deepStrictEqual(lastInvokeCall?.args, {
+        path: 'C:\\exports\\issues.csv',
+      });
+    });
+
+    test('trims path and rejects without invoking Tauri when empty or whitespace', async () => {
+      await assert.rejects(
+        async () => openExportFile(''),
+        /INVALID_PATH: Report path cannot be empty/
+      );
+      assert.strictEqual(lastInvokeCall, null);
+
+      await assert.rejects(
+        async () => openExportFile('   '),
+        /INVALID_PATH: Report path cannot be empty/
+      );
+      assert.strictEqual(lastInvokeCall, null);
+    });
+  });
+
+  describe('deleteProject', () => {
+    test('invokes "delete_project" with trimmed projectId', async () => {
+      mockInvokeHandler = async () => ({
+        type: 'ack',
+        request_id: 'req-del-proj-1',
+        action: 'delete_project',
+        status: 'ok',
+        data: { deleted: true, project_id: 'proj-123' },
+      });
+
+      const res = await deleteProject('  proj-123  ');
+      assert.strictEqual(lastInvokeCall?.cmd, 'delete_project');
+      assert.deepStrictEqual(lastInvokeCall?.args, {
+        projectId: 'proj-123',
+      });
+      assert.strictEqual(res.action, 'delete_project');
+      assert.strictEqual(res.status, 'ok');
+      assert.strictEqual(res.data.deleted, true);
+      assert.strictEqual(res.data.project_id, 'proj-123');
+    });
+
+    test('rejects without invoking Tauri when projectId is empty or whitespace', async () => {
+      await assert.rejects(
+        async () => deleteProject(''),
+        /MISSING_FIELD: projectId cannot be empty/
+      );
+      assert.strictEqual(lastInvokeCall, null);
+
+      await assert.rejects(
+        async () => deleteProject('   '),
+        /MISSING_FIELD: projectId cannot be empty/
+      );
+      assert.strictEqual(lastInvokeCall, null);
+    });
+
+    test('propagates errors when invoke rejects', async () => {
+      mockInvokeHandler = async () => {
+        throw new Error('AUDIT_RUNNING: Cannot delete project while audit running');
+      };
+
+      await assert.rejects(
+        async () => deleteProject('proj-busy'),
+        /AUDIT_RUNNING/
+      );
+    });
+  });
+
+  describe('deleteAuditRun', () => {
+    test('invokes "delete_audit_run" with trimmed auditRunId', async () => {
+      mockInvokeHandler = async () => ({
+        type: 'ack',
+        request_id: 'req-del-run-1',
+        action: 'delete_audit_run',
+        status: 'ok',
+        data: { deleted: true, audit_run_id: 'run-456' },
+      });
+
+      const res = await deleteAuditRun('  run-456  ');
+      assert.strictEqual(lastInvokeCall?.cmd, 'delete_audit_run');
+      assert.deepStrictEqual(lastInvokeCall?.args, {
+        auditRunId: 'run-456',
+      });
+      assert.strictEqual(res.action, 'delete_audit_run');
+      assert.strictEqual(res.status, 'ok');
+      assert.strictEqual(res.data.deleted, true);
+      assert.strictEqual(res.data.audit_run_id, 'run-456');
+    });
+
+    test('rejects without invoking Tauri when auditRunId is empty or whitespace', async () => {
+      await assert.rejects(
+        async () => deleteAuditRun(''),
+        /MISSING_FIELD: auditRunId cannot be empty/
+      );
+      assert.strictEqual(lastInvokeCall, null);
+
+      await assert.rejects(
+        async () => deleteAuditRun('   '),
+        /MISSING_FIELD: auditRunId cannot be empty/
+      );
+      assert.strictEqual(lastInvokeCall, null);
+    });
+
+    test('propagates errors when invoke rejects', async () => {
+      mockInvokeHandler = async () => {
+        throw new Error('AUDIT_NOT_FOUND: Audit run not found');
+      };
+
+      await assert.rejects(
+        async () => deleteAuditRun('run-missing'),
+        /AUDIT_NOT_FOUND/
+      );
+    });
+  });
+
   describe('Type Guards', () => {
     test('isListProjectsAck identifies list_projects ack correctly', () => {
       const event: EngineEvent = {
@@ -1338,6 +1583,38 @@ describe('Engine API Client — Read Query Commands', () => {
       assert.strictEqual(isListProjectsAck(event), false);
     });
 
+    test('isExportDataAck identifies export_data ack correctly', () => {
+      const event: EngineEvent = {
+        type: 'ack',
+        request_id: 'req-exp-ack',
+        action: 'export_data',
+        status: 'ok',
+        audit_run_id: 'run-1',
+        data: {
+          file_path: 'C:\\exports\\pages.csv',
+          filename: 'pages.csv',
+          dataset_type: 'pages',
+          file_format: 'csv',
+          row_count: 10,
+          file_size_bytes: 512,
+          generated_at: '2026-11-23T12:00:00Z',
+        },
+      };
+      assert.strictEqual(isExportDataAck(event), true);
+      assert.strictEqual(isGenerateReportAck(event), false);
+      assert.strictEqual(isStartAuditAck(event), false);
+      assert.strictEqual(isListPagesAck(event), false);
+
+      assert.strictEqual(
+        isExportDataAck({ ...event, action: 'generate_report' as unknown as 'export_data' }),
+        false
+      );
+      assert.strictEqual(
+        isExportDataAck({ ...event, status: 'error' as unknown as 'ok' }),
+        false
+      );
+    });
+
     test('isReportGeneratedEvent validates valid events and rejects malformed values', () => {
       const validClient: EngineEvent = {
         type: 'report_generated',
@@ -1410,6 +1687,32 @@ describe('Engine API Client — Read Query Commands', () => {
         isReportGeneratedEvent({ type: 'finished', request_id: '1', audit_run_id: 'run-1' }),
         false
       );
+    });
+
+    test('isDeleteProjectAck identifies delete_project ack correctly', () => {
+      const event: EngineEvent = {
+        type: 'ack',
+        request_id: 'req-del-1',
+        action: 'delete_project',
+        status: 'ok',
+        data: { deleted: true, project_id: 'proj-1' },
+      };
+      assert.strictEqual(isDeleteProjectAck(event), true);
+      assert.strictEqual(isDeleteProjectAck({ ...event, action: 'delete_audit_run' as unknown as 'delete_project' }), false);
+      assert.strictEqual(isDeleteProjectAck({ ...event, status: 'error' as unknown as 'ok' }), false);
+    });
+
+    test('isDeleteAuditRunAck identifies delete_audit_run ack correctly', () => {
+      const event: EngineEvent = {
+        type: 'ack',
+        request_id: 'req-del-2',
+        action: 'delete_audit_run',
+        status: 'ok',
+        data: { deleted: true, audit_run_id: 'run-1' },
+      };
+      assert.strictEqual(isDeleteAuditRunAck(event), true);
+      assert.strictEqual(isDeleteAuditRunAck({ ...event, action: 'delete_project' as unknown as 'delete_audit_run' }), false);
+      assert.strictEqual(isDeleteAuditRunAck({ ...event, status: 'error' as unknown as 'ok' }), false);
     });
   });
 });

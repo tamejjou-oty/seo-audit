@@ -1251,3 +1251,47 @@ def test_empty_audit_pdf_components_display_na(
     assert "N/A — No pages crawled" in labels
     assert "100% Clean — No Detected Issues" not in labels
 
+
+def test_reports_with_security_and_social_categories(
+    db: DatabaseManager, sample_project: str, tmp_path: Path
+) -> None:
+    """Verifies that Client and Developer PDF reports generate cleanly with Security and Social issues."""
+    run = _create_audit_run(db, sample_project, seed_url="https://sec-social-test.com/")
+    page_repo = PageRepository(db)
+    issue_repo = IssueRepository(db)
+
+    p1 = page_repo.insert_page(_make_page_record(run.id, "https://sec-social-test.com/page1"))
+    assert p1.id is not None
+
+    issue_repo.create_issue(
+        audit_run_id=run.id,
+        page_id=p1.id,
+        code="mixed_content_active",
+        category="security",
+        severity="critical",
+        message="Active mixed content script loaded over HTTP",
+        details={"subresource_url": "http://insecure.com/app.js"},
+    )
+    issue_repo.create_issue(
+        audit_run_id=run.id,
+        page_id=p1.id,
+        code="open_graph_missing",
+        category="social",
+        severity="info",
+        message="Page lacks og:image metadata",
+        details={"missing_og_tags": ["og:image"]},
+    )
+
+    client_path = tmp_path / "client_report.pdf"
+    dev_path = tmp_path / "dev_report.pdf"
+
+    res_client = generate_client_report(db, run.id, output_path=client_path)
+    res_dev = generate_developer_report(db, run.id, output_path=dev_path)
+
+    assert client_path.exists()
+    assert client_path.stat().st_size > 1000
+    assert dev_path.exists()
+    assert dev_path.stat().st_size > 1000
+    assert res_client.pdf_path == str(client_path)
+    assert res_dev.pdf_path == str(dev_path)
+

@@ -21,6 +21,7 @@ from engine.common.url_utils import (
     is_internal_url,
     is_valid_url,
     normalize_url,
+    sanitize_seed_url,
 )
 from engine.crawler.html_parser import ParsedHtml, parse_html
 from engine.crawler.http_client import (
@@ -96,6 +97,7 @@ class CrawlConfig:
     verify_ssl: bool = True
     excluded_patterns: list[str] = field(default_factory=list)
     retain_pages: bool = True
+    discover_sitemaps: bool = True
 
     def __post_init__(self) -> None:
         """Validate configuration parameters."""
@@ -145,6 +147,7 @@ class CrawlStats:
     start_time: float = 0.0
     end_time: float = 0.0
     duration_seconds: float = 0.0
+    sitemaps_discovered: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -160,19 +163,41 @@ class CrawlResult:
 
 
 class CancellationToken:
-    """Thread-safe mechanism to gracefully request crawl cancellation."""
+    """Thread-safe mechanism to gracefully request crawl cancellation or pause/resume."""
 
     def __init__(self) -> None:
         self._event = threading.Event()
+        self._pause_event = threading.Event()
+        self._pause_event.set()  # set = running (not paused), clear = paused
 
     def cancel(self) -> None:
         """Signal that cancellation has been requested."""
         self._event.set()
+        self._pause_event.set()  # Unblock any paused threads so they exit cleanly
+
+    def pause(self) -> None:
+        """Signal that crawling should pause."""
+        self._pause_event.clear()
+
+    def resume(self) -> None:
+        """Signal that crawling should resume."""
+        self._pause_event.set()
 
     @property
     def is_cancelled(self) -> bool:
         """True if cancellation was signaled."""
         return self._event.is_set()
+
+    @property
+    def is_paused(self) -> bool:
+        """True if crawler is currently paused."""
+        return not self._pause_event.is_set()
+
+    def wait_if_paused(self, timeout: float | None = None) -> bool:
+        """Block until resumed or cancelled. Returns False if cancelled."""
+        if not self._pause_event.is_set():
+            self._pause_event.wait(timeout=timeout)
+        return not self._event.is_set()
 
 
 class Crawler:
@@ -225,6 +250,19 @@ class Crawler:
         """Signal cancellation for this crawler instance."""
         self.cancellation_token.cancel()
 
+    def pause(self) -> None:
+        """Signal pause for this crawler instance."""
+        self.cancellation_token.pause()
+
+    def resume(self) -> None:
+        """Signal resume for this crawler instance."""
+        self.cancellation_token.resume()
+
+    @property
+    def is_paused(self) -> bool:
+        """True if crawler is currently paused."""
+        return self.cancellation_token.is_paused
+
     @staticmethod
     def _extract_robot_user_agent(user_agent: str) -> str:
         """Extract product token suitable for urllib.robotparser from a User-Agent string.
@@ -244,6 +282,8 @@ class Crawler:
 
     def _wait_for_host(self, host: str) -> None:
         """Enforce polite per-host request pacing without holding lock during wait."""
+        if not self.cancellation_token.wait_if_paused():
+            return
         if self.config.request_delay <= 0.0 or not host:
             return
 
@@ -309,20 +349,18 @@ class Crawler:
 
         return allow_rp
 
-    def _is_allowed_by_robots(self, url: str) -> bool:
-        """Check whether fetching url is allowed by the host's robots.txt under RFC 9309."""
-        if not self.config.respect_robots_txt:
-            return True
-
+    def _get_robots_parser(self, url: str) -> urllib.robotparser.RobotFileParser:
+        """Retrieve or fetch the cached RobotFileParser for the URL's host."""
         cache_key = self._get_robots_cache_key(url)
         if not cache_key:
-            return True
+            allow_rp = urllib.robotparser.RobotFileParser()
+            allow_rp.allow_all = True
+            return allow_rp
 
         while True:
             with self._robots_lock:
                 if cache_key in self._robots_cache:
-                    rp = self._robots_cache[cache_key]
-                    return rp.can_fetch(self._robot_user_agent, url)
+                    return self._robots_cache[cache_key]
 
                 event = self._robots_fetching.get(cache_key)
                 if event is None:
@@ -341,11 +379,21 @@ class Crawler:
                         self._robots_cache[cache_key] = rp
                         self._robots_fetching.pop(cache_key, None)
                         event.set()
-                return rp.can_fetch(self._robot_user_agent, url)
+                return rp
             else:
                 if self.cancellation_token.is_cancelled:
-                    return False
+                    disallow_rp = urllib.robotparser.RobotFileParser()
+                    disallow_rp.disallow_all = True
+                    return disallow_rp
                 event.wait(timeout=min(self.config.timeout, 5.0))
+
+    def _is_allowed_by_robots(self, url: str) -> bool:
+        """Check whether fetching url is allowed by the host's robots.txt under RFC 9309."""
+        if not self.config.respect_robots_txt:
+            return True
+
+        rp = self._get_robots_parser(url)
+        return rp.can_fetch(self._robot_user_agent, url)
 
     def _is_url_excluded(self, url: str) -> bool:
         """Check if URL matches any excluded pattern in config."""
@@ -420,7 +468,7 @@ class Crawler:
 
     def _crawl_single_page(self, url: str, depth: int) -> CrawledPage:
         """Execute HTTP retrieval and HTML extraction for a single URL."""
-        if self.cancellation_token.is_cancelled:
+        if self.cancellation_token.is_cancelled or not self.cancellation_token.wait_if_paused():
             return CrawledPage(
                 url=url,
                 final_url=url,
@@ -587,10 +635,10 @@ class Crawler:
                 stats=stats,
             )
 
-        # Validate seed URL
-        raw_seed = self.config.seed_url.strip()
-        if not is_valid_url(raw_seed):
-            errors.append(f"Invalid seed URL: {raw_seed!r}")
+        # Validate and sanitize seed URL
+        sanitized_seed = sanitize_seed_url(self.config.seed_url)
+        if not is_valid_url(sanitized_seed):
+            errors.append(f"Invalid seed URL: {self.config.seed_url!r}")
             stats.end_time = time.time()
             stats.duration_seconds = round(stats.end_time - start_time, 2)
             return CrawlResult(
@@ -601,6 +649,9 @@ class Crawler:
                 errors=errors,
                 stats=stats,
             )
+
+        raw_seed = sanitized_seed
+        self.config.seed_url = sanitized_seed
 
         norm_seed = normalize_url(raw_seed)
         if not norm_seed:
@@ -625,10 +676,32 @@ class Crawler:
         current_level: list[tuple[str, int]] = [(norm_seed, 0)]
         status = CrawlStatus.COMPLETED
 
+        # Discover XML sitemaps if configured
+        if getattr(self.config, "discover_sitemaps", True):
+            try:
+                from engine.crawler.sitemap import SitemapDiscovery
+
+                sitemap_discovery = SitemapDiscovery(
+                    norm_seed,
+                    self.http_client,
+                    allow_subdomains=self.config.allow_subdomains,
+                    max_urls=max(100, self.config.max_pages * 5),
+                )
+                rp = self._get_robots_parser(norm_seed)
+                sitemaps_override = rp.site_maps() if rp is not None else None
+                sitemap_res = sitemap_discovery.discover_and_parse(sitemaps_override=sitemaps_override)
+                stats.sitemaps_discovered = sitemap_res.sitemap_urls_found
+                for sm_url in sitemap_res.discovered_page_urls:
+                    if sm_url not in discovered_urls:
+                        discovered_urls.add(sm_url)
+                        current_level.append((sm_url, 1))
+            except Exception as sm_err:
+                logger.debug("Sitemap discovery encountered an error: %s", sm_err)
+
         concurrency = max(1, self.config.concurrency)
 
         while current_level:
-            if self.cancellation_token.is_cancelled:
+            if not self.cancellation_token.wait_if_paused() or self.cancellation_token.is_cancelled:
                 status = CrawlStatus.CANCELLED
                 break
 

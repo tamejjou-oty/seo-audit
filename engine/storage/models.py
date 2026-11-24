@@ -117,62 +117,67 @@ class AuditRun:
     discovered_urls_complete: bool | None = None
     discovered_urls_sampled: bool | None = None
 
+    def __post_init__(self) -> None:
+        """Ensure public completeness contract defaults to persisted SQLite completeness."""
+        if self.discovered_urls_complete is None:
+            self.discovered_urls_complete = self.is_stored_discovered_urls_complete
+
     @property
     def total_discovered_urls(self) -> int:
         """Return the authoritative count of discovered URLs without forcing full list deserialization."""
-        # 1. Authoritative tracked count in stats (present in all modern crawls)
-        if isinstance(self.stats, CrawlStats) and self.stats.urls_discovered > 0:
-            return self.stats.urls_discovered
-        if isinstance(self.stats, dict) and self.stats.get("urls_discovered"):
+        stats_count = 0
+        if isinstance(self.stats, CrawlStats) and self.stats.urls_discovered is not None:
+            stats_count = max(0, self.stats.urls_discovered)
+        elif isinstance(self.stats, dict) and "urls_discovered" in self.stats:
             try:
-                val = int(self.stats["urls_discovered"])
-                if val > 0:
-                    return val
+                stats_count = max(0, int(self.stats["urls_discovered"]))
             except (ValueError, TypeError):
-                pass
+                stats_count = 0
 
-        # 2. SQL-computed array length count (for metadata queries or legacy records)
-        if self.discovered_urls_count is not None and self.discovered_urls_count > 0:
-            return self.discovered_urls_count
-
-        # 3. In-memory collection length (for full inspection mode or synthetic records)
-        if self.discovered_urls:
-            return len(self.discovered_urls)
-
-        # 4. Fallback to SQL count if explicitly 0
         if self.discovered_urls_count is not None:
-            return self.discovered_urls_count
+            persisted_count = max(0, self.discovered_urls_count)
+        elif self.discovered_urls:
+            persisted_count = len(self.discovered_urls)
+        else:
+            persisted_count = 0
 
-        return 0
+        # If modern sampling metadata explicitly marks this record as sampled,
+        # stats_count is the authoritative un-sampled total.
+        if self.discovered_urls_sampled is True and stats_count > 0:
+            return stats_count
+
+        # For legacy records or unsampled collections, resolve conflicting evidence:
+        # a record cannot have discovered fewer URLs than are physically present in its collection.
+        return max(stats_count, persisted_count)
 
     @property
-    def is_discovered_urls_complete(self) -> bool:
-        """Indicate whether the in-memory discovered_urls collection is complete.
+    def is_stored_discovered_urls_complete(self) -> bool:
+        """Indicate whether the persisted SQLite record stores the complete discovered URL collection."""
+        total = self.total_discovered_urls
+        if total == 0:
+            return True
 
-        Returns:
-            True if discovered_urls contains all discovered URLs (e.g. len(discovered_urls) >= total_discovered_urls,
-            or if total_discovered_urls is 0).
-            False if discovered_urls was not loaded (empty when total_discovered_urls > 0)
-            or contains a bounded sample (len(discovered_urls) < total_discovered_urls).
-        """
-        if self.discovered_urls_complete is not None:
-            return self.discovered_urls_complete
+        if self.discovered_urls_sampled is True:
+            return False
+
+        persisted_count = (
+            self.discovered_urls_count
+            if self.discovered_urls_count is not None
+            else len(self.discovered_urls)
+        )
+        return persisted_count >= total
+
+    @property
+    def is_in_memory_discovered_urls_complete(self) -> bool:
+        """Indicate whether the in-memory discovered_urls list currently holds the complete collection."""
         if not self.discovered_urls:
             return self.total_discovered_urls == 0
         return len(self.discovered_urls) >= self.total_discovered_urls
 
     @property
-    def is_stored_discovered_urls_complete(self) -> bool:
-        """Indicate whether the persisted SQLite record stores the complete discovered URL collection."""
-        if self.discovered_urls_sampled is not None:
-            return not self.discovered_urls_sampled
-        if isinstance(self.stats, dict) and "discovered_urls_sampled" in self.stats:
-            return not bool(self.stats["discovered_urls_sampled"])
-        if self.discovered_urls_count is not None and self.total_discovered_urls > 0:
-            return self.discovered_urls_count >= self.total_discovered_urls
-        if self.discovered_urls:
-            return len(self.discovered_urls) >= self.total_discovered_urls
-        return True
+    def is_discovered_urls_complete(self) -> bool:
+        """Backward-compatible alias for in-memory collection completeness."""
+        return self.is_in_memory_discovered_urls_complete
 
     def to_dict(self) -> dict[str, Any]:
         """Convert audit run model to a JSON-serializable dictionary."""
@@ -191,7 +196,7 @@ class AuditRun:
             "errors": self.errors,
             "discovered_urls": self.discovered_urls,
             "discovered_urls_count": self.total_discovered_urls,
-            "discovered_urls_complete": self.is_discovered_urls_complete,
+            "discovered_urls_complete": self.discovered_urls_complete,
         }
 
     @classmethod
@@ -288,6 +293,12 @@ class AuditRun:
                     discovered_urls = []
             else:
                 discovered_urls = list(disc_raw) if isinstance(disc_raw, list) else []
+
+        if discovered_urls_count is None:
+            if discovered_urls:
+                discovered_urls_count = len(discovered_urls)
+            elif isinstance(data.get("discovered_urls_json"), list):
+                discovered_urls_count = len(data["discovered_urls_json"])
 
         return cls(
             id=str(data["id"]),

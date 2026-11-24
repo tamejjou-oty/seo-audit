@@ -30,20 +30,28 @@ from engine.analyzer.models import (
 )
 from engine.analyzer.registry import RuleRegistry, create_default_registry
 from engine.analyzer.rules.content import (
+    CharsetMissingRule,
+    DuplicateH1Rule,
     H1MissingRule,
     H1MultipleRule,
+    H2MissingRule,
+    HeadingHierarchyRule,
     LanguageMissingRule,
     MetaDescriptionDuplicateRule,
     MetaDescriptionLengthRule,
     OversizedHtmlRule,
+    ThinContentRule,
     TitleDuplicateRule,
     TitleEmptyRule,
     TitleLengthRule,
+    TitleSameAsH1Rule,
+    ViewportMissingRule,
 )
 from engine.analyzer.rules.http import SlowResponseRule
 from engine.analyzer.rules.images import (
     ImageEmptyAltRule,
     ImageMissingAltRule,
+    ImageMissingDimensionsRule,
     InsecureImageRule,
 )
 from engine.analyzer.rules.indexability import (
@@ -54,14 +62,29 @@ from engine.analyzer.rules.indexability import (
     MetaDescriptionMissingRule,
     NoindexDirectiveRule,
     TitleMissingRule,
+    UrlContainsUnderscoresRule,
+    UrlContainsUppercaseRule,
+    UrlTooLongRule,
     XRobotsTagNoindexRule,
 )
 from engine.analyzer.rules.links_http import (
     BrokenInternalLinkRule,
+    EmptyAnchorTextRule,
     HttpErrorStatusRule,
     InsecureInternalLinkRule,
     InternalLinkRedirectRule,
+    NofollowInternalLinkRule,
+    OrphanPageRule,
     RedirectChainRule,
+    TemporaryRedirectRule,
+)
+from engine.analyzer.rules.security import (
+    MixedContentRule,
+    SecurityHeadersRule,
+)
+from engine.analyzer.rules.social import (
+    OpenGraphMissingRule,
+    TwitterCardMissingRule,
 )
 from engine.crawler.crawler import CrawlConfig
 from engine.crawler.html_parser import parse_html
@@ -71,6 +94,7 @@ from engine.storage.models import (
     LinkRecord,
     PageRecord,
     PageSeoMetadata,
+    SubresourceRecord,
 )
 from engine.storage.repositories import (
     AuditRunRepository,
@@ -177,13 +201,17 @@ def test_rule_registry_filter_by_category() -> None:
     images_rules = registry.get_rules_by_category(IssueCategory.IMAGES)
     links_rules = registry.get_rules_by_category(IssueCategory.LINKS)
     http_rules = registry.get_rules_by_category(IssueCategory.HTTP)
+    security_rules = registry.get_rules_by_category(IssueCategory.SECURITY)
+    social_rules = registry.get_rules_by_category(IssueCategory.SOCIAL)
 
-    assert len(indexability_rules) == 8
-    assert len(content_rules) == 9
-    assert len(images_rules) == 3
-    assert len(links_rules) == 3
-    assert len(http_rules) == 3
-    assert len(registry) == 26
+    assert len(indexability_rules) == 11
+    assert len(content_rules) == 16
+    assert len(images_rules) == 4
+    assert len(links_rules) == 6
+    assert len(http_rules) == 4
+    assert len(security_rules) == 2
+    assert len(social_rules) == 2
+    assert len(registry) == 45
 
 
 def test_selective_rule_execution() -> None:
@@ -2016,3 +2044,468 @@ def test_multiple_audit_runs_remain_isolated(
     assert i_repo.count_issues(run2.id) == len(issues2)
     assert all(i.audit_run_id == run1.id for i in i_repo.list_issues_for_audit(run1.id))
     assert all(i.audit_run_id == run2.id for i in i_repo.list_issues_for_audit(run2.id))
+
+
+def test_heading_hierarchy_rule() -> None:
+    rule = HeadingHierarchyRule()
+    valid_page = PageRecord(audit_run_id="run1", url="https://example.com/valid", final_url="https://example.com/valid", status_code=200, id=1, is_html=True, success=True)
+    valid_meta = PageSeoMetadata(page_id=1, audit_run_id="run1", headings=[{"level": 1, "text": "Main"}, {"level": 2, "text": "Sub"}, {"level": 3, "text": "Detail"}], h1_count=1)
+
+    skipped_page = PageRecord(audit_run_id="run1", url="https://example.com/skipped", final_url="https://example.com/skipped", status_code=200, id=2, is_html=True, success=True)
+    skipped_meta = PageSeoMetadata(page_id=2, audit_run_id="run1", headings=[{"level": 1, "text": "Main"}, {"level": 3, "text": "Skipped"}], h1_count=1)
+
+    before_page = PageRecord(audit_run_id="run1", url="https://example.com/before", final_url="https://example.com/before", status_code=200, id=3, is_html=True, success=True)
+    before_meta = PageSeoMetadata(page_id=3, audit_run_id="run1", headings=[{"level": 2, "text": "Sub First"}, {"level": 1, "text": "Main Later"}], h1_count=1)
+
+    context = AuditAnalysisContext(
+        audit_run_id="run1",
+        pages=[valid_page, skipped_page, before_page],
+        metadata_by_page_id={1: valid_meta, 2: skipped_meta, 3: before_meta},
+    )
+    findings = rule.analyze(context)
+    assert len(findings) == 2
+    assert {f.page_id for f in findings} == {2, 3}
+    assert all(f.code == "heading_hierarchy_skipped" for f in findings)
+    assert all(f.severity == IssueSeverity.INFO for f in findings)
+
+
+def test_thin_content_rule() -> None:
+    rule = ThinContentRule(min_word_count=200)
+    p1 = PageRecord(audit_run_id="run1", url="https://example.com/good", final_url="https://example.com/good", status_code=200, id=1, is_html=True, success=True)
+    m1 = PageSeoMetadata(page_id=1, audit_run_id="run1", word_count=350)
+
+    p2 = PageRecord(audit_run_id="run1", url="https://example.com/thin", final_url="https://example.com/thin", status_code=200, id=2, is_html=True, success=True)
+    m2 = PageSeoMetadata(page_id=2, audit_run_id="run1", word_count=50)
+
+    p3 = PageRecord(audit_run_id="run1", url="https://example.com/noindex", final_url="https://example.com/noindex", status_code=200, id=3, is_html=True, success=True)
+    m3 = PageSeoMetadata(page_id=3, audit_run_id="run1", word_count=30, robots_directives=["noindex"])
+
+    context = AuditAnalysisContext(
+        audit_run_id="run1",
+        pages=[p1, p2, p3],
+        metadata_by_page_id={1: m1, 2: m2, 3: m3},
+    )
+    findings = rule.analyze(context)
+    assert len(findings) == 1
+    assert findings[0].page_id == 2
+    assert findings[0].code == "thin_content"
+    assert findings[0].severity == IssueSeverity.WARNING
+    assert findings[0].details["word_count"] == 50
+
+
+def test_charset_missing_rule() -> None:
+    rule = CharsetMissingRule()
+    p1 = PageRecord(audit_run_id="run1", url="https://example.com/p1", final_url="https://example.com/p1", status_code=200, id=1, is_html=True, success=True)
+    m1 = PageSeoMetadata(page_id=1, audit_run_id="run1", charset="utf-8")
+
+    p2 = PageRecord(audit_run_id="run1", url="https://example.com/p2", final_url="https://example.com/p2", status_code=200, id=2, is_html=True, success=True, headers={"content-type": "text/html; charset=iso-8859-1"})
+    m2 = PageSeoMetadata(page_id=2, audit_run_id="run1", charset=None)
+
+    p3 = PageRecord(audit_run_id="run1", url="https://example.com/p3", final_url="https://example.com/p3", status_code=200, id=3, is_html=True, success=True, headers={"content-type": "text/html"})
+    m3 = PageSeoMetadata(page_id=3, audit_run_id="run1", charset=None)
+
+    context = AuditAnalysisContext(
+        audit_run_id="run1",
+        pages=[p1, p2, p3],
+        metadata_by_page_id={1: m1, 2: m2, 3: m3},
+    )
+    findings = rule.analyze(context)
+    assert len(findings) == 1
+    assert findings[0].page_id == 3
+    assert findings[0].code == "charset_missing"
+
+
+def test_viewport_missing_rule() -> None:
+    rule = ViewportMissingRule()
+    p1 = PageRecord(audit_run_id="run1", url="https://example.com/p1", final_url="https://example.com/p1", status_code=200, id=1, is_html=True, success=True)
+    m1 = PageSeoMetadata(page_id=1, audit_run_id="run1", viewport="width=device-width, initial-scale=1")
+
+    p2 = PageRecord(audit_run_id="run1", url="https://example.com/p2", final_url="https://example.com/p2", status_code=200, id=2, is_html=True, success=True)
+    m2 = PageSeoMetadata(page_id=2, audit_run_id="run1", viewport=None)
+
+    context = AuditAnalysisContext(
+        audit_run_id="run1",
+        pages=[p1, p2],
+        metadata_by_page_id={1: m1, 2: m2},
+    )
+    findings = rule.analyze(context)
+    assert len(findings) == 1
+    assert findings[0].page_id == 2
+    assert findings[0].code == "viewport_missing"
+
+
+def test_nofollow_internal_link_rule() -> None:
+    rule = NofollowInternalLinkRule()
+    p1 = PageRecord(audit_run_id="run1", url="https://example.com/", final_url="https://example.com/", status_code=200, id=1, is_html=True, success=True)
+
+    lk1 = LinkRecord(audit_run_id="run1", source_page_id=1, url="https://example.com/normal", raw_href="/normal", is_internal=True, is_nofollow=False, is_sponsored=False)
+    lk2 = LinkRecord(audit_run_id="run1", source_page_id=1, url="https://example.com/nofollow", raw_href="/nofollow", is_internal=True, is_nofollow=True, is_sponsored=False, rel="nofollow")
+    lk3 = LinkRecord(audit_run_id="run1", source_page_id=1, url="https://example.com/sponsored", raw_href="/sponsored", is_internal=True, is_nofollow=False, is_sponsored=True, rel="sponsored")
+
+    context = AuditAnalysisContext(
+        audit_run_id="run1",
+        pages=[p1],
+        links=[lk1, lk2, lk3],
+    )
+    findings = rule.analyze(context)
+    assert len(findings) == 2
+    assert {f.details["target_url"] for f in findings} == {
+        "https://example.com/nofollow",
+        "https://example.com/sponsored",
+    }
+
+
+def test_orphan_page_rule() -> None:
+    rule = OrphanPageRule()
+    p_seed = PageRecord(audit_run_id="run1", url="https://example.com/", final_url="https://example.com/", status_code=200, id=1, is_html=True, success=True, depth=0)
+    p_linked = PageRecord(audit_run_id="run1", url="https://example.com/about", final_url="https://example.com/about", status_code=200, id=2, is_html=True, success=True, depth=1)
+    p_orphan = PageRecord(audit_run_id="run1", url="https://example.com/orphan", final_url="https://example.com/orphan", status_code=200, id=3, is_html=True, success=True, depth=1)
+
+    lk = LinkRecord(audit_run_id="run1", source_page_id=1, target_page_id=2, url="https://example.com/about", raw_href="/about", is_internal=True, is_nofollow=False, is_sponsored=False)
+
+    context = AuditAnalysisContext(
+        audit_run_id="run1",
+        pages=[p_seed, p_linked, p_orphan],
+        links=[lk],
+    )
+    findings = rule.analyze(context)
+    assert len(findings) == 1
+    assert findings[0].page_id == 3
+    assert findings[0].affected_url == "https://example.com/orphan"
+    assert findings[0].code == "orphan_page"
+
+
+def test_mixed_content_rule() -> None:
+    rule = MixedContentRule()
+    p_https = PageRecord(audit_run_id="run1", url="https://example.com/secure", final_url="https://example.com/secure", status_code=200, id=1, is_html=True, success=True)
+
+    sub_active = SubresourceRecord(audit_run_id="run1", page_id=1, url="http://example.com/script.js", raw_url="/script.js", tag="script", attribute="src", resource_type="script", content_class="active")
+    sub_passive = SubresourceRecord(audit_run_id="run1", page_id=1, url="http://example.com/image.png", raw_url="/image.png", tag="img", attribute="src", resource_type="image", content_class="passive")
+    sub_secure = SubresourceRecord(audit_run_id="run1", page_id=1, url="https://example.com/secure.css", raw_url="/secure.css", tag="link", attribute="href", resource_type="stylesheet", content_class="active")
+
+    context = AuditAnalysisContext(
+        audit_run_id="run1",
+        pages=[p_https],
+        subresources=[sub_active, sub_passive, sub_secure],
+    )
+    findings = rule.analyze(context)
+    assert len(findings) == 2
+    active_findings = [f for f in findings if f.code == "mixed_content_active"]
+    passive_findings = [f for f in findings if f.code == "mixed_content_passive"]
+    assert len(active_findings) == 1
+    assert active_findings[0].severity == IssueSeverity.CRITICAL
+    assert len(passive_findings) == 1
+    assert passive_findings[0].severity == IssueSeverity.WARNING
+
+
+def test_security_headers_rule() -> None:
+    rule = SecurityHeadersRule()
+    p1 = PageRecord(
+        audit_run_id="run1",
+        url="https://example.com/secure1",
+        final_url="https://example.com/secure1",
+        status_code=200,
+        id=1,
+        is_html=True,
+        success=True,
+        headers={
+            "strict-transport-security": "max-age=31536000",
+            "x-content-type-options": "nosniff",
+            "x-frame-options": "DENY",
+        },
+    )
+    p2 = PageRecord(
+        audit_run_id="run1",
+        url="https://example.com/insecure-headers",
+        final_url="https://example.com/insecure-headers",
+        status_code=200,
+        id=2,
+        is_html=True,
+        success=True,
+        headers={"content-type": "text/html"},
+    )
+
+    context = AuditAnalysisContext(
+        audit_run_id="run1",
+        pages=[p1, p2],
+    )
+    findings = rule.analyze(context)
+    assert len(findings) == 1
+    assert findings[0].page_id == 2
+    assert findings[0].code == "security_headers_missing"
+    assert "strict-transport-security" in findings[0].details["missing_headers"]
+
+
+def test_open_graph_missing_rule() -> None:
+    rule = OpenGraphMissingRule()
+    p1 = PageRecord(audit_run_id="run1", url="https://example.com/p1", final_url="https://example.com/p1", status_code=200, id=1, is_html=True, success=True)
+    m1 = PageSeoMetadata(page_id=1, audit_run_id="run1", open_graph={"og:title": "My Page", "og:description": "Desc", "og:image": "https://example.com/img.jpg"})
+
+    p2 = PageRecord(audit_run_id="run1", url="https://example.com/p2", final_url="https://example.com/p2", status_code=200, id=2, is_html=True, success=True)
+    m2 = PageSeoMetadata(page_id=2, audit_run_id="run1", open_graph={"og:title": "My Page", "og:description": "Desc"})
+
+    context = AuditAnalysisContext(
+        audit_run_id="run1",
+        pages=[p1, p2],
+        metadata_by_page_id={1: m1, 2: m2},
+    )
+    findings = rule.analyze(context)
+    assert len(findings) == 1
+    assert findings[0].page_id == 2
+    assert findings[0].code == "open_graph_missing"
+    assert findings[0].details["missing_og_tags"] == ["og:image"]
+
+
+def test_twitter_card_missing_rule() -> None:
+    rule = TwitterCardMissingRule()
+    p1 = PageRecord(audit_run_id="run1", url="https://example.com/p1", final_url="https://example.com/p1", status_code=200, id=1, is_html=True, success=True)
+    m1 = PageSeoMetadata(page_id=1, audit_run_id="run1", twitter_card={"card": "summary_large_image"})
+
+    p2 = PageRecord(audit_run_id="run1", url="https://example.com/p2", final_url="https://example.com/p2", status_code=200, id=2, is_html=True, success=True)
+    m2 = PageSeoMetadata(page_id=2, audit_run_id="run1", twitter_card={})
+
+    context = AuditAnalysisContext(
+        audit_run_id="run1",
+        pages=[p1, p2],
+        metadata_by_page_id={1: m1, 2: m2},
+    )
+    findings = rule.analyze(context)
+    assert len(findings) == 1
+    assert findings[0].page_id == 2
+    assert findings[0].code == "twitter_card_missing"
+
+
+def test_title_same_as_h1_rule() -> None:
+    rule = TitleSameAsH1Rule()
+    p1 = _make_page(1, "https://example.com/p1")
+    m1 = PageSeoMetadata(
+        page_id=1,
+        audit_run_id="run1",
+        title="Welcome to Our Website",
+        h1_count=1,
+        headings=[{"level": 1, "text": "Welcome to Our Website"}],
+    )
+
+    p2 = _make_page(2, "https://example.com/p2")
+    m2 = PageSeoMetadata(
+        page_id=2,
+        audit_run_id="run1",
+        title="About Us | Company Name",
+        h1_count=1,
+        headings=[{"level": 1, "text": "About Us"}],
+    )
+
+    context = AuditAnalysisContext(
+        audit_run_id="run1",
+        pages=[p1, p2],
+        metadata_by_page_id={1: m1, 2: m2},
+    )
+    findings = rule.analyze(context)
+    assert len(findings) == 1
+    assert findings[0].page_id == 1
+    assert findings[0].code == "title_same_as_h1"
+    assert findings[0].details["title"] == "Welcome to Our Website"
+
+
+def test_duplicate_h1_rule() -> None:
+    rule = DuplicateH1Rule()
+    p1 = _make_page(1, "https://example.com/services/seo")
+    m1 = PageSeoMetadata(
+        page_id=1,
+        audit_run_id="run1",
+        h1_count=1,
+        headings=[{"level": 1, "text": "Professional Services"}],
+    )
+    p2 = _make_page(2, "https://example.com/services/audit")
+    m2 = PageSeoMetadata(
+        page_id=2,
+        audit_run_id="run1",
+        h1_count=1,
+        headings=[{"level": 1, "text": "Professional Services"}],
+    )
+    p3 = _make_page(3, "https://example.com/contact")
+    m3 = PageSeoMetadata(
+        page_id=3,
+        audit_run_id="run1",
+        h1_count=1,
+        headings=[{"level": 1, "text": "Contact Us"}],
+    )
+
+    context = AuditAnalysisContext(
+        audit_run_id="run1",
+        pages=[p1, p2, p3],
+        metadata_by_page_id={1: m1, 2: m2, 3: m3},
+    )
+    findings = rule.analyze(context)
+    assert len(findings) == 2
+    assert {f.page_id for f in findings} == {1, 2}
+    assert all(f.code == "h1_duplicate" for f in findings)
+
+
+def test_h2_missing_rule() -> None:
+    rule = H2MissingRule(min_word_count=300)
+    p1 = _make_page(1, "https://example.com/long-article")
+    m1 = PageSeoMetadata(
+        page_id=1,
+        audit_run_id="run1",
+        word_count=450,
+        h2_count=0,
+        robots_directives=[],
+    )
+    p2 = _make_page(2, "https://example.com/short-post")
+    m2 = PageSeoMetadata(
+        page_id=2,
+        audit_run_id="run1",
+        word_count=150,
+        h2_count=0,
+        robots_directives=[],
+    )
+    p3 = _make_page(3, "https://example.com/structured-article")
+    m3 = PageSeoMetadata(
+        page_id=3,
+        audit_run_id="run1",
+        word_count=600,
+        h2_count=3,
+        robots_directives=[],
+    )
+
+    context = AuditAnalysisContext(
+        audit_run_id="run1",
+        pages=[p1, p2, p3],
+        metadata_by_page_id={1: m1, 2: m2, 3: m3},
+    )
+    findings = rule.analyze(context)
+    assert len(findings) == 1
+    assert findings[0].page_id == 1
+    assert findings[0].code == "h2_missing"
+
+
+def test_url_too_long_rule() -> None:
+    rule = UrlTooLongRule(max_length=115)
+    long_url = "https://example.com/category/" + ("a" * 100)  # len > 115
+    short_url = "https://example.com/category/short"
+
+    p1 = _make_page(1, long_url)
+    p2 = _make_page(2, short_url)
+
+    context = AuditAnalysisContext(audit_run_id="run1", pages=[p1, p2])
+    findings = rule.analyze(context)
+    assert len(findings) == 1
+    assert findings[0].page_id == 1
+    assert findings[0].code == "url_too_long"
+
+
+def test_url_contains_uppercase_rule() -> None:
+    rule = UrlContainsUppercaseRule()
+    p1 = _make_page(1, "https://example.com/Products/Item1")
+    p2 = _make_page(2, "https://example.com/products/item1")
+
+    context = AuditAnalysisContext(audit_run_id="run1", pages=[p1, p2])
+    findings = rule.analyze(context)
+    assert len(findings) == 1
+    assert findings[0].page_id == 1
+    assert findings[0].code == "url_uppercase"
+
+
+def test_url_contains_underscores_rule() -> None:
+    rule = UrlContainsUnderscoresRule()
+    p1 = _make_page(1, "https://example.com/blog/my_great_post")
+    p2 = _make_page(2, "https://example.com/blog/my-great-post")
+
+    context = AuditAnalysisContext(audit_run_id="run1", pages=[p1, p2])
+    findings = rule.analyze(context)
+    assert len(findings) == 1
+    assert findings[0].page_id == 1
+    assert findings[0].code == "url_underscores"
+
+
+def test_image_missing_dimensions_rule() -> None:
+    rule = ImageMissingDimensionsRule()
+    p1 = _make_page(1, "https://example.com/p1")
+    m1 = PageSeoMetadata(
+        page_id=1,
+        audit_run_id="run1",
+        images=[
+            {"src": "https://example.com/banner.jpg", "width": None, "height": "200"},
+            {"src": "https://example.com/icon.png", "width": "50", "height": "50"},
+        ],
+    )
+    p2 = _make_page(2, "https://example.com/p2")
+    m2 = PageSeoMetadata(
+        page_id=2,
+        audit_run_id="run1",
+        images=[
+            {"src": "https://example.com/hero.jpg", "width": "1200", "height": "600"},
+        ],
+    )
+
+    context = AuditAnalysisContext(
+        audit_run_id="run1",
+        pages=[p1, p2],
+        metadata_by_page_id={1: m1, 2: m2},
+    )
+    findings = rule.analyze(context)
+    assert len(findings) == 1
+    assert findings[0].page_id == 1
+    assert findings[0].code == "image_missing_dimensions"
+    assert findings[0].details["missing_dimensions_count"] == 1
+
+
+def test_empty_anchor_text_rule() -> None:
+    rule = EmptyAnchorTextRule()
+    p1 = _make_page(1, "https://example.com/page1")
+    p2 = _make_page(2, "https://example.com/page2")
+
+    l1 = LinkRecord(
+        audit_run_id="run1",
+        source_page_id=1,
+        target_page_id=2,
+        url="https://example.com/page2",
+        raw_href="/page2",
+        anchor_text="",  # Empty anchor
+        is_internal=True,
+    )
+    l2 = LinkRecord(
+        audit_run_id="run1",
+        source_page_id=1,
+        target_page_id=2,
+        url="https://example.com/page2",
+        raw_href="/page2",
+        anchor_text="Read More",  # Valid anchor
+        is_internal=True,
+    )
+
+    context = AuditAnalysisContext(
+        audit_run_id="run1",
+        pages=[p1, p2],
+        links=[l1, l2],
+    )
+    findings = rule.analyze(context)
+    assert len(findings) == 1
+    assert findings[0].page_id == 1
+    assert findings[0].code == "empty_anchor_text"
+
+
+def test_temporary_redirect_rule() -> None:
+    rule = TemporaryRedirectRule()
+    p1 = _make_page(
+        1,
+        "https://example.com/temp",
+        status_code=302,
+        is_redirect=True,
+        final_url="https://example.com/dest",
+    )
+    p2 = _make_page(
+        2,
+        "https://example.com/perm",
+        status_code=301,
+        is_redirect=True,
+        final_url="https://example.com/dest",
+    )
+
+    context = AuditAnalysisContext(audit_run_id="run1", pages=[p1, p2])
+    findings = rule.analyze(context)
+    assert len(findings) == 1
+    assert findings[0].page_id == 1
+    assert findings[0].code == "temporary_redirect"
+    assert findings[0].details["status_code"] == 302

@@ -28,6 +28,8 @@ import type {
   CancelAuditAck,
   EngineErrorEvent,
   EngineEvent,
+  ExportDataAck,
+  ExportDataOptions,
   GenerateReportAck,
   GetAuditDetailsAck,
   GetPageDetailsAck,
@@ -409,6 +411,28 @@ function makeReportGeneratedEvent(
     output_path: outputPath,
     page_count: 5,
     domain: 'example.com',
+  };
+}
+
+function makeExportDataAck(
+  auditRunId = 'run-1',
+  requestId = 'req-export-ack-1'
+): ExportDataAck {
+  return {
+    type: 'ack',
+    request_id: requestId,
+    action: 'export_data',
+    status: 'ok',
+    audit_run_id: auditRunId,
+    data: {
+      file_path: 'C:\\exports\\pages.csv',
+      filename: 'pages.csv',
+      dataset_type: 'pages',
+      file_format: 'csv',
+      row_count: 50,
+      file_size_bytes: 2048,
+      generated_at: '2026-11-23T12:00:00Z',
+    },
   };
 }
 
@@ -2756,6 +2780,249 @@ describe('useEngine Report Generation Integration', () => {
     assert.strictEqual(harness.getResult().generatingAuditId, null);
     assert.strictEqual(harness.getResult().reportError, 'Early worker failure before ack processing');
     assert.strictEqual(harness.getResult().latestGeneratedReport, null);
+  });
+});
+
+describe('useEngine Export Data Integration', () => {
+  test('exportData() passes options to export handler and returns ExportDataAck', async () => {
+    let capturedOptions: ExportDataOptions | null = null;
+
+    const harness = createHookHarness((opts?: UseEngineOptions) =>
+      useEngine({
+        ...opts,
+        autoInit: false,
+        _testOverrides: {
+          getSystemStatus: async () => makeSystemStatusEvent(),
+          subscribeToEngineEvents: () => () => {},
+          exportData: async (options: ExportDataOptions) => {
+            capturedOptions = options;
+            return makeExportDataAck(options.auditRunId, 'req-exp-test-1');
+          },
+        },
+      })
+    );
+
+    harness.render();
+    harness.runEffects();
+
+    const options: ExportDataOptions = {
+      auditRunId: 'run-export-test',
+      datasetType: 'pages',
+      fileFormat: 'csv',
+      outputPath: 'C:\\exports\\test.csv',
+      filters: { statusCode: 200 },
+    };
+
+    const ack = await harness.getResult().exportData(options);
+    assert.deepStrictEqual(capturedOptions, options);
+    assert.strictEqual(ack.action, 'export_data');
+    assert.strictEqual(ack.status, 'ok');
+    assert.strictEqual(ack.audit_run_id, 'run-export-test');
+    assert.strictEqual(ack.data.row_count, 50);
+  });
+
+  test('exportData() propagates rejection from underlying handler', async () => {
+    const harness = createHookHarness((opts?: UseEngineOptions) =>
+      useEngine({
+        ...opts,
+        autoInit: false,
+        _testOverrides: {
+          getSystemStatus: async () => makeSystemStatusEvent(),
+          subscribeToEngineEvents: () => () => {},
+          exportData: async () => {
+            throw new Error('EXPORT_FAILED: Disk is full');
+          },
+        },
+      })
+    );
+
+    harness.render();
+    harness.runEffects();
+
+    await assert.rejects(
+      async () => {
+        await harness.getResult().exportData({
+          auditRunId: 'run-fail',
+          datasetType: 'issues',
+        });
+      },
+      /EXPORT_FAILED: Disk is full/
+    );
+  });
+
+  test('openExportFile() calls underlying launcher and propagates errors', async () => {
+    let openedPath = '';
+
+    const harness = createHookHarness((opts?: UseEngineOptions) =>
+      useEngine({
+        ...opts,
+        autoInit: false,
+        _testOverrides: {
+          getSystemStatus: async () => makeSystemStatusEvent(),
+          subscribeToEngineEvents: () => () => {},
+          openExportFile: async (path: string) => {
+            if (!path.trim()) {
+              throw new Error('INVALID_PATH: Path cannot be empty');
+            }
+            openedPath = path;
+          },
+        },
+      })
+    );
+
+    harness.render();
+    harness.runEffects();
+
+    await harness.getResult().openExportFile('C:\\exports\\test.tsv');
+    assert.strictEqual(openedPath, 'C:\\exports\\test.tsv');
+
+    await assert.rejects(
+      async () => {
+        await harness.getResult().openExportFile('');
+      },
+      /INVALID_PATH/
+    );
+  });
+});
+
+describe('useEngine Deletion Actions Integration', () => {
+  test('deleteProject() invokes handler, reloads projects/status, and returns ack', async () => {
+    let deletedId = '';
+    let loadProjectsCalled = false;
+    let refreshStatusCalled = false;
+
+    const harness = createHookHarness((opts?: UseEngineOptions) =>
+      useEngine({
+        ...opts,
+        autoInit: false,
+        _testOverrides: {
+          getSystemStatus: async () => {
+            refreshStatusCalled = true;
+            return makeSystemStatusEvent();
+          },
+          subscribeToEngineEvents: () => () => {},
+          listProjects: async () => {
+            loadProjectsCalled = true;
+            return {
+              type: 'ack',
+              request_id: 'req-lp',
+              action: 'list_projects',
+              status: 'ok',
+              data: { projects: [], count: 0 },
+            };
+          },
+          deleteProject: async (projectId: string) => {
+            deletedId = projectId;
+            return {
+              type: 'ack',
+              request_id: 'req-dp',
+              action: 'delete_project',
+              status: 'ok',
+              data: { deleted: true, project_id: projectId },
+            };
+          },
+        },
+      })
+    );
+
+    harness.render();
+    harness.runEffects();
+
+    const ack = await harness.getResult().deleteProject('proj-to-delete');
+    assert.strictEqual(deletedId, 'proj-to-delete');
+    assert.strictEqual(ack.action, 'delete_project');
+    assert.strictEqual(ack.data.deleted, true);
+    assert.strictEqual(loadProjectsCalled, true);
+    assert.strictEqual(refreshStatusCalled, true);
+  });
+
+  test('deleteAuditRun() invokes handler, reloads runs/projects/status, and returns ack', async () => {
+    let deletedRunId = '';
+    let loadAuditRunsCalled = false;
+    let loadProjectsCalled = false;
+
+    const harness = createHookHarness((opts?: UseEngineOptions) =>
+      useEngine({
+        ...opts,
+        autoInit: false,
+        _testOverrides: {
+          getSystemStatus: async () => makeSystemStatusEvent(),
+          subscribeToEngineEvents: () => () => {},
+          listProjects: async () => {
+            loadProjectsCalled = true;
+            return {
+              type: 'ack',
+              request_id: 'req-lp',
+              action: 'list_projects',
+              status: 'ok',
+              data: { projects: [], count: 0 },
+            };
+          },
+          listAuditRuns: async () => {
+            loadAuditRunsCalled = true;
+            return {
+              type: 'ack',
+              request_id: 'req-lar',
+              action: 'list_audit_runs',
+              status: 'ok',
+              data: { audit_runs: [], count: 0 },
+            };
+          },
+          deleteAuditRun: async (auditRunId: string) => {
+            deletedRunId = auditRunId;
+            return {
+              type: 'ack',
+              request_id: 'req-dar',
+              action: 'delete_audit_run',
+              status: 'ok',
+              data: { deleted: true, audit_run_id: auditRunId },
+            };
+          },
+        },
+      })
+    );
+
+    harness.render();
+    harness.runEffects();
+
+    const ack = await harness.getResult().deleteAuditRun('run-to-delete');
+    assert.strictEqual(deletedRunId, 'run-to-delete');
+    assert.strictEqual(ack.action, 'delete_audit_run');
+    assert.strictEqual(ack.data.deleted, true);
+    assert.strictEqual(loadAuditRunsCalled, true);
+    assert.strictEqual(loadProjectsCalled, true);
+  });
+
+  test('delete operations propagate rejections', async () => {
+    const harness = createHookHarness((opts?: UseEngineOptions) =>
+      useEngine({
+        ...opts,
+        autoInit: false,
+        _testOverrides: {
+          getSystemStatus: async () => makeSystemStatusEvent(),
+          subscribeToEngineEvents: () => () => {},
+          deleteProject: async () => {
+            throw new Error('AUDIT_RUNNING: Cannot delete project during crawl');
+          },
+          deleteAuditRun: async () => {
+            throw new Error('AUDIT_NOT_FOUND: Run does not exist');
+          },
+        },
+      })
+    );
+
+    harness.render();
+    harness.runEffects();
+
+    await assert.rejects(
+      async () => harness.getResult().deleteProject('proj-active'),
+      /AUDIT_RUNNING/
+    );
+
+    await assert.rejects(
+      async () => harness.getResult().deleteAuditRun('run-missing'),
+      /AUDIT_NOT_FOUND/
+    );
   });
 });
 

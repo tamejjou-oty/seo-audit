@@ -26,6 +26,8 @@ pub fn run() {
       engine_bridge::get_system_status,
       engine_bridge::start_audit,
       engine_bridge::cancel_audit,
+      engine_bridge::pause_audit,
+      engine_bridge::resume_audit,
       engine_bridge::list_projects,
       engine_bridge::list_audit_runs,
       engine_bridge::get_audit_details,
@@ -35,6 +37,9 @@ pub fn run() {
       engine_bridge::list_issues,
       engine_bridge::get_page_details,
       engine_bridge::list_links,
+      engine_bridge::export_data,
+      engine_bridge::delete_project,
+      engine_bridge::delete_audit_run,
     ])
     .run(tauri::generate_context!())
     .expect("error while building tauri application");

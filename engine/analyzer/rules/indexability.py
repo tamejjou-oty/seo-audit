@@ -334,3 +334,112 @@ class CanonicalConflictingRule(BaseRule):
                             )
                         )
         return findings
+
+
+class UrlTooLongRule(BaseRule):
+    """Flags crawled URLs exceeding recommended length bounds (> 115 characters)."""
+
+    code = "url_too_long"
+    name = "URL Too Long"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "URL exceeds 115 characters in length. Excessively long URLs are harder to share, "
+        "can be truncated in SERPs, and may cause crawling friction."
+    )
+
+    def __init__(self, max_length: int = 115) -> None:
+        self.max_length = max_length
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.pages:
+            url_len = len(page.url)
+            if url_len > self.max_length:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"URL is too long ({url_len} characters; recommended max is {self.max_length})",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "url_length": url_len,
+                            "max_length": self.max_length,
+                        },
+                    )
+                )
+        return findings
+
+
+class UrlContainsUppercaseRule(BaseRule):
+    """Flags URLs that contain uppercase characters in their path or query string."""
+
+    code = "url_uppercase"
+    name = "Uppercase Characters in URL"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.INFO
+    description = (
+        "URL path or query string contains uppercase letters. On case-sensitive Unix/Linux servers, "
+        "mixed-case URLs can create duplicate content issues unless properly 301-redirected."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        from urllib.parse import urlparse
+
+        for page in context.pages:
+            parsed = urlparse(page.url)
+            path_query = (parsed.path or "") + (f"?{parsed.query}" if parsed.query else "")
+            if any(c.isupper() for c in path_query):
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="URL contains uppercase characters in path or query",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "path_query": path_query,
+                        },
+                    )
+                )
+        return findings
+
+
+class UrlContainsUnderscoresRule(BaseRule):
+    """Flags URLs that use underscores instead of hyphens in their path."""
+
+    code = "url_underscores"
+    name = "Underscores in URL"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.INFO
+    description = (
+        "URL path contains underscores ('_'). Search engines recommend using hyphens ('-') "
+        "as word separators in URL paths."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        from urllib.parse import urlparse
+
+        for page in context.pages:
+            parsed = urlparse(page.url)
+            path = parsed.path or ""
+            if "_" in path:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="URL path contains underscores ('_') instead of hyphens ('-')",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "path": path,
+                        },
+                    )
+                )
+        return findings

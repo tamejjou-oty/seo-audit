@@ -26,7 +26,9 @@ from urllib.parse import urlparse
 from engine.analyzer.engine import AnalysisEngine
 from engine.analyzer.models import IssueCategory, IssueSeverity
 from engine.audit.coordinator import run_audit
+from engine.common.url_utils import sanitize_seed_url
 from engine.crawler.crawler import CancellationToken, CrawlConfig, CrawlStats
+from engine.export import DatasetType, ExportFormat, export_dataset
 from engine.reports.data_loader import ReportDataLoader
 from engine.reports.models import ReportType
 from engine.reports.service import generate_client_report, generate_developer_report
@@ -546,7 +548,7 @@ class DesktopBridge:
                     "stats": stats_data,
                     "errors": audit_run.errors,
                     "discovered_urls_count": audit_run.total_discovered_urls,
-                    "discovered_urls_complete": audit_run.is_stored_discovered_urls_complete,
+                    "discovered_urls_complete": audit_run.discovered_urls_complete,
                 },
                 "project": project_data,
                 "pages_count": pages_count,
@@ -1290,9 +1292,14 @@ class DesktopBridge:
             )
             return
 
-        seed_url = cmd.get("seed_url")
-        if not seed_url or not isinstance(seed_url, str):
+        raw_seed = cmd.get("seed_url")
+        if not raw_seed or not isinstance(raw_seed, str) or not raw_seed.strip():
             self.emit_error(request_id, "MISSING_FIELD", "Missing or invalid 'seed_url'.")
+            return
+
+        seed_url = sanitize_seed_url(raw_seed)
+        if not seed_url:
+            self.emit_error(request_id, "INVALID_URL", f"Invalid seed URL: {raw_seed!r}")
             return
 
         with self._state_lock:
@@ -1326,6 +1333,7 @@ class DesktopBridge:
                 crawl_non_html=bool(raw_config.get("crawl_non_html", False)),
                 verify_ssl=bool(raw_config.get("verify_ssl", True)),
                 excluded_patterns=list(raw_config.get("excluded_patterns", [])),
+                discover_sitemaps=bool(raw_config.get("discover_sitemaps", True)),
             )
         except Exception as cfg_err:
             self._clear_preflight_state(cancellation_token, request_id)
@@ -1392,6 +1400,36 @@ class DesktopBridge:
         token.cancel()
         logger.info("Cancellation requested for audit '%s'", current_audit_id)
         self.emit_ack(request_id, "cancel_audit", "cancelling", audit_run_id=current_audit_id)
+
+    def _handle_pause_audit(self, request_id: str, _cmd: dict[str, Any]) -> None:
+        """Pause the currently active audit."""
+        with self._state_lock:
+            token = self._active_token
+            current_audit_id = self._active_audit_id
+            worker_alive = self._active_worker is not None and self._active_worker.is_alive()
+
+        if not worker_alive or token is None:
+            self.emit_error(request_id, "NO_ACTIVE_AUDIT", "No audit is currently running.")
+            return
+
+        token.pause()
+        logger.info("Pause requested for audit '%s'", current_audit_id)
+        self.emit_ack(request_id, "pause_audit", "paused", audit_run_id=current_audit_id)
+
+    def _handle_resume_audit(self, request_id: str, _cmd: dict[str, Any]) -> None:
+        """Resume the currently paused audit."""
+        with self._state_lock:
+            token = self._active_token
+            current_audit_id = self._active_audit_id
+            worker_alive = self._active_worker is not None and self._active_worker.is_alive()
+
+        if not worker_alive or token is None:
+            self.emit_error(request_id, "NO_ACTIVE_AUDIT", "No audit is currently running.")
+            return
+
+        token.resume()
+        logger.info("Resume requested for audit '%s'", current_audit_id)
+        self.emit_ack(request_id, "resume_audit", "resumed", audit_run_id=current_audit_id)
 
     def _handle_run_analysis(self, request_id: str, cmd: dict[str, Any]) -> None:
         """Run SEO analysis rules against stored crawl data in a background thread."""
@@ -1488,6 +1526,207 @@ class DesktopBridge:
 
         threading.Thread(target=_worker, daemon=True, name=f"ReportWorker-{request_id}").start()
 
+    def _handle_export_data(self, request_id: str, cmd: dict[str, Any]) -> None:
+        """Export dataset (pages, links, issues) to CSV or TSV format."""
+        if self.db is None:
+            self.emit_error(
+                request_id,
+                "NOT_INITIALIZED",
+                "Database not initialized. Call init first.",
+            )
+            return
+
+        audit_run_id = cmd.get("audit_run_id")
+        if not audit_run_id or not isinstance(audit_run_id, str) or not audit_run_id.strip():
+            self.emit_error(request_id, "MISSING_FIELD", "Missing or invalid 'audit_run_id'.")
+            return
+        audit_run_id = audit_run_id.strip()
+
+        dataset_type = cmd.get("dataset_type")
+        if not dataset_type or not isinstance(dataset_type, str) or not dataset_type.strip():
+            self.emit_error(
+                request_id,
+                "MISSING_FIELD",
+                "Missing or invalid 'dataset_type'. Must be 'pages', 'links', or 'issues'.",
+                audit_run_id=audit_run_id,
+            )
+            return
+        clean_dataset_type = dataset_type.strip().lower()
+        if clean_dataset_type not in ("pages", "links", "issues"):
+            self.emit_error(
+                request_id,
+                "INVALID_PARAMETER",
+                f"Unsupported dataset_type '{dataset_type}'. Must be 'pages', 'links', or 'issues'.",
+                audit_run_id=audit_run_id,
+            )
+            return
+
+        raw_format = cmd.get("file_format", "csv")
+        clean_format = str(raw_format).strip().lower() if raw_format else "csv"
+        if clean_format not in ("csv", "tsv", "json", "xlsx", "html"):
+            self.emit_error(
+                request_id,
+                "INVALID_PARAMETER",
+                f"Unsupported file_format '{raw_format}'. Must be 'csv', 'tsv', 'json', 'xlsx', or 'html'.",
+                audit_run_id=audit_run_id,
+            )
+            return
+
+        output_path = cmd.get("output_path")
+        if output_path is not None and not isinstance(output_path, str):
+            self.emit_error(
+                request_id,
+                "INVALID_PARAMETER",
+                "Parameter 'output_path' must be a string if provided.",
+                audit_run_id=audit_run_id,
+            )
+            return
+
+        filters = cmd.get("filters")
+        if filters is not None and not isinstance(filters, dict):
+            self.emit_error(
+                request_id,
+                "INVALID_PARAMETER",
+                "Parameter 'filters' must be an object if provided.",
+                audit_run_id=audit_run_id,
+            )
+            return
+
+        try:
+            result = export_dataset(
+                db=self.db,
+                audit_run_id=audit_run_id,
+                dataset_type=clean_dataset_type,
+                file_format=clean_format,
+                output_path=output_path,
+                filters=filters,
+            )
+
+            self.emit_ack(
+                request_id,
+                "export_data",
+                "ok",
+                audit_run_id=audit_run_id,
+                data={
+                    "file_path": str(result.file_path),
+                    "filename": result.file_path.name,
+                    "dataset_type": result.dataset_type.value,
+                    "file_format": result.file_format.value,
+                    "row_count": result.row_count,
+                    "file_size_bytes": result.file_size_bytes,
+                    "generated_at": result.generated_at,
+                },
+            )
+        except ValueError as v_err:
+            msg = str(v_err)
+            err_code = "AUDIT_NOT_FOUND" if "not found" in msg.lower() else "INVALID_PARAMETER"
+            self.emit_error(
+                request_id,
+                err_code,
+                msg,
+                audit_run_id=audit_run_id,
+            )
+        except Exception as exc:
+            logger.exception("Export failed for audit %s: %s", audit_run_id, exc)
+            self.emit_error(
+                request_id,
+                "EXPORT_FAILED",
+                f"Export failed: {exc}",
+                audit_run_id=audit_run_id,
+            )
+
+    def _handle_delete_project(self, request_id: str, cmd: dict[str, Any]) -> None:
+        """Delete a project and cascade delete all its audit runs."""
+        if self.db is None:
+            self.emit_error(request_id, "NOT_INITIALIZED", "Database is not initialized.")
+            return
+
+        project_id = cmd.get("project_id")
+        if not project_id or not isinstance(project_id, str) or not project_id.strip():
+            self.emit_error(request_id, "MISSING_FIELD", "Missing or invalid 'project_id'.")
+            return
+
+        clean_project_id = project_id.strip()
+
+        with self._state_lock:
+            worker_alive = self._active_worker is not None and self._active_worker.is_alive()
+            active_audit_id = self._active_audit_id
+
+        if worker_alive and active_audit_id:
+            try:
+                run_repo = AuditRunRepository(self.db)
+                active_run = run_repo.get_audit_run_by_id(active_audit_id, include_discovered_urls=False)
+                if active_run and active_run.project_id == clean_project_id:
+                    self.emit_error(
+                        request_id,
+                        "AUDIT_RUNNING",
+                        f"Cannot delete project '{clean_project_id}' while an audit is actively running.",
+                        audit_run_id=active_audit_id,
+                    )
+                    return
+            except Exception as check_err:
+                logger.warning("Error checking active audit project during delete: %s", check_err)
+
+        try:
+            repo = ProjectRepository(self.db)
+            deleted = repo.delete_project(clean_project_id)
+            if not deleted:
+                self.emit_error(request_id, "PROJECT_NOT_FOUND", f"Project '{clean_project_id}' not found.")
+                return
+
+            self.emit_ack(
+                request_id,
+                "delete_project",
+                "ok",
+                data={"deleted": True, "project_id": clean_project_id},
+            )
+        except Exception as exc:
+            logger.exception("Error deleting project %s: %s", clean_project_id, exc)
+            self.emit_error(request_id, "DELETE_FAILED", f"Failed to delete project: {exc}")
+
+    def _handle_delete_audit_run(self, request_id: str, cmd: dict[str, Any]) -> None:
+        """Delete an individual audit run and cascade delete its crawl data."""
+        if self.db is None:
+            self.emit_error(request_id, "NOT_INITIALIZED", "Database is not initialized.")
+            return
+
+        audit_run_id = cmd.get("audit_run_id")
+        if not audit_run_id or not isinstance(audit_run_id, str) or not audit_run_id.strip():
+            self.emit_error(request_id, "MISSING_FIELD", "Missing or invalid 'audit_run_id'.")
+            return
+
+        clean_audit_id = audit_run_id.strip()
+
+        with self._state_lock:
+            worker_alive = self._active_worker is not None and self._active_worker.is_alive()
+            active_audit_id = self._active_audit_id
+
+        if worker_alive and active_audit_id == clean_audit_id:
+            self.emit_error(
+                request_id,
+                "AUDIT_RUNNING",
+                f"Cannot delete audit '{clean_audit_id}' while it is actively running.",
+                audit_run_id=clean_audit_id,
+            )
+            return
+
+        try:
+            repo = AuditRunRepository(self.db)
+            deleted = repo.delete_audit_run(clean_audit_id)
+            if not deleted:
+                self.emit_error(request_id, "AUDIT_NOT_FOUND", f"Audit run '{clean_audit_id}' not found.")
+                return
+
+            self.emit_ack(
+                request_id,
+                "delete_audit_run",
+                "ok",
+                data={"deleted": True, "audit_run_id": clean_audit_id},
+            )
+        except Exception as exc:
+            logger.exception("Error deleting audit run %s: %s", clean_audit_id, exc)
+            self.emit_error(request_id, "DELETE_FAILED", f"Failed to delete audit run: {exc}")
+
     def _handle_shutdown(self, request_id: str, _cmd: dict[str, Any]) -> None:
         """Gracefully cancel active work and signal loop termination."""
         self._stop_requested = True
@@ -1577,10 +1816,13 @@ class DesktopBridge:
                 "type": "finished",
                 "request_id": request_id,
                 "audit_run_id": audit_run_id,
+                "project_id": project_id,
                 "status": final_status,
                 "pages_crawled": crawl_result.stats.pages_crawled,
                 "discovered_count": len(crawl_result.discovered_urls),
                 "errors_count": len(crawl_result.errors),
+                "errors": list(crawl_result.errors),
+                "error_message": crawl_result.errors[0] if crawl_result.errors else None,
                 "health_score": health_score,
             })
 
@@ -1628,14 +1870,17 @@ class DesktopBridge:
             raise ValueError(f"Specified project '{project_id}' does not exist.")
 
         # Derive domain from seed_url
-        parsed = urlparse(seed_url)
-        domain = parsed.hostname or seed_url
+        clean_seed = sanitize_seed_url(seed_url)
+        parsed = urlparse(clean_seed)
+        domain = parsed.hostname or clean_seed
         domain = domain.lower().strip()
 
-        # Check existing projects for domain match
+        # Check existing projects for domain match (matching clean domains even if legacy projects have decorative symbols)
+        decorative = " \t\r\n↗→▶►🔗🌐●•›»-*–—"
         existing_projects = project_repo.list_projects()
         for p in existing_projects:
-            if p.domain == domain:
+            clean_p_domain = p.domain.lstrip(decorative).rstrip(decorative).lower()
+            if p.domain == domain or clean_p_domain == domain:
                 return p.id
 
         # Create new project profile

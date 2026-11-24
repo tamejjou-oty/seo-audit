@@ -51,6 +51,20 @@ CATEGORY_CLIENT_INFO: dict[str, dict[str, str]] = {
             "unnecessary redirects, server crashes, or visitor downtime."
         ),
     },
+    "security": {
+        "title": "Security & Mixed Content",
+        "description": (
+            "Web security protocols protect visitors and maintain browser trust. Insecure resources "
+            "and missing security headers trigger browser warnings and negatively impact search rankings."
+        ),
+    },
+    "social": {
+        "title": "Social & Structured Metadata",
+        "description": (
+            "Social media tags and structured metadata control how your pages appear when shared "
+            "across networks like Facebook, LinkedIn, and X, maximizing visual engagement and referral traffic."
+        ),
+    },
 }
 
 
@@ -333,6 +347,206 @@ ISSUE_TECHNICAL_KNOWLEDGE: dict[str, dict[str, str]] = {
         ),
         "expected": "HTTP 200 OK response status",
     },
+    "mixed_content_active": {
+        "name": "Active Mixed Content",
+        "impact": (
+            "Browsers block insecure active scripts and stylesheets on HTTPS pages, breaking page functionality and security."
+        ),
+        "guidance": (
+            "Update all script, stylesheet, and iframe URLs to use HTTPS schemes."
+        ),
+        "expected": "All active subresources loaded over HTTPS",
+    },
+    "mixed_content_passive": {
+        "name": "Passive Mixed Content",
+        "impact": (
+            "Browsers display security warnings when images or media load over unencrypted HTTP on HTTPS pages."
+        ),
+        "guidance": (
+            "Update all image and media references to secure HTTPS URLs."
+        ),
+        "expected": "All image and media assets loaded over HTTPS",
+    },
+    "security_headers_missing": {
+        "name": "Missing Security Headers",
+        "impact": (
+            "Missing HSTS and framing headers exposes the website to clickjacking and protocol downgrade attacks."
+        ),
+        "guidance": (
+            "Configure Strict-Transport-Security, X-Content-Type-Options, and X-Frame-Options on your web server."
+        ),
+        "expected": "HSTS, nosniff, and frame protection headers present",
+    },
+    "open_graph_missing": {
+        "name": "Missing Open Graph Tags",
+        "impact": (
+            "Shared links on social networks will lack rich cards, titles, or preview images, reducing click-through rates."
+        ),
+        "guidance": (
+            "Add og:title, og:description, and og:image meta tags inside the <head> element."
+        ),
+        "expected": "og:title, og:description, and og:image present",
+    },
+    "twitter_card_missing": {
+        "name": "Missing Twitter Card Metadata",
+        "impact": (
+            "Posts on X/Twitter will display as bare URLs without an interactive preview card."
+        ),
+        "guidance": (
+            "Add <meta name='twitter:card' content='summary_large_image'> to the page <head>."
+        ),
+        "expected": "twitter:card tag present",
+    },
+    "heading_hierarchy_skipped": {
+        "name": "Skipped Heading Level",
+        "impact": (
+            "Non-sequential heading hierarchy impairs screen readers and obscures document outline for search engines."
+        ),
+        "guidance": (
+            "Structure heading tags sequentially without skipping levels (e.g. H1 followed by H2, then H3)."
+        ),
+        "expected": "Sequential heading structure (H1 -> H2 -> H3)",
+    },
+    "thin_content": {
+        "name": "Thin Content",
+        "impact": (
+            "Pages with very low word counts offer little value to visitors and may trigger search engine thin-content demotions."
+        ),
+        "guidance": (
+            "Expand the page with comprehensive, informative copy relevant to the primary topic."
+        ),
+        "expected": "Substantial body content (>= 200 words)",
+    },
+    "charset_missing": {
+        "name": "Missing Character Encoding",
+        "impact": (
+            "Browsers may misinterpret text encoding, causing garbled character display and indexation issues."
+        ),
+        "guidance": (
+            "Add <meta charset='utf-8'> as the first element inside the <head> section."
+        ),
+        "expected": "<meta charset='utf-8'> declared",
+    },
+    "viewport_missing": {
+        "name": "Missing Viewport Tag",
+        "impact": (
+            "Mobile devices render desktop-width views, failing Google Mobile-Friendly ranking criteria."
+        ),
+        "guidance": (
+            "Add <meta name='viewport' content='width=device-width, initial-scale=1'> to the <head>."
+        ),
+        "expected": "Mobile-responsive viewport meta tag present",
+    },
+    "internal_link_nofollow": {
+        "name": "Nofollow Internal Link",
+        "impact": (
+            "Internal nofollow links restrict PageRank equity from flowing naturally across your website's pages."
+        ),
+        "guidance": (
+            "Remove rel='nofollow' from internal navigation links unless intentionally isolating private routes."
+        ),
+        "expected": "Standard follow internal links",
+    },
+    "orphan_page": {
+        "name": "Orphan Page",
+        "impact": (
+            "Pages without internal inlinks are difficult for search engines to crawl and rarely accumulate ranking authority."
+        ),
+        "guidance": (
+            "Add contextual internal links from relevant parent or related pages pointing to this URL."
+        ),
+        "expected": "At least 1 internal inlink from a crawled page",
+    },
+    "title_same_as_h1": {
+        "name": "Page Title Same as H1",
+        "impact": (
+            "Using identical text misses opportunities to target secondary search queries and brand keywords in SERPs."
+        ),
+        "guidance": (
+            "Customize the title tag for CTR and branding while keeping the H1 focused on on-page context."
+        ),
+        "expected": "Distinct title tag and H1 heading",
+    },
+    "h1_duplicate": {
+        "name": "Duplicate H1 Heading",
+        "impact": (
+            "Identical H1 headings across multiple pages confuse topical uniqueness and dilute page authority."
+        ),
+        "guidance": (
+            "Assign a unique, topic-specific H1 heading to each page on the website."
+        ),
+        "expected": "Unique H1 heading per page",
+    },
+    "h2_missing": {
+        "name": "Missing H2 Subheadings",
+        "impact": (
+            "Long-form content without H2 subheadings is difficult for users to scan and lacks subtopical structure."
+        ),
+        "guidance": (
+            "Break up long copy with descriptive <h2> subheadings covering key subtopics."
+        ),
+        "expected": "At least one H2 subheading in long content",
+    },
+    "url_too_long": {
+        "name": "URL Too Long",
+        "impact": (
+            "Excessively long URLs are harder to share, truncate in search snippets, and can create tracking issues."
+        ),
+        "guidance": (
+            "Shorten URL slug to concise, descriptive keywords under 115 characters."
+        ),
+        "expected": "URL length <= 115 characters",
+    },
+    "url_uppercase": {
+        "name": "Uppercase Characters in URL",
+        "impact": (
+            "Case-sensitive web servers can serve duplicate content or 404 errors when URLs have mixed casing."
+        ),
+        "guidance": (
+            "Normalize URL paths to lowercase and configure 301 redirects for uppercase variants."
+        ),
+        "expected": "All lowercase URL path",
+    },
+    "url_underscores": {
+        "name": "Underscores in URL",
+        "impact": (
+            "Search engines recommend hyphens instead of underscores as word separators in URL paths."
+        ),
+        "guidance": (
+            "Use hyphens (-) instead of underscores (_) to separate words in URL paths."
+        ),
+        "expected": "Hyphen-separated URL path",
+    },
+    "empty_anchor_text": {
+        "name": "Empty Anchor Text",
+        "impact": (
+            "Links without text or image alt text provide zero context for search engines or assistive screen readers."
+        ),
+        "guidance": (
+            "Add descriptive text or an image alt attribute inside the anchor tag."
+        ),
+        "expected": "Descriptive anchor text or image alt",
+    },
+    "temporary_redirect": {
+        "name": "Temporary Redirect (302/307)",
+        "impact": (
+            "Search engines do not pass full ranking equity or update canonical indexed URLs on temporary redirects."
+        ),
+        "guidance": (
+            "Change HTTP 302/307 redirects to permanent 301 redirects for canonical routing."
+        ),
+        "expected": "Permanent HTTP 301 redirect",
+    },
+    "image_missing_dimensions": {
+        "name": "Images Missing Dimensions",
+        "impact": (
+            "Images without explicit width and height cause Cumulative Layout Shift (CLS), degrading Core Web Vitals."
+        ),
+        "guidance": (
+            "Add explicit width and height attributes to all <img> tags."
+        ),
+        "expected": "width and height attributes on <img> tags",
+    },
 }
 
 
@@ -400,6 +614,17 @@ def extract_evidence(details: dict[str, Any]) -> tuple[str, str, str]:
     elif "empty_alt_count" in details:
         measured = f"{details['empty_alt_count']} images with alt=''"
         expected = "Descriptive alt text"
+    elif "missing_dimensions_count" in details:
+        measured = f"{details['missing_dimensions_count']} images missing dimensions"
+        expected = "Explicit width and height on all images"
+
+    # URL & Content metrics
+    if "url_length" in details:
+        measured = f"{details['url_length']} chars"
+        expected = f"<={details.get('max_length', 115)} chars"
+    elif "word_count" in details:
+        measured = f"{details['word_count']} words"
+        expected = ">= 200 words"
 
     # Redirects
     if "hops_count" in details:

@@ -327,46 +327,43 @@ export function useSiteAuditWorkspace(
     }
   }
 
-  // Adjust selectedAuditRunId during render when projectFilterId prop changes
+  // Adjust selectedAuditRunId during render when projectFilterId prop changes or active run was deleted
   const [prevProjectFilterId, setPrevProjectFilterId] = useState<string | undefined>(projectFilterId);
   if (projectFilterId !== prevProjectFilterId) {
     setPrevProjectFilterId(projectFilterId);
-    const runsForProject = projectFilterId
-      ? auditRuns.filter((r) => r.project_id === projectFilterId)
-      : auditRuns;
+  }
 
-    const isCurrentInFiltered = selectedAuditRunId
-      ? runsForProject.some((r) => r.id === selectedAuditRunId)
-      : false;
+  const isCurrentInFiltered = selectedAuditRunId
+    ? filteredAuditRuns.some((r) => r.id === selectedAuditRunId)
+    : false;
 
-    if (!isCurrentInFiltered) {
-      clearSiteAuditData();
-      clearAuditDetails();
-      setSelectedPageId(null);
-      setSeverityFilterState('all');
-      setCategoryFilterState('all');
-      setIssuesPageState(1);
-      setSearchQueryState('');
-      setStatusCodeFilterState(undefined);
-      setPagesPageState(1);
-      setLinksSearchQueryState('');
-      setLinksIsInternalFilterState(undefined);
-      setLinksIsNofollowFilterState(undefined);
-      setLinksIsSponsoredFilterState(undefined);
-      setLinksIsUgcFilterState(undefined);
-      setLinksSourcePageIdFilterState(undefined);
-      setLinksTargetPageIdFilterState(undefined);
-      setLinksPageState(1);
+  if (selectedAuditRunId && !isCurrentInFiltered) {
+    clearSiteAuditData();
+    clearAuditDetails();
+    setSelectedPageId(null);
+    setSeverityFilterState('all');
+    setCategoryFilterState('all');
+    setIssuesPageState(1);
+    setSearchQueryState('');
+    setStatusCodeFilterState(undefined);
+    setPagesPageState(1);
+    setLinksSearchQueryState('');
+    setLinksIsInternalFilterState(undefined);
+    setLinksIsNofollowFilterState(undefined);
+    setLinksIsSponsoredFilterState(undefined);
+    setLinksIsUgcFilterState(undefined);
+    setLinksSourcePageIdFilterState(undefined);
+    setLinksTargetPageIdFilterState(undefined);
+    setLinksPageState(1);
 
-      if (runsForProject.length > 0) {
-        const nextRun =
-          runsForProject.find(
-            (r) => r.status === 'completed' || r.status === 'max_pages_reached'
-          ) ?? runsForProject[0];
-        setSelectedAuditRunId(nextRun.id);
-      } else {
-        setSelectedAuditRunId(null);
-      }
+    if (filteredAuditRuns.length > 0) {
+      const nextRun =
+        filteredAuditRuns.find(
+          (r) => r.status === 'completed' || r.status === 'max_pages_reached'
+        ) ?? filteredAuditRuns[0];
+      setSelectedAuditRunId(nextRun ? nextRun.id : null);
+    } else {
+      setSelectedAuditRunId(null);
     }
   }
 

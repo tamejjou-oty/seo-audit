@@ -240,6 +240,66 @@ def strip_fragment(url: str) -> str:
     return base
 
 
+_DECORATIVE_CHARS = " \t\r\n↗→▶►🔗🌐●•›»-*–—"
+_OTHER_SCHEME_PATTERN = re.compile(r"^([a-zA-Z][a-zA-Z0-9+.-]*)(://|:)")
+
+
+def sanitize_seed_url(raw_url: str) -> str:
+    """Sanitize and clean a user-supplied seed URL string.
+
+    Strips leading and trailing decorative characters (arrows, bullets, icons, quotes,
+    brackets), removes stray whitespace within the host, and ensures a standard http:// or
+    https:// scheme is present when a bare domain or host is provided.
+
+    Args:
+        raw_url: User-entered or IPC-transmitted URL string.
+
+    Returns:
+        Sanitized URL string ready for validation and crawl scheduling.
+    """
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        return ""
+
+    text = raw_url.strip().strip("'\"<>[]()")
+
+    # 1. Check for supported http/https scheme (handles repeated schemes and decorative icons)
+    scheme = None
+    while True:
+        matched = False
+        for prefix in ("https://", "http://", "HTTPS://", "HTTP://"):
+            if text.startswith(prefix):
+                scheme = prefix.lower()
+                text = text[len(prefix):].lstrip(_DECORATIVE_CHARS).rstrip(_DECORATIVE_CHARS)
+                matched = True
+                break
+        if not matched:
+            break
+
+    if scheme is not None:
+        parts = text.split("/", 1)
+        host_part = "".join(parts[0].split())
+        path_part = f"/{parts[1]}" if len(parts) > 1 else ""
+        return f"{scheme}{host_part}{path_part}"
+
+    # 2. Check for unsupported schemes (e.g. ftp://, mailto:) to preserve them for is_valid_url rejection
+    m = _OTHER_SCHEME_PATTERN.match(text)
+    if m and not (m.group(2) == ":" and text[m.end():m.end() + 1].isdigit()):
+        return text
+
+    # 3. No scheme present: strip decorative characters
+    text = text.lstrip(_DECORATIVE_CHARS).rstrip(_DECORATIVE_CHARS)
+    parts = text.split("/", 1)
+    host_part = "".join(parts[0].split())
+    path_part = f"/{parts[1]}" if len(parts) > 1 else ""
+
+    # Only prepend https:// if host looks like a domain, IP, or localhost
+    bare_host = host_part.split(":")[0].lower()
+    if "." in bare_host or bare_host in ("localhost", "127.0.0.1") or bare_host.startswith("["):
+        return f"https://{host_part}{path_part}"
+
+    return f"{host_part}{path_part}"
+
+
 def normalize_url(
     url: str,
     *,
@@ -532,5 +592,6 @@ __all__ = [
     "normalize_url",
     "parse_url",
     "resolve_url",
+    "sanitize_seed_url",
     "strip_fragment",
 ]

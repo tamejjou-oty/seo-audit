@@ -153,3 +153,48 @@ class InsecureImageRule(BaseRule):
                 )
 
         return findings
+
+
+class ImageMissingDimensionsRule(BaseRule):
+    """Flags pages containing images without explicit width and height attributes."""
+
+    code = "image_missing_dimensions"
+    name = "Images Missing Width or Height"
+    category = IssueCategory.IMAGES
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Images lack explicit 'width' and/or 'height' HTML attributes. Modern browsers require "
+        "dimensions to calculate aspect ratios and allocate layout space early, preventing Cumulative Layout Shift (CLS)."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None and meta.images:
+                missing_dim_images = [
+                    img for img in meta.images
+                    if not img.get("width") or not img.get("height")
+                ]
+                if missing_dim_images:
+                    count = len(missing_dim_images)
+                    sample_sources = [
+                        img.get("src") or img.get("raw_src") or "unknown"
+                        for img in missing_dim_images[:10]
+                    ]
+                    findings.append(
+                        Finding(
+                            code=self.code,
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=f"Page contains {count} image(s) missing width or height attributes (CLS risk)",
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={
+                                "missing_dimensions_count": count,
+                                "total_images": len(meta.images),
+                                "sample_images": sample_sources,
+                            },
+                        )
+                    )
+        return findings

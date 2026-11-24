@@ -266,3 +266,200 @@ class HttpErrorStatusRule(BaseRule):
                     )
                 )
         return findings
+
+
+class NofollowInternalLinkRule(BaseRule):
+    """Flags internal hyperlinks that specify nofollow or sponsored attributes."""
+
+    code = "internal_link_nofollow"
+    name = "Nofollow Internal Link"
+    category = IssueCategory.LINKS
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Internal hyperlink uses rel='nofollow' or rel='sponsored', which restricts internal "
+        "PageRank flow and signals search engines not to associate with the target internal page."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        seen: set[tuple[int, str]] = set()
+
+        for link in context.internal_links:
+            rel_str = (link.rel or "").lower()
+            is_restricted = (
+                link.is_nofollow
+                or link.is_sponsored
+                or "nofollow" in rel_str
+                or "sponsored" in rel_str
+            )
+            if not is_restricted:
+                continue
+
+            dedup_key = (link.source_page_id, link.url)
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+
+            source_page = context.pages_by_id.get(link.source_page_id)
+            source_url = source_page.url if source_page else link.url
+
+            findings.append(
+                Finding(
+                    code=self.code,
+                    category=self.category,
+                    severity=self.default_severity,
+                    message=f"Internal link to '{link.url}' contains restrictive rel attribute ('{link.rel}')",
+                    page_id=link.source_page_id,
+                    affected_url=source_url,
+                    details={
+                        "target_url": link.url,
+                        "rel": link.rel,
+                        "anchor_text": link.anchor_text,
+                        "raw_href": link.raw_href,
+                    },
+                )
+            )
+        return findings
+
+
+class OrphanPageRule(BaseRule):
+    """Flags internal crawled HTML pages that have no internal inlinks pointing to them."""
+
+    code = "orphan_page"
+    name = "Orphan Page"
+    category = IssueCategory.LINKS
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Internal HTML page has 0 internal inlinks pointing to it from other crawled pages, "
+        "relying solely on external links, redirects, or sitemaps for discovery."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        if not context.pages:
+            return findings
+
+        target_page_ids: set[int] = {
+            lk.target_page_id
+            for lk in context.internal_links
+            if lk.target_page_id is not None
+        }
+        target_urls: set[str] = {
+            lk.url.rstrip("/").lower()
+            for lk in context.internal_links
+            if lk.url
+        }
+
+        for page in context.html_pages:
+            if page.depth == 0:
+                continue
+
+            if not (page.success and page.status_code == 200 and not page.is_redirect):
+                continue
+
+            is_targeted = False
+            if page.id is not None and page.id in target_page_ids:
+                is_targeted = True
+            elif page.url.rstrip("/").lower() in target_urls:
+                is_targeted = True
+            elif page.final_url and page.final_url.rstrip("/").lower() in target_urls:
+                is_targeted = True
+
+            if not is_targeted:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page is an orphan with 0 internal inlinks discovered during crawl",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "depth": page.depth,
+                            "inlinks_count": 0,
+                            "status_code": page.status_code,
+                        },
+                    )
+                )
+        return findings
+
+
+class EmptyAnchorTextRule(BaseRule):
+    """Flags internal hyperlinks that have no anchor text or fallback image alt text."""
+
+    code = "empty_anchor_text"
+    name = "Empty Anchor Text"
+    category = IssueCategory.LINKS
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Internal hyperlink contains no descriptive anchor text or image alt text, "
+        "preventing search engines and assistive technologies from understanding the target page context."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        seen: set[tuple[int, str]] = set()
+
+        for link in context.internal_links:
+            anchor = (link.anchor_text or "").strip()
+            if anchor:
+                continue
+
+            dedup_key = (link.source_page_id, link.url)
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+
+            source_page = context.pages_by_id.get(link.source_page_id)
+            source_url = source_page.url if source_page else link.url
+
+            findings.append(
+                Finding(
+                    code=self.code,
+                    category=self.category,
+                    severity=self.default_severity,
+                    message=f"Internal link to '{link.url}' has empty or whitespace-only anchor text",
+                    page_id=link.source_page_id,
+                    affected_url=source_url,
+                    details={
+                        "target_url": link.url,
+                        "raw_href": link.raw_href,
+                        "rel": link.rel,
+                    },
+                )
+            )
+        return findings
+
+
+class TemporaryRedirectRule(BaseRule):
+    """Flags internal crawled pages that return HTTP 302 or 307 temporary redirects."""
+
+    code = "temporary_redirect"
+    name = "Temporary Redirect (302/307)"
+    category = IssueCategory.HTTP
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Page returns a temporary redirect (302 or 307) instead of a permanent 301 redirect. "
+        "Search engines do not transfer link equity or update indexed canonical URLs on temporary redirects."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.pages:
+            if page.status_code in (302, 307):
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page returns HTTP {page.status_code} temporary redirect to '{page.final_url}'",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "status_code": page.status_code,
+                            "final_url": page.final_url,
+                            "redirect_count": page.redirect_count,
+                        },
+                    )
+                )
+        return findings

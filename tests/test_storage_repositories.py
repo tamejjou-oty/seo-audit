@@ -282,6 +282,52 @@ def test_delete_project_cascades_to_audit_runs(db: DatabaseManager) -> None:
     assert p_repo.delete_project("fake-id") is False
 
 
+def test_delete_audit_run_cascades_to_crawl_data(db: DatabaseManager) -> None:
+    """Verifies that deleting an audit run removes it and its crawl data, leaving other runs intact."""
+    p_repo = ProjectRepository(db)
+    a_repo = AuditRunRepository(db)
+
+    proj = p_repo.create_project("Run Delete Test", "rundelete.com")
+    run1 = a_repo.create_audit_run(
+        project_id=proj.id,
+        seed_url="https://rundelete.com/1",
+        config=CrawlConfig(seed_url="https://rundelete.com/1"),
+    )
+    run2 = a_repo.create_audit_run(
+        project_id=proj.id,
+        seed_url="https://rundelete.com/2",
+        config=CrawlConfig(seed_url="https://rundelete.com/2"),
+    )
+
+    with db.transaction() as conn:
+        conn.execute(
+            "INSERT INTO pages (audit_run_id, url, final_url, status_code, crawled_at) VALUES (?, ?, ?, ?, ?);",
+            (run1.id, "https://rundelete.com/page1", "https://rundelete.com/page1", 200, "2026-11-23T00:00:00Z"),
+        )
+        conn.execute(
+            "INSERT INTO pages (audit_run_id, url, final_url, status_code, crawled_at) VALUES (?, ?, ?, ?, ?);",
+            (run2.id, "https://rundelete.com/page2", "https://rundelete.com/page2", 200, "2026-11-23T00:00:00Z"),
+        )
+
+    assert a_repo.get_audit_run_by_id(run1.id) is not None
+    assert a_repo.get_audit_run_by_id(run2.id) is not None
+
+    assert a_repo.delete_audit_run(run1.id) is True
+
+    assert a_repo.get_audit_run_by_id(run1.id) is None
+    assert a_repo.get_audit_run_by_id(run2.id) is not None
+    assert p_repo.get_project_by_id(proj.id) is not None
+
+    with db.get_connection() as conn:
+        r1_pages = conn.execute("SELECT COUNT(*) FROM pages WHERE audit_run_id = ?;", (run1.id,)).fetchone()[0]
+        r2_pages = conn.execute("SELECT COUNT(*) FROM pages WHERE audit_run_id = ?;", (run2.id,)).fetchone()[0]
+        assert r1_pages == 0
+        assert r2_pages == 1
+
+    assert a_repo.delete_audit_run("non-existent-id") is False
+    assert a_repo.delete_audit_run("") is False
+
+
 # =============================================================================
 # 3. AuditRunRepository Tests
 # =============================================================================
@@ -955,3 +1001,138 @@ def test_stage_b_legacy_audit_record_fallback(db: DatabaseManager) -> None:
     assert legacy_run.discovered_urls_count == 3
     assert legacy_run.total_discovered_urls == 3
     assert legacy_run.to_dict()["discovered_urls_count"] == 3
+
+
+def test_stage_b_ten_mandatory_regression_scenarios(db: DatabaseManager) -> None:
+    """Verifies all mandatory regression scenarios for count and completeness semantics."""
+    p_repo = ProjectRepository(db)
+    a_repo = AuditRunRepository(db)
+    proj = p_repo.create_project("Mandatory Scenarios Proj", "scenarios.com")
+    now = datetime.now(timezone.utc).isoformat()
+
+    def insert_raw_audit(aid: str, seed: str, stats_json: str, urls_json: str) -> None:
+        with db.get_connection() as conn:
+            conn.execute(
+                """
+                INSERT INTO audit_runs (
+                    id, project_id, seed_url, status, started_at, completed_at,
+                    config_json, stats_json, errors_json, discovered_urls_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                """,
+                (
+                    aid,
+                    proj.id,
+                    seed,
+                    "completed",
+                    now,
+                    now,
+                    json.dumps({"seed_url": seed}),
+                    stats_json,
+                    "[]",
+                    urls_json,
+                ),
+            )
+
+    urls_250 = [f"https://scenarios.com/u{i}" for i in range(250)]
+
+    # 1. Stats count 250; SQL array length 250
+    aid1 = str(uuid.uuid4())
+    insert_raw_audit(aid1, "https://scenarios.com/1", json.dumps({"pages_crawled": 50, "urls_discovered": 250}), json.dumps(urls_250))
+    run1 = a_repo.get_audit_run_by_id(aid1, include_discovered_urls=False)
+    assert run1 is not None
+    assert run1.total_discovered_urls == 250
+    assert run1.discovered_urls_complete is True
+    assert run1.to_dict()["discovered_urls_complete"] is True
+
+    # 2. Stats count 0; SQL array length 250
+    aid2 = str(uuid.uuid4())
+    insert_raw_audit(aid2, "https://scenarios.com/2", json.dumps({"pages_crawled": 50, "urls_discovered": 0}), json.dumps(urls_250))
+    run2 = a_repo.get_audit_run_by_id(aid2, include_discovered_urls=False)
+    assert run2 is not None
+    assert run2.total_discovered_urls == 250
+    assert run2.discovered_urls_complete is True
+    assert run2.to_dict()["discovered_urls_complete"] is True
+
+    # 3. Stats count missing; SQL array length 250
+    aid3 = str(uuid.uuid4())
+    insert_raw_audit(aid3, "https://scenarios.com/3", json.dumps({"pages_crawled": 50}), json.dumps(urls_250))
+    run3 = a_repo.get_audit_run_by_id(aid3, include_discovered_urls=False)
+    assert run3 is not None
+    assert run3.total_discovered_urls == 250
+    assert run3.discovered_urls_complete is True
+    assert run3.to_dict()["discovered_urls_complete"] is True
+
+    # 4. Stats count 250; SQL array length 0
+    aid4 = str(uuid.uuid4())
+    insert_raw_audit(aid4, "https://scenarios.com/4", json.dumps({"pages_crawled": 50, "urls_discovered": 250}), "[]")
+    run4 = a_repo.get_audit_run_by_id(aid4, include_discovered_urls=False)
+    assert run4 is not None
+    assert run4.total_discovered_urls == 250
+    assert run4.discovered_urls_complete is False
+    assert run4.to_dict()["discovered_urls_complete"] is False
+
+    # 5. Legacy record: stats count 100; complete SQL array length 250
+    aid5 = str(uuid.uuid4())
+    insert_raw_audit(aid5, "https://scenarios.com/5", json.dumps({"pages_crawled": 50, "urls_discovered": 100}), json.dumps(urls_250))
+    run5 = a_repo.get_audit_run_by_id(aid5, include_discovered_urls=False)
+    assert run5 is not None
+    assert run5.total_discovered_urls == 250
+    assert run5.discovered_urls_complete is True
+    assert run5.to_dict()["discovered_urls_complete"] is True
+
+    # 6. Stats count missing; full in-memory list length 250
+    cfg = CrawlConfig("https://scenarios.com/6")
+    run6 = AuditRun(
+        id=str(uuid.uuid4()), project_id=proj.id, seed_url="https://scenarios.com/6",
+        status=AuditStatus.COMPLETED, started_at=now, completed_at=now, config=cfg,
+        stats=CrawlStats(), discovered_urls_count=None, discovered_urls=urls_250,
+    )
+    assert run6.total_discovered_urls == 250
+    assert run6.discovered_urls_complete is True
+    assert run6.to_dict()["discovered_urls_complete"] is True
+
+    # 7. Modern sampled record: exact total 2500; stored sample length 1000; sampling metadata true
+    aid7 = str(uuid.uuid4())
+    urls_1000 = [f"https://scenarios.com/sample{i}" for i in range(1000)]
+    insert_raw_audit(
+        aid7,
+        "https://scenarios.com/7",
+        json.dumps({"pages_crawled": 100, "urls_discovered": 2500, "discovered_urls_sampled": True, "discovered_urls_sample_limit": 1000}),
+        json.dumps(urls_1000),
+    )
+    run7 = a_repo.get_audit_run_by_id(aid7, include_discovered_urls=False)
+    assert run7 is not None
+    assert run7.total_discovered_urls == 2500
+    assert run7.discovered_urls_complete is False
+    assert run7.to_dict()["discovered_urls_complete"] is False
+
+    # 8. Modern record with an absent/empty stored URL list but authoritative stats count 250
+    aid8 = str(uuid.uuid4())
+    insert_raw_audit(
+        aid8,
+        "https://scenarios.com/8",
+        json.dumps({"pages_crawled": 20, "urls_discovered": 250, "discovered_urls_sampled": False}),
+        "[]",
+    )
+    run8 = a_repo.get_audit_run_by_id(aid8, include_discovered_urls=False)
+    assert run8 is not None
+    assert run8.total_discovered_urls == 250
+    assert run8.discovered_urls_complete is False
+    assert run8.to_dict()["discovered_urls_complete"] is False
+
+    # 9. Metadata-only retrieval versus full-list retrieval must report the same persisted completeness and exact total
+    run7_full = a_repo.get_audit_run_by_id(aid7, include_discovered_urls=True)
+    assert run7_full is not None
+    assert run7_full.total_discovered_urls == run7.total_discovered_urls == 2500
+    assert run7_full.discovered_urls_complete == run7.discovered_urls_complete == False
+    assert run7_full.to_dict()["discovered_urls_complete"] == run7.to_dict()["discovered_urls_complete"] == False
+
+    run5_full = a_repo.get_audit_run_by_id(aid5, include_discovered_urls=True)
+    assert run5_full is not None
+    assert run5_full.total_discovered_urls == run5.total_discovered_urls == 250
+    assert run5_full.discovered_urls_complete == run5.discovered_urls_complete == True
+    assert run5_full.to_dict()["discovered_urls_complete"] == run5.to_dict()["discovered_urls_complete"] == True
+
+    # 10. to_dict() must expose the exact same contract for discovered_urls_complete across all cases
+    for r in [run1, run2, run3, run4, run5, run6, run7, run8, run7_full, run5_full]:
+        assert r.to_dict()["discovered_urls_complete"] == r.discovered_urls_complete

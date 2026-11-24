@@ -6,6 +6,8 @@ import io
 import json
 import threading
 import time
+import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 from unittest.mock import patch
@@ -3149,5 +3151,204 @@ def test_stage_b_desktop_bridge_audit_history_and_details_discovered_counts(
     assert small_details["discovered_urls_count"] == 25
     assert small_details["discovered_urls_complete"] is True
     assert "discovered_urls" not in small_details
+
+    # 4. Verify to_dict() and Desktop Bridge expose identical semantics across records
+    large_fetched = a_repo.get_audit_run_by_id(run.id, include_discovered_urls=False)
+    assert large_fetched is not None
+    assert run_details["discovered_urls_complete"] == large_fetched.to_dict()["discovered_urls_complete"] == False
+    assert run_details["discovered_urls_count"] == large_fetched.to_dict()["discovered_urls_count"] == 1200
+
+    small_fetched = a_repo.get_audit_run_by_id(small_run.id, include_discovered_urls=False)
+    assert small_fetched is not None
+    assert small_details["discovered_urls_complete"] == small_fetched.to_dict()["discovered_urls_complete"] == True
+    assert small_details["discovered_urls_count"] == small_fetched.to_dict()["discovered_urls_count"] == 25
+
+    # 5. Legacy record with stats count 100 and complete array 250 exposed identically
+    legacy_aid = str(uuid.uuid4())
+    legacy_urls = [f"https://stageb.com/leg/{i}" for i in range(250)]
+    now = datetime.now(timezone.utc).isoformat()
+    with db.get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO audit_runs (
+                id, project_id, seed_url, status, started_at, completed_at,
+                config_json, stats_json, errors_json, discovered_urls_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            (
+                legacy_aid,
+                proj.id,
+                "https://stageb.com/leg",
+                "completed",
+                now,
+                now,
+                json.dumps({"seed_url": "https://stageb.com/leg"}),
+                json.dumps({"pages_crawled": 50, "urls_discovered": 100}),
+                "[]",
+                json.dumps(legacy_urls),
+            ),
+        )
+
+    bridge.handle_command_line(
+        json.dumps({
+            "request_id": "req-details-legacy",
+            "action": "get_audit_details",
+            "audit_run_id": legacy_aid,
+        })
+    )
+    events = stream.get_events()
+    legacy_ack = next(e for e in events if e.get("request_id") == "req-details-legacy")
+    assert legacy_ack["status"] == "ok"
+    legacy_details = legacy_ack["data"]["audit_run"]
+    legacy_fetched = a_repo.get_audit_run_by_id(legacy_aid, include_discovered_urls=False)
+    assert legacy_fetched is not None
+    # Both bridge and model report 250 URLs and complete=True
+    assert legacy_details["discovered_urls_count"] == legacy_fetched.to_dict()["discovered_urls_count"] == 250
+    assert legacy_details["discovered_urls_complete"] == legacy_fetched.to_dict()["discovered_urls_complete"] == True
+
+
+def test_delete_project_action(
+    bridge_and_stream: tuple[DesktopBridge, MockStream],
+    test_db_path: str,
+) -> None:
+    bridge, stream = bridge_and_stream
+    bridge.handle_command_line(
+        json.dumps({"request_id": "req-init", "action": "init", "db_path": test_db_path})
+    )
+
+    assert bridge.db is not None
+    p_repo = ProjectRepository(bridge.db)
+    proj = p_repo.create_project(name="To Delete", domain="todelete.com")
+
+    # 1. Successful deletion
+    bridge.handle_command_line(
+        json.dumps({
+            "request_id": "req-del-1",
+            "action": "delete_project",
+            "project_id": proj.id,
+        })
+    )
+    events = stream.get_events()
+    del_ack = next(e for e in events if e.get("request_id") == "req-del-1")
+    assert del_ack["type"] == "ack"
+    assert del_ack["action"] == "delete_project"
+    assert del_ack["status"] == "ok"
+    assert del_ack["data"]["deleted"] is True
+    assert del_ack["data"]["project_id"] == proj.id
+    assert p_repo.get_project_by_id(proj.id) is None
+
+    # 2. Deleting already-deleted returns PROJECT_NOT_FOUND error
+    bridge.handle_command_line(
+        json.dumps({
+            "request_id": "req-del-2",
+            "action": "delete_project",
+            "project_id": proj.id,
+        })
+    )
+    events = stream.get_events()
+    not_found_err = next(e for e in events if e.get("request_id") == "req-del-2")
+    assert not_found_err["type"] == "error"
+    assert not_found_err["error_code"] == "PROJECT_NOT_FOUND"
+
+    # 3. Missing project_id returns MISSING_FIELD error
+    bridge.handle_command_line(
+        json.dumps({
+            "request_id": "req-del-3",
+            "action": "delete_project",
+            "project_id": "   ",
+        })
+    )
+    events = stream.get_events()
+    missing_err = next(e for e in events if e.get("request_id") == "req-del-3")
+    assert missing_err["type"] == "error"
+    assert missing_err["error_code"] == "MISSING_FIELD"
+
+
+def test_delete_audit_run_action(
+    bridge_and_stream: tuple[DesktopBridge, MockStream],
+    test_db_path: str,
+) -> None:
+    bridge, stream = bridge_and_stream
+    bridge.handle_command_line(
+        json.dumps({"request_id": "req-init", "action": "init", "db_path": test_db_path})
+    )
+
+    assert bridge.db is not None
+    p_repo = ProjectRepository(bridge.db)
+    a_repo = AuditRunRepository(bridge.db)
+    proj = p_repo.create_project(name="Run Parent", domain="runparent.com")
+    run1 = a_repo.create_audit_run(proj.id, "https://runparent.com/1", CrawlConfig(seed_url="https://runparent.com/1"))
+    run2 = a_repo.create_audit_run(proj.id, "https://runparent.com/2", CrawlConfig(seed_url="https://runparent.com/2"))
+
+    # 1. Successful deletion of run1
+    bridge.handle_command_line(
+        json.dumps({
+            "request_id": "req-del-run-1",
+            "action": "delete_audit_run",
+            "audit_run_id": run1.id,
+        })
+    )
+    events = stream.get_events()
+    del_ack = next(e for e in events if e.get("request_id") == "req-del-run-1")
+    assert del_ack["type"] == "ack"
+    assert del_ack["action"] == "delete_audit_run"
+    assert del_ack["status"] == "ok"
+    assert del_ack["data"]["deleted"] is True
+    assert del_ack["data"]["audit_run_id"] == run1.id
+
+    assert a_repo.get_audit_run_by_id(run1.id) is None
+    assert a_repo.get_audit_run_by_id(run2.id) is not None
+    assert p_repo.get_project_by_id(proj.id) is not None
+
+    # 2. Deleting already-deleted returns AUDIT_NOT_FOUND error
+    bridge.handle_command_line(
+        json.dumps({
+            "request_id": "req-del-run-2",
+            "action": "delete_audit_run",
+            "audit_run_id": run1.id,
+        })
+    )
+    events = stream.get_events()
+    not_found_err = next(e for e in events if e.get("request_id") == "req-del-run-2")
+    assert not_found_err["type"] == "error"
+    assert not_found_err["error_code"] == "AUDIT_NOT_FOUND"
+
+    # 3. Missing audit_run_id returns MISSING_FIELD error
+    bridge.handle_command_line(
+        json.dumps({
+            "request_id": "req-del-run-3",
+            "action": "delete_audit_run",
+            "audit_run_id": "",
+        })
+    )
+    events = stream.get_events()
+    missing_err = next(e for e in events if e.get("request_id") == "req-del-run-3")
+    assert missing_err["type"] == "error"
+    assert missing_err["error_code"] == "MISSING_FIELD"
+
+
+def test_pause_and_resume_audit(
+    bridge_and_stream: tuple[DesktopBridge, MockStream],
+    test_db_path: str,
+) -> None:
+    bridge, stream = bridge_and_stream
+    bridge.handle_command_line(
+        json.dumps({"request_id": "req-init", "action": "init", "db_path": test_db_path})
+    )
+
+    # 1. Pause and resume without active audit return NO_ACTIVE_AUDIT
+    bridge.handle_command_line(json.dumps({"request_id": "req-p1", "action": "pause_audit"}))
+    events = stream.get_events()
+    err = next(e for e in events if e.get("request_id") == "req-p1")
+    assert err["type"] == "error"
+    assert err["error_code"] == "NO_ACTIVE_AUDIT"
+
+    bridge.handle_command_line(json.dumps({"request_id": "req-r1", "action": "resume_audit"}))
+    events = stream.get_events()
+    err2 = next(e for e in events if e.get("request_id") == "req-r1")
+    assert err2["type"] == "error"
+    assert err2["error_code"] == "NO_ACTIVE_AUDIT"
+
+
 
 

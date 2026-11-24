@@ -1,7 +1,16 @@
 import { useState } from 'react';
+import {
+  exportData as defaultExportData,
+  openExportFile as defaultOpenExportFile,
+} from '../../api/engine.ts';
 import type {
   AuditRunDetailsData,
   AuditRunSummary,
+  ExportDataAck,
+  ExportDataOptions,
+  ExportDataResult,
+  ExportDatasetType,
+  ExportFileFormat,
   GetAuditDetailsAck,
   GetPageDetailsAck,
   ListAuditRunsAck,
@@ -58,6 +67,10 @@ export interface SiteAuditWorkspaceComponentProps {
   initialAuditRunId?: string | null;
   initialProjectId?: string | null;
   onNavigateToOverview?: () => void;
+  exportData?: (options: ExportDataOptions) => Promise<ExportDataAck>;
+  openExportFile?: (path: string) => Promise<void>;
+  onSelectProject?: (projectId: string | null) => void;
+  onDeleteAuditRun?: (auditRunId: string) => Promise<void>;
 }
 
 export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
@@ -96,7 +109,14 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
     initialAuditRunId = null,
     initialProjectId = null,
     onNavigateToOverview,
+    exportData: propExportData,
+    openExportFile: propOpenExportFile,
+    onSelectProject,
+    onDeleteAuditRun,
   } = props;
+
+  const exportDataFn = propExportData ?? defaultExportData;
+  const openExportFileFn = propOpenExportFile ?? defaultOpenExportFile;
 
   // Selected project filter for the audit dropdown
   const [projectFilterId, setProjectFilterId] = useState<string>(initialProjectId ?? '');
@@ -105,6 +125,14 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
     setPrevInitialProjectId(initialProjectId);
     setProjectFilterId(initialProjectId ?? '');
   }
+
+  // Deletion confirmation state
+  const [confirmDeleteRun, setConfirmDeleteRun] = useState<AuditRunSummary | null>(null);
+  const [isDeletingRun, setIsDeletingRun] = useState<boolean>(false);
+  const [deleteRunError, setDeleteRunError] = useState<string | null>(null);
+
+  // Screaming Frog Quick Filter State
+  const [pageQuickFilter, setPageQuickFilter] = useState<'all' | 'html' | '2xx' | '3xx' | '4xx' | '5xx'>('all');
 
   const workspaceProps: UseSiteAuditWorkspaceProps = {
     auditRuns,
@@ -269,6 +297,88 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
     return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   }
 
+  // Export Modal State
+  const [isExportModalOpen, setIsExportModalOpen] = useState<boolean>(false);
+  const [exportDatasetType, setExportDatasetType] = useState<ExportDatasetType>('pages');
+  const [exportFormatChoice, setExportFormatChoice] = useState<ExportFileFormat>('csv');
+  const [exportScopeChoice, setExportScopeChoice] = useState<'filtered' | 'all'>('filtered');
+  const [exportCustomPath, setExportCustomPath] = useState<string>('');
+  const [isExporting, setIsExporting] = useState<boolean>(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportSuccessResult, setExportSuccessResult] = useState<ExportDataResult | null>(null);
+
+  function extractDomain(urlOrSeed: string): string {
+    try {
+      const u = new URL(urlOrSeed.startsWith('http') ? urlOrSeed : `https://${urlOrSeed}`);
+      return u.hostname.replace(/[^a-zA-Z0-9.-]/g, '_');
+    } catch {
+      return 'site';
+    }
+  }
+
+  function openExportDialog(type: ExportDatasetType) {
+    setExportDatasetType(type);
+    setExportFormatChoice('csv');
+    setExportScopeChoice('filtered');
+    setExportError(null);
+    setExportSuccessResult(null);
+
+    const domain = selectedAuditRun?.seed_url ? extractDomain(selectedAuditRun.seed_url) : 'site';
+    const nowStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    const shortId = selectedAuditRunId ? selectedAuditRunId.slice(0, 8) : 'export';
+    const defaultFilename = `exports/seo_${type}_${domain}_${nowStr}_${shortId}.csv`;
+    setExportCustomPath(defaultFilename);
+    setIsExportModalOpen(true);
+  }
+
+  async function handleExecuteExport() {
+    if (!selectedAuditRunId) return;
+
+    setIsExporting(true);
+    setExportError(null);
+    setExportSuccessResult(null);
+
+    try {
+      let filters: Record<string, unknown> | undefined = undefined;
+
+      if (exportScopeChoice === 'filtered') {
+        if (exportDatasetType === 'pages') {
+          filters = {};
+          if (searchQuery.trim()) filters.search = searchQuery.trim();
+          if (statusCodeFilter !== undefined) filters.status_code = statusCodeFilter;
+        } else if (exportDatasetType === 'links') {
+          filters = {};
+          if (linksSearchQuery.trim()) filters.search = linksSearchQuery.trim();
+          if (linksIsInternalFilter !== undefined) filters.is_internal = linksIsInternalFilter;
+          if (linksIsNofollowFilter !== undefined) filters.is_nofollow = linksIsNofollowFilter;
+          if (linksIsSponsoredFilter !== undefined) filters.is_sponsored = linksIsSponsoredFilter;
+          if (linksIsUgcFilter !== undefined) filters.is_ugc = linksIsUgcFilter;
+          if (linksSourcePageIdFilter !== undefined) filters.source_page_id = linksSourcePageIdFilter;
+          if (linksTargetPageIdFilter !== undefined) filters.target_page_id = linksTargetPageIdFilter;
+        } else if (exportDatasetType === 'issues') {
+          filters = {};
+          if (categoryFilter && categoryFilter !== 'all') filters.category = categoryFilter;
+          if (severityFilter && severityFilter !== 'all') filters.severity = severityFilter;
+        }
+      }
+
+      const ack = await exportDataFn({
+        auditRunId: selectedAuditRunId,
+        datasetType: exportDatasetType,
+        fileFormat: exportFormatChoice,
+        outputPath: exportCustomPath.trim() || undefined,
+        filters,
+      });
+
+      setExportSuccessResult(ack.data);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setExportError(msg);
+    } finally {
+      setIsExporting(false);
+    }
+  }
+
   // Handle empty state when no audits exist in database
   if (auditRuns.length === 0) {
     return (
@@ -312,7 +422,13 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
             <select
               className="filter-select"
               value={projectFilterId}
-              onChange={(e) => setProjectFilterId(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                setProjectFilterId(val);
+                if (onSelectProject) {
+                  onSelectProject(val || null);
+                }
+              }}
               title="Filter audit runs by project"
             >
               <option value="">All Projects</option>
@@ -352,6 +468,20 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
             </select>
           )}
 
+          {selectedAuditRun && onDeleteAuditRun && (
+            <button
+              className="btn-sm btn-secondary delete-audit-btn"
+              title="Delete this audit run"
+              onClick={() => {
+                setDeleteRunError(null);
+                setConfirmDeleteRun(selectedAuditRun);
+              }}
+              style={{ color: '#f87171' }}
+            >
+              🗑 Delete Run
+            </button>
+          )}
+
           <button
             className="icon-button"
             title="Refresh current audit data"
@@ -371,7 +501,15 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
             This project does not have any recorded audit runs yet. You can view all projects or start a new crawl from the Overview page.
           </p>
           <div style={{ display: 'flex', gap: '10px', justifyContent: 'center' }}>
-            <button className="btn-secondary" onClick={() => setProjectFilterId('')}>
+            <button
+              className="btn-secondary"
+              onClick={() => {
+                setProjectFilterId('');
+                if (onSelectProject) {
+                  onSelectProject(null);
+                }
+              }}
+            >
               View All Projects
             </button>
             {onNavigateToOverview && (
@@ -719,10 +857,20 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
                 <option value="images">Images</option>
                 <option value="links">Links</option>
                 <option value="http">Status Codes & HTTP</option>
+                <option value="security">Security</option>
+                <option value="social">Social & Metadata</option>
               </select>
             </div>
 
             <div className="site-audit-toolbar-right">
+              <button
+                className="btn-sm btn-secondary"
+                onClick={() => openExportDialog('issues')}
+                title="Export diagnostic issues to CSV or TSV"
+                disabled={!selectedAuditRunId || isLoadingIssues}
+              >
+                ⤓ Export
+              </button>
               <span className="project-count-pill">
                 {totalIssuesCount} {totalIssuesCount === 1 ? 'Issue' : 'Issues'}
               </span>
@@ -926,10 +1074,42 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
             </div>
 
             <div className="site-audit-toolbar-right">
+              <button
+                className="btn-sm btn-secondary"
+                onClick={() => openExportDialog('pages')}
+                title="Export crawled pages to CSV or TSV"
+                disabled={!selectedAuditRunId || isLoadingPages}
+              >
+                ⤓ Export
+              </button>
               <span className="project-count-pill">
                 {totalPagesCount} {totalPagesCount === 1 ? 'Page' : 'Pages'}
               </span>
             </div>
+          </div>
+
+          {/* Screaming Frog Quick Filter Pills */}
+          <div className="site-audit-quick-filters" style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+            <span style={{ fontSize: '12px', color: 'var(--text-muted)', marginRight: '4px' }}>
+              Quick Filters:
+            </span>
+            {([
+              { id: 'all', label: 'All Pages' },
+              { id: 'html', label: 'HTML Only' },
+              { id: '2xx', label: '2xx Success' },
+              { id: '3xx', label: '3xx Redirection' },
+              { id: '4xx', label: '4xx Client Error' },
+              { id: '5xx', label: '5xx Server Error' },
+            ] as const).map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                className={`quick-filter-pill ${pageQuickFilter === pill.id ? 'active' : ''}`}
+                onClick={() => setPageQuickFilter(pill.id)}
+              >
+                {pill.label}
+              </button>
+            ))}
           </div>
 
           {/* Table Container */}
@@ -982,7 +1162,14 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
                   </tr>
                 </thead>
                 <tbody>
-                  {pagesData.pages.map((page) => (
+                  {(pagesData.pages.filter((p) => {
+                    if (pageQuickFilter === 'html') return p.is_html;
+                    if (pageQuickFilter === '2xx') return p.status_code != null && p.status_code >= 200 && p.status_code < 300;
+                    if (pageQuickFilter === '3xx') return p.is_redirect || (p.status_code != null && p.status_code >= 300 && p.status_code < 400);
+                    if (pageQuickFilter === '4xx') return p.status_code != null && p.status_code >= 400 && p.status_code < 500;
+                    if (pageQuickFilter === '5xx') return p.status_code != null && p.status_code >= 500;
+                    return true;
+                  })).map((page) => (
                     <tr key={page.id ?? page.url}>
                       <td style={{ color: 'var(--text-muted)', fontFamily: 'ui-monospace, monospace' }}>
                         {page.id !== null ? `#${page.id}` : '—'}
@@ -1242,6 +1429,14 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
             </div>
 
             <div className="site-audit-toolbar-right">
+              <button
+                className="btn-sm btn-secondary"
+                onClick={() => openExportDialog('links')}
+                title="Export discovered links to CSV or TSV"
+                disabled={!selectedAuditRunId || isLoadingLinks}
+              >
+                ⤓ Export
+              </button>
               <span className="project-count-pill">
                 {totalLinksCount} {totalLinksCount === 1 ? 'Link' : 'Links'}
               </span>
@@ -1804,6 +1999,355 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
                   )}
                 </>
               ) : null}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* --------------------------------------------------------------------
+          Dataset Export Modal Dialog
+          -------------------------------------------------------------------- */}
+      {isExportModalOpen && (
+        <div className="modal-overlay" onClick={() => !isExporting && setIsExportModalOpen(false)}>
+          <div
+            className="modal-dialog site-audit-export-dialog"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            style={{ maxWidth: '580px' }}
+          >
+            <div className="modal-header">
+              <div>
+                <h3>
+                  Export{' '}
+                  {exportDatasetType === 'pages'
+                    ? 'Crawled Pages'
+                    : exportDatasetType === 'links'
+                    ? 'Discovered Links'
+                    : 'SEO Diagnostic Issues'}
+                </h3>
+                <span className="site-audit-modal-subtitle">
+                  Audit: {selectedAuditRunId}
+                </span>
+              </div>
+              <button
+                className="modal-close-button"
+                onClick={() => !isExporting && setIsExportModalOpen(false)}
+                title="Close"
+                disabled={isExporting}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              {exportSuccessResult ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', padding: '10px 0' }}>
+                  <div
+                    style={{
+                      padding: '16px',
+                      backgroundColor: 'rgba(34, 197, 94, 0.12)',
+                      border: '1px solid var(--success, #22c55e)',
+                      borderRadius: '8px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        color: 'var(--success, #22c55e)',
+                        fontWeight: 600,
+                      }}
+                    >
+                      <span style={{ fontSize: '18px' }}>✓</span>
+                      <span>Export Completed Successfully!</span>
+                    </div>
+                    <div style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
+                      Exported <strong>{exportSuccessResult.row_count}</strong> {exportSuccessResult.dataset_type} records (
+                      {formatBytes(exportSuccessResult.file_size_bytes)}).
+                    </div>
+                    <div
+                      style={{
+                        fontSize: '12px',
+                        fontFamily: 'ui-monospace, monospace',
+                        backgroundColor: 'rgba(0,0,0,0.3)',
+                        padding: '8px 10px',
+                        borderRadius: '4px',
+                        wordBreak: 'break-all',
+                      }}
+                    >
+                      {exportSuccessResult.file_path}
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '6px' }}>
+                    <button
+                      className="btn-primary"
+                      onClick={() => void openExportFileFn(exportSuccessResult.file_path)}
+                      title="Open exported spreadsheet in default system application"
+                    >
+                      Open File ↗
+                    </button>
+                    <button
+                      className="btn-secondary"
+                      onClick={() => setIsExportModalOpen(false)}
+                    >
+                      Done
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  {exportError && (
+                    <div className="notice error">
+                      <span>⚠ Export failed: {exportError}</span>
+                    </div>
+                  )}
+
+                  {/* Format Selection */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                      File Format:
+                    </label>
+                    <div style={{ display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '13px' }}>
+                        <input
+                          type="radio"
+                          name="exportFormat"
+                          value="csv"
+                          checked={exportFormatChoice === 'csv'}
+                          onChange={() => {
+                            setExportFormatChoice('csv');
+                            setExportCustomPath((prev) => prev.replace(/\.(csv|tsv|json|xlsx|html)$/i, '.csv'));
+                          }}
+                          disabled={isExporting}
+                        />
+                        CSV (Comma-separated)
+                      </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '13px' }}>
+                        <input
+                          type="radio"
+                          name="exportFormat"
+                          value="tsv"
+                          checked={exportFormatChoice === 'tsv'}
+                          onChange={() => {
+                            setExportFormatChoice('tsv');
+                            setExportCustomPath((prev) => prev.replace(/\.(csv|tsv|json|xlsx|html)$/i, '.tsv'));
+                          }}
+                          disabled={isExporting}
+                        />
+                        TSV (Tab-separated)
+                      </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '13px' }}>
+                        <input
+                          type="radio"
+                          name="exportFormat"
+                          value="xlsx"
+                          checked={exportFormatChoice === 'xlsx'}
+                          onChange={() => {
+                            setExportFormatChoice('xlsx');
+                            setExportCustomPath((prev) => prev.replace(/\.(csv|tsv|json|xlsx|html)$/i, '.xlsx'));
+                          }}
+                          disabled={isExporting}
+                        />
+                        Excel (.xlsx)
+                      </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '13px' }}>
+                        <input
+                          type="radio"
+                          name="exportFormat"
+                          value="json"
+                          checked={exportFormatChoice === 'json'}
+                          onChange={() => {
+                            setExportFormatChoice('json');
+                            setExportCustomPath((prev) => prev.replace(/\.(csv|tsv|json|xlsx|html)$/i, '.json'));
+                          }}
+                          disabled={isExporting}
+                        />
+                        JSON
+                      </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '13px' }}>
+                        <input
+                          type="radio"
+                          name="exportFormat"
+                          value="html"
+                          checked={exportFormatChoice === 'html'}
+                          onChange={() => {
+                            setExportFormatChoice('html');
+                            setExportCustomPath((prev) => prev.replace(/\.(csv|tsv|json|xlsx|html)$/i, '.html'));
+                          }}
+                          disabled={isExporting}
+                        />
+                        Interactive HTML
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* Scope Selection */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                      Export Scope:
+                    </label>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '13px' }}>
+                        <input
+                          type="radio"
+                          name="exportScope"
+                          value="filtered"
+                          checked={exportScopeChoice === 'filtered'}
+                          onChange={() => setExportScopeChoice('filtered')}
+                          disabled={isExporting}
+                        />
+                        <span>
+                          Current Filtered Records (
+                          {exportDatasetType === 'pages'
+                            ? `${totalPagesCount} pages`
+                            : exportDatasetType === 'links'
+                            ? `${totalLinksCount} links`
+                            : `${totalIssuesCount} issues`}
+                          )
+                        </span>
+                      </label>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '6px', cursor: 'pointer', fontSize: '13px' }}>
+                        <input
+                          type="radio"
+                          name="exportScope"
+                          value="all"
+                          checked={exportScopeChoice === 'all'}
+                          onChange={() => setExportScopeChoice('all')}
+                          disabled={isExporting}
+                        />
+                        <span>All Records in Audit Run (Unfiltered)</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* File Save Location */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                      Save Destination / File Name:
+                    </label>
+                    <input
+                      type="text"
+                      className="site-audit-input"
+                      value={exportCustomPath}
+                      onChange={(e) => setExportCustomPath(e.target.value)}
+                      placeholder="e.g. exports/seo_pages.csv"
+                      disabled={isExporting}
+                      style={{
+                        padding: '8px 12px',
+                        borderRadius: '6px',
+                        border: '1px solid var(--border-subtle)',
+                        backgroundColor: 'rgba(0,0,0,0.2)',
+                        color: 'var(--text-primary)',
+                        fontFamily: 'ui-monospace, monospace',
+                        fontSize: '12.5px',
+                        width: '100%',
+                        boxSizing: 'border-box',
+                      }}
+                    />
+                    <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                      Relative paths will be created inside the application workspace under exports/.
+                    </span>
+                  </div>
+
+                  {/* Footer Actions */}
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '10px' }}>
+                    <button
+                      className="btn-secondary"
+                      onClick={() => setIsExportModalOpen(false)}
+                      disabled={isExporting}
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      className="btn-primary"
+                      onClick={() => void handleExecuteExport()}
+                      disabled={isExporting}
+                    >
+                      {isExporting ? 'Exporting Dataset...' : 'Export Complete Dataset'}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* --------------------------------------------------------------------
+          Delete Audit Run Confirmation Modal
+          -------------------------------------------------------------------- */}
+      {confirmDeleteRun && (
+        <div className="modal-overlay" onClick={() => !isDeletingRun && setConfirmDeleteRun(null)}>
+          <div
+            className="modal-dialog"
+            style={{ maxWidth: '480px' }}
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="modal-header">
+              <h3 style={{ color: '#f87171' }}>Delete Audit Run</h3>
+              <button
+                className="modal-close-button"
+                disabled={isDeletingRun}
+                onClick={() => setConfirmDeleteRun(null)}
+              >
+                ✕
+              </button>
+            </div>
+            <div className="modal-body" style={{ gap: '14px' }}>
+              <p style={{ margin: 0, color: 'var(--text-primary)' }}>
+                Are you sure you want to permanently delete the audit run for{' '}
+                <strong>{confirmDeleteRun.seed_url}</strong> started on {formatDate(confirmDeleteRun.started_at)}?
+              </p>
+              <div className="notice error" style={{ margin: 0, fontSize: '12px' }}>
+                ⚠ All crawl records ({confirmDeleteRun.pages_crawled ?? 0} pages), issues, links, and SEO metadata for this audit run will be permanently erased from SQLite.
+              </div>
+              {deleteRunError && <div className="notice error">⚠ {deleteRunError}</div>}
+            </div>
+            <div
+              className="modal-footer"
+              style={{
+                display: 'flex',
+                gap: '10px',
+                justifyContent: 'flex-end',
+                padding: '16px 24px',
+                borderTop: '1px solid var(--border-subtle)',
+              }}
+            >
+              <button
+                className="btn-secondary"
+                disabled={isDeletingRun}
+                onClick={() => setConfirmDeleteRun(null)}
+              >
+                Cancel
+              </button>
+              <button
+                className="btn-danger"
+                disabled={isDeletingRun}
+                onClick={async () => {
+                  if (!onDeleteAuditRun) return;
+                  try {
+                    setIsDeletingRun(true);
+                    setDeleteRunError(null);
+                    await onDeleteAuditRun(confirmDeleteRun.id);
+                    setConfirmDeleteRun(null);
+                  } catch (err: unknown) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    setDeleteRunError(msg);
+                  } finally {
+                    setIsDeletingRun(false);
+                  }
+                }}
+              >
+                {isDeletingRun ? 'Deleting Run...' : 'Confirm Delete'}
+              </button>
             </div>
           </div>
         </div>

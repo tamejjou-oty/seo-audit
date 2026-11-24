@@ -38,6 +38,8 @@ class IssueCategory(StrEnum):
     IMAGES = "images"
     LINKS = "links"
     HTTP = "http"
+    SECURITY = "security"
+    SOCIAL = "social"
 
 
 @dataclass(slots=True)
