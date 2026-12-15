@@ -578,9 +578,86 @@ def parse_url(url: str) -> URLComponents | None:
     )
 
 
+TRACKING_QUERY_PARAMS: Final[frozenset[str]] = frozenset({
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "utm_id",
+    "fbclid",
+    "gclid",
+    "gclsrc",
+    "dclid",
+    "msclkid",
+    "yclid",
+    "mc_eid",
+    "mc_cid",
+    "_ga",
+    "_gl",
+    "_hsenc",
+    "_hsmi",
+    "hsctatracking",
+    "sessionid",
+    "phpsessid",
+    "jsessionid",
+})
+
+
+def strip_tracking_params(url: str) -> str:
+    """Strip marketing and analytics tracking query parameters from a URL."""
+    cleaned = clean_query_parameters(url, TRACKING_QUERY_PARAMS, case_sensitive=False)
+    return cleaned if cleaned is not None else url
+
+
+def is_url_trap(
+    url: str,
+    *,
+    max_repeated_segments: int = 3,
+    max_path_depth: int = 12,
+) -> bool:
+    """Detect if a URL exhibits characteristics of an endless crawling loop or trap.
+
+    Checks:
+    1. Path depth exceeding safety limit (e.g. > 12 subdirectories).
+    2. Any directory segment repeating >= max_repeated_segments times.
+    3. Alternating or consecutive looping segments (e.g. /a/b/a/b/ or /x/x/x/).
+    """
+    if not isinstance(url, str):
+        return True
+    try:
+        parsed = urllib.parse.urlsplit(url.strip())
+        path = parsed.path.strip("/")
+        if not path:
+            return False
+
+        segments = [s.lower() for s in path.split("/") if s]
+        if len(segments) > max_path_depth:
+            return True
+
+        # Check frequency of individual segments
+        counts: dict[str, int] = {}
+        for s in segments:
+            counts[s] = counts.get(s, 0) + 1
+            if counts[s] >= max_repeated_segments:
+                return True
+
+        # Check for consecutive or 2-cycle repetition
+        for i in range(len(segments) - 1):
+            if segments[i] == segments[i + 1]:
+                return True
+            if i + 3 < len(segments) and segments[i : i + 2] == segments[i + 2 : i + 4]:
+                return True
+
+        return False
+    except Exception:
+        return True
+
+
 __all__ = [
     "ALLOWED_SCHEMES",
     "DEFAULT_PORTS",
+    "TRACKING_QUERY_PARAMS",
     "URLComponents",
     "clean_query_parameters",
     "get_hostname",
@@ -588,10 +665,12 @@ __all__ = [
     "is_http_url",
     "is_internal_url",
     "is_same_domain",
+    "is_url_trap",
     "is_valid_url",
     "normalize_url",
     "parse_url",
     "resolve_url",
     "sanitize_seed_url",
     "strip_fragment",
+    "strip_tracking_params",
 ]

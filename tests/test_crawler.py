@@ -490,6 +490,29 @@ class TestCrawlerLimits:
         assert result.status == CrawlStatus.MAX_PAGES_REACHED
         assert len(result.pages) == 1
 
+    def test_unlimited_pages_crawls_entire_queue(self) -> None:
+        seed = "https://example.com/"
+        responses = {
+            seed: (
+                200,
+                {"Content-Type": "text/html"},
+                html_page("Home", ["/p1", "/p2", "/p3"]),
+            ),
+            "https://example.com/p1": (200, {"Content-Type": "text/html"}, html_page("P1")),
+            "https://example.com/p2": (200, {"Content-Type": "text/html"}, html_page("P2")),
+            "https://example.com/p3": (200, {"Content-Type": "text/html"}, html_page("P3")),
+            "https://example.com/robots.txt": (404, {}, b""),
+        }
+        client = make_mock_client(responses)
+        config = CrawlConfig(seed_url=seed, max_pages=0, unlimited_pages=True, concurrency=1)
+        crawler = Crawler(config, http_client=client)
+
+        result = crawler.run()
+
+        assert result.status == CrawlStatus.COMPLETED
+        assert len(result.pages) == 4
+        assert result.stats.pages_crawled == 4
+
     def test_max_depth_threshold(self) -> None:
         # seed(0) -> d1(1) -> d2(2) -> d3(3)
         seed = "https://example.com/"

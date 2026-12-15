@@ -2209,6 +2209,35 @@ def test_list_issues_filters_category_severity_page(
     assert ev_none["data"]["total"] == 0
     assert ev_none["data"]["issues"] == []
 
+    # 6. "all" and empty string filters behave as unfiltered (return all 4 issues)
+    bridge.handle_command_line(
+        json.dumps({
+            "request_id": "f-all",
+            "action": "list_issues",
+            "audit_run_id": audit.id,
+            "category": "all",
+            "severity": "ALL",
+        })
+    )
+    events = stream.get_events()
+    ev_all = next(e for e in events if e.get("request_id") == "f-all")
+    assert ev_all["data"]["total"] == 4
+    assert len(ev_all["data"]["issues"]) == 4
+
+    bridge.handle_command_line(
+        json.dumps({
+            "request_id": "f-empty-str",
+            "action": "list_issues",
+            "audit_run_id": audit.id,
+            "category": "  ",
+            "severity": "",
+        })
+    )
+    events = stream.get_events()
+    ev_empty = next(e for e in events if e.get("request_id") == "f-empty-str")
+    assert ev_empty["data"]["total"] == 4
+    assert len(ev_empty["data"]["issues"]) == 4
+
 
 def test_list_issues_validation_and_errors(
     bridge_and_stream: tuple[DesktopBridge, MockStream],
@@ -3348,6 +3377,160 @@ def test_pause_and_resume_audit(
     err2 = next(e for e in events if e.get("request_id") == "req-r1")
     assert err2["type"] == "error"
     assert err2["error_code"] == "NO_ACTIVE_AUDIT"
+
+
+def test_ipc_start_audit_immediate_ack_and_state(
+    bridge_and_stream: tuple[DesktopBridge, MockStream],
+    test_db_path: str,
+) -> None:
+    bridge, stream = bridge_and_stream
+    bridge.handle_command_line(
+        json.dumps({"request_id": "req-init", "action": "init", "db_path": test_db_path})
+    )
+
+    from unittest.mock import patch
+    from engine.crawler.crawler import CrawlConfig, CrawlResult, CrawlStatus, CrawlStats
+
+    cfg = CrawlConfig(seed_url="https://example.com")
+    mock_result = CrawlResult(
+        config=cfg,
+        status=CrawlStatus.COMPLETED,
+        stats=CrawlStats(pages_crawled=1),
+        pages=[],
+        discovered_urls={"https://example.com"},
+        errors=[],
+    )
+
+    with patch("engine.desktop_bridge.run_audit", return_value=("audit-mock-1", mock_result)):
+        with patch("engine.desktop_bridge.AnalysisEngine"):
+            bridge.handle_command_line(
+                json.dumps({
+                    "request_id": "req-start-imm",
+                    "action": "start_audit",
+                    "seed_url": "https://example.com",
+                })
+            )
+
+        events = stream.get_events()
+        # Verify immediate ACK was emitted with status 'starting'
+        start_ack = next(e for e in events if e.get("request_id") == "req-start-imm" and e.get("type") == "ack")
+        assert start_ack["action"] == "start_audit"
+        assert start_ack["status"] == "starting"
+
+        # Wait for worker thread to exit
+        if bridge._active_worker:
+            bridge._active_worker.join(timeout=2.0)
+
+
+def test_ipc_start_audit_reclaims_dead_worker(
+    bridge_and_stream: tuple[DesktopBridge, MockStream],
+    test_db_path: str,
+) -> None:
+    import threading
+    bridge, stream = bridge_and_stream
+    bridge.handle_command_line(
+        json.dumps({"request_id": "req-init", "action": "init", "db_path": test_db_path})
+    )
+
+    # Simulate a dead worker thread that already finished
+    dead_worker = threading.Thread(target=lambda: None)
+    dead_worker.start()
+    dead_worker.join()
+
+    with bridge._state_lock:
+        bridge._active_worker = dead_worker
+        bridge._active_audit_id = "old-dead-audit"
+
+    from unittest.mock import patch
+    from engine.crawler.crawler import CrawlConfig, CrawlResult, CrawlStatus, CrawlStats
+    cfg = CrawlConfig(seed_url="https://new-example.com")
+    mock_result = CrawlResult(
+        config=cfg,
+        status=CrawlStatus.COMPLETED,
+        stats=CrawlStats(pages_crawled=1),
+        pages=[],
+        discovered_urls={"https://new-example.com"},
+        errors=[],
+    )
+
+    with patch("engine.desktop_bridge.run_audit", return_value=("audit-new-1", mock_result)):
+        with patch("engine.desktop_bridge.AnalysisEngine"):
+            bridge.handle_command_line(
+                json.dumps({
+                    "request_id": "req-start-reclaim",
+                    "action": "start_audit",
+                    "seed_url": "https://new-example.com",
+                })
+            )
+
+        events = stream.get_events()
+        reclaim_ack = next(e for e in events if e.get("request_id") == "req-start-reclaim" and e.get("type") == "ack")
+        assert reclaim_ack["action"] == "start_audit"
+        assert reclaim_ack["status"] == "starting"
+
+        if bridge._active_worker:
+            bridge._active_worker.join(timeout=2.0)
+
+
+def test_ipc_stdout_purity(
+    bridge_and_stream: tuple[DesktopBridge, MockStream],
+    test_db_path: str,
+) -> None:
+    bridge, stream = bridge_and_stream
+
+    # Send multiple diverse commands
+    bridge.handle_command_line(
+        json.dumps({"request_id": "req-purity-1", "action": "init", "db_path": test_db_path})
+    )
+    bridge.handle_command_line(
+        json.dumps({"request_id": "req-purity-2", "action": "get_system_status"})
+    )
+    bridge.handle_command_line(
+        json.dumps({"request_id": "req-purity-3", "action": "list_projects"})
+    )
+    bridge.handle_command_line(
+        json.dumps({"request_id": "req-purity-4", "action": "list_audit_runs"})
+    )
+
+    with stream._lock:
+        raw_output = "".join(stream._lines)
+    lines = [line.strip() for line in raw_output.splitlines() if line.strip()]
+    assert len(lines) >= 4
+
+    # Every single line must strictly be valid JSON
+    for line in lines:
+        parsed = json.loads(line)
+        assert isinstance(parsed, dict)
+        assert "type" in parsed
+
+
+def test_ipc_structured_logging(
+    bridge_and_stream: tuple[DesktopBridge, MockStream],
+    test_db_path: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    bridge, stream = bridge_and_stream
+    import logging
+    caplog.set_level(logging.INFO, logger="desktop_bridge")
+
+    bridge.handle_command_line(
+        json.dumps({"request_id": "req-log-1", "action": "init", "db_path": test_db_path})
+    )
+    bridge.handle_command_line(
+        json.dumps({"request_id": "req-log-2", "action": "get_system_status"})
+    )
+    bridge.handle_command_line(
+        json.dumps({"request_id": "req-log-3", "action": "unknown_test_action"})
+    )
+
+    # Check for [IPC] structured log tags
+    log_records = caplog.text
+    assert "[IPC] [PY_RECV] action=init request_id=req-log-1" in log_records
+    assert "[IPC] [PY_RECV] action=get_system_status request_id=req-log-2" in log_records
+    assert "[IPC] [PY_ACK] action=get_system_status request_id=req-log-2 status=ok" in log_records
+    assert "[IPC] [PY_RECV] action=unknown_test_action request_id=req-log-3" in log_records
+    assert "[IPC] [PY_ERR] request_id=req-log-3 error_code=UNKNOWN_ACTION" in log_records
+
 
 
 

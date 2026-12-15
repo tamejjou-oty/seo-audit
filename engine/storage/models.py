@@ -13,6 +13,7 @@ Provides models for:
 from __future__ import annotations
 
 import json
+import sqlite3
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
@@ -484,6 +485,14 @@ class PageSeoMetadata:
     text_content: str = ""
     word_count: int = 0
     text_sample: str = ""
+    structured_data: list[dict[str, Any]] = field(default_factory=list)
+    structured_data_raw: list[str] = field(default_factory=list)
+    structured_data_errors: list[str] = field(default_factory=list)
+    microdata_types: list[str] = field(default_factory=list)
+    favicon_url: str | None = None
+    manifest_url: str | None = None
+    raw_canonical_urls: list[str] = field(default_factory=list)
+    html_byte_size: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         """Convert SEO metadata record to a dictionary."""
@@ -516,6 +525,14 @@ class PageSeoMetadata:
             "text_content": self.text_content,
             "word_count": self.word_count,
             "text_sample": self.text_sample,
+            "structured_data": self.structured_data,
+            "structured_data_raw": self.structured_data_raw,
+            "structured_data_errors": self.structured_data_errors,
+            "microdata_types": self.microdata_types,
+            "favicon_url": self.favicon_url,
+            "manifest_url": self.manifest_url,
+            "raw_canonical_urls": self.raw_canonical_urls,
+            "html_byte_size": self.html_byte_size,
         }
 
     @classmethod
@@ -531,6 +548,56 @@ class PageSeoMetadata:
                 except Exception:
                     return default
             return raw
+
+        og_dict = _parse_json("open_graph_json", {})
+        structured_data: list[dict[str, Any]] = []
+        structured_data_raw: list[str] = []
+        structured_data_errors: list[str] = []
+        microdata_types: list[str] = []
+        favicon_url: str | None = None
+        manifest_url: str | None = None
+        raw_canonical_urls: list[str] = []
+        html_byte_size: int = 0
+        cleaned_og: dict[str, str] = {}
+
+        if isinstance(og_dict, dict):
+            for k, v in og_dict.items():
+                if k == "__structured_data__":
+                    try:
+                        structured_data = json.loads(v) if isinstance(v, str) else list(v)
+                    except Exception:
+                        structured_data = []
+                elif k == "__structured_data_raw__":
+                    try:
+                        structured_data_raw = json.loads(v) if isinstance(v, str) else list(v)
+                    except Exception:
+                        structured_data_raw = []
+                elif k == "__structured_data_errors__":
+                    try:
+                        structured_data_errors = json.loads(v) if isinstance(v, str) else list(v)
+                    except Exception:
+                        structured_data_errors = []
+                elif k == "__microdata_types__":
+                    try:
+                        microdata_types = json.loads(v) if isinstance(v, str) else list(v)
+                    except Exception:
+                        microdata_types = []
+                elif k == "__favicon_url__":
+                    favicon_url = str(v) if v else None
+                elif k == "__manifest_url__":
+                    manifest_url = str(v) if v else None
+                elif k == "__raw_canonical_urls__":
+                    try:
+                        raw_canonical_urls = json.loads(v) if isinstance(v, str) else list(v)
+                    except Exception:
+                        raw_canonical_urls = []
+                elif k == "__html_byte_size__":
+                    try:
+                        html_byte_size = int(v)
+                    except Exception:
+                        html_byte_size = 0
+                else:
+                    cleaned_og[str(k)] = str(v)
 
         return cls(
             page_id=int(data["page_id"]),
@@ -554,7 +621,7 @@ class PageSeoMetadata:
             images_missing_alt_count=int(data.get("images_missing_alt_count", 0)),
             images_empty_alt_count=int(data.get("images_empty_alt_count", 0)),
             hreflangs=_parse_json("hreflangs_json", []),
-            open_graph=_parse_json("open_graph_json", {}),
+            open_graph=cleaned_og,
             twitter_card=_parse_json("twitter_card_json", {}),
             lang=str(data["lang"]) if data.get("lang") else None,
             charset=str(data["charset"]) if data.get("charset") else None,
@@ -563,6 +630,14 @@ class PageSeoMetadata:
             text_content=str(data.get("text_content", "")),
             word_count=int(data.get("word_count", 0)),
             text_sample=str(data.get("text_sample", "")),
+            structured_data=structured_data,
+            structured_data_raw=structured_data_raw,
+            structured_data_errors=structured_data_errors,
+            microdata_types=microdata_types,
+            favicon_url=favicon_url,
+            manifest_url=manifest_url,
+            raw_canonical_urls=raw_canonical_urls,
+            html_byte_size=html_byte_size,
         )
 
     @classmethod
@@ -613,6 +688,14 @@ class PageSeoMetadata:
             text_content=text,
             word_count=words,
             text_sample=sample,
+            structured_data=list(html_data.structured_data),
+            structured_data_raw=list(html_data.structured_data_raw),
+            structured_data_errors=list(html_data.structured_data_errors),
+            microdata_types=list(html_data.microdata_types),
+            favicon_url=html_data.favicon_url,
+            manifest_url=html_data.manifest_url,
+            raw_canonical_urls=list(html_data.raw_canonical_urls),
+            html_byte_size=html_data.html_byte_size,
         )
 
 
@@ -827,3 +910,68 @@ class SubresourceRecord:
             content_class=subresource.content_class,
             descriptor=subresource.descriptor,
         )
+
+
+class CrawlQueueStatus(str, Enum):
+    """Lifecycle status of a URL in the persistent crawl queue."""
+
+    DISCOVERED = "discovered"
+    QUEUED = "queued"
+    CRAWLING = "crawling"
+    CRAWLED = "crawled"
+    EXCLUDED = "excluded"
+    FAILED = "failed"
+    DUPLICATE = "duplicate"
+
+
+@dataclass(slots=True)
+class CrawlQueueRecord:
+    """Represents a discrete URL entry in the persistent crawl_queue table."""
+
+    audit_run_id: str
+    url: str
+    depth: int = 0
+    status: str = CrawlQueueStatus.DISCOVERED.value
+    discovered_at: str = ""
+    crawled_at: str | None = None
+    http_status: int | None = None
+    error_message: str | None = None
+    retry_count: int = 0
+    id: int | None = None
+
+    def __post_init__(self) -> None:
+        if not self.discovered_at:
+            self.discovered_at = datetime.now(timezone.utc).isoformat()
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert queue entry to a serializable dictionary."""
+        return {
+            "id": self.id,
+            "audit_run_id": self.audit_run_id,
+            "url": self.url,
+            "depth": self.depth,
+            "status": self.status,
+            "discovered_at": self.discovered_at,
+            "crawled_at": self.crawled_at,
+            "http_status": self.http_status,
+            "error_message": self.error_message,
+            "retry_count": self.retry_count,
+        }
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row | dict[str, Any]) -> CrawlQueueRecord:
+        """Construct record from a database row."""
+        data = dict(row) if isinstance(row, sqlite3.Row) else row
+        return cls(
+            id=int(data["id"]) if data.get("id") is not None else None,
+            audit_run_id=str(data["audit_run_id"]),
+            url=str(data["url"]),
+            depth=int(data["depth"]),
+            status=str(data["status"]),
+            discovered_at=str(data["discovered_at"]),
+            crawled_at=str(data["crawled_at"]) if data.get("crawled_at") is not None else None,
+            http_status=int(data["http_status"]) if data.get("http_status") is not None else None,
+            error_message=str(data["error_message"]) if data.get("error_message") is not None else None,
+            retry_count=int(data.get("retry_count", 0)),
+        )
+

@@ -217,7 +217,19 @@ class ClientReportGenerator:
     def _build_categorized_findings(self) -> list[object]:
         """Build finding tables for each standard SEO category."""
         flowables: list[object] = []
-        categories = ["indexability", "content", "images", "links", "http"]
+        standard_order = [
+            "indexability",
+            "content",
+            "images",
+            "links",
+            "http",
+            "security",
+            "social",
+            "structured_data",
+            "international",
+        ]
+        extra_categories = [c for c in self.data.issues_by_category if c not in standard_order]
+        categories = [c for c in standard_order if c in self.data.issues_by_category] + sorted(extra_categories)
 
         for cat in categories:
             cat_info = CATEGORY_CLIENT_INFO.get(cat, {"title": cat.title(), "description": ""})

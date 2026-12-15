@@ -478,3 +478,45 @@ class TestCrawlerSSLContextSecurity:
         assert client.verify_ssl is True
         assert client._ssl_context.verify_mode == ssl.CERT_REQUIRED
         assert client._ssl_context.check_hostname is True
+
+    def test_parse_retry_after_integer_and_date(self):
+        from engine.crawler.http_client import parse_retry_after
+        from datetime import datetime, timezone, timedelta
+        from email.utils import format_datetime
+
+        assert parse_retry_after("5") == 5.0
+        assert parse_retry_after("0") == 0.0
+        assert parse_retry_after(None) is None
+        assert parse_retry_after("invalid-value") is None
+
+        future = datetime.now(timezone.utc) + timedelta(seconds=60)
+        formatted_date = format_datetime(future)
+        parsed = parse_retry_after(formatted_date)
+        assert parsed is not None
+        assert 50.0 <= parsed <= 70.0
+
+    def test_http_client_retries_429_with_retry_after(self):
+        from engine.crawler.http_client import parse_retry_after
+        attempts = 0
+
+        class Mock429Handler(urllib.request.BaseHandler):
+            def http_open(self, req):
+                nonlocal attempts
+                attempts += 1
+                msg_headers = HTTPMessage()
+                if attempts == 1:
+                    msg_headers.add_header("Retry-After", "0")
+                    msg_headers.add_header("Content-Type", "text/plain")
+                    raise urllib.error.HTTPError(
+                        req.full_url, 429, "Too Many Requests", msg_headers, MockBytesStream(b"Rate limited", "Too Many Requests")
+                    )
+                msg_headers.add_header("Content-Type", "text/plain")
+                resp = urllib.response.addinfourl(MockBytesStream(b"Success after retry", "OK"), msg_headers, req.full_url, 200)
+                return resp
+
+        client = HttpClient(max_retries=2, backoff_factor=0.01, max_backoff_seconds=0.1, _extra_handlers=[Mock429Handler()])
+        res = client.get("http://mock-rate-limit.local/")
+        assert res.status_code == 200
+        assert res.content == b"Success after retry"
+        assert res.retry_count == 1
+        assert attempts == 2

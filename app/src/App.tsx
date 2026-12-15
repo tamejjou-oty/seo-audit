@@ -29,12 +29,16 @@ function App() {
       // fallback to standard defaults
     }
     return {
-      max_pages: 500,
-      max_depth: 5,
+      max_pages: 100000,
+      max_depth: 10,
       concurrency: 5,
       request_delay: 0.1,
+      timeout: 15.0,
+      max_retries: 2,
       respect_robots_txt: true,
       discover_sitemaps: true,
+      avoid_url_traps: true,
+      strip_tracking: true,
       user_agent: 'SEO-Top-Audit-Bot/1.0',
     }
   })
@@ -262,6 +266,13 @@ function App() {
     try {
       setIsDeletingProject(true)
       setDeleteProjectError(null)
+
+      if (selectedProjectId === projectId) {
+        clearSiteAuditData()
+        clearAuditDetails()
+        clearReportState()
+      }
+
       await deleteProject(projectId)
 
       // If the deleted project was the active project, fallback cleanly
@@ -292,8 +303,8 @@ function App() {
     try {
       setIsDeletingRun(true)
       setDeleteRunError(null)
-      await deleteAuditRun(auditRunId)
 
+      // Synchronously purge active selections and workspace queries BEFORE deletion
       if (selectedReportAuditId === auditRunId) {
         setSelectedReportAuditId(null)
       }
@@ -303,6 +314,9 @@ function App() {
       if (detailsAuditRunId === auditRunId) {
         handleCloseAuditDetails()
       }
+      clearSiteAuditData()
+
+      await deleteAuditRun(auditRunId)
 
       setConfirmDeleteRun(null)
       await loadAuditRuns(selectedProjectId || undefined, 0, 0)
@@ -316,13 +330,19 @@ function App() {
   }
 
   async function handleDeleteAuditRunFromWorkspace(auditRunId: string): Promise<void> {
-    await deleteAuditRun(auditRunId)
+    // Synchronously purge active selections and workspace queries BEFORE deletion
     if (selectedReportAuditId === auditRunId) {
       setSelectedReportAuditId(null)
     }
     if (workspaceInitialAuditRunId === auditRunId) {
       setWorkspaceInitialAuditRunId(null)
     }
+    if (detailsAuditRunId === auditRunId) {
+      handleCloseAuditDetails()
+    }
+    clearSiteAuditData()
+
+    await deleteAuditRun(auditRunId)
     await loadAuditRuns(selectedProjectId || undefined, 0, 0)
     await loadProjects()
   }
@@ -453,7 +473,11 @@ function App() {
 
     try {
       setIsStarting(true)
-      await engineStartAudit(url, undefined, crawlSettings)
+      const effectiveSettings: CrawlConfig = {
+        ...crawlSettings,
+        unlimited_pages: crawlSettings.max_pages === 0 || crawlSettings.unlimited_pages,
+      }
+      await engineStartAudit(url, undefined, effectiveSettings)
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err)
       setUrlError(`Failed to start audit: ${msg}`)
@@ -2186,20 +2210,57 @@ function App() {
                 </div>
 
                 <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                  {/* Preset Selector */}
+                  <div>
+                    <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                      Scale Preset:
+                    </label>
+                    <select
+                      className="site-audit-input"
+                      value={
+                        crawlSettings.max_pages === 500 ? 'quick' :
+                        crawlSettings.max_pages === 5000 ? 'standard' :
+                        crawlSettings.max_pages === 50000 ? 'deep' :
+                        crawlSettings.max_pages === 100000 ? 'enterprise' :
+                        crawlSettings.max_pages === 0 ? 'unlimited' : 'custom'
+                      }
+                      onChange={(e) => {
+                        const opt = e.target.value
+                        if (opt === 'quick') setCrawlSettings((prev) => ({ ...prev, max_pages: 500, max_depth: 5 }))
+                        else if (opt === 'standard') setCrawlSettings((prev) => ({ ...prev, max_pages: 5000, max_depth: 8 }))
+                        else if (opt === 'deep') setCrawlSettings((prev) => ({ ...prev, max_pages: 50000, max_depth: 12 }))
+                        else if (opt === 'enterprise') setCrawlSettings((prev) => ({ ...prev, max_pages: 100000, max_depth: 15 }))
+                        else if (opt === 'unlimited') setCrawlSettings((prev) => ({ ...prev, max_pages: 0, max_depth: 20, unlimited_pages: true }))
+                      }}
+                      style={{ width: '100%', boxSizing: 'border-box' }}
+                    >
+                      <option value="quick">Quick Audit (500 pages)</option>
+                      <option value="standard">Standard Website (5,000 pages)</option>
+                      <option value="deep">Deep Site Audit (50,000 pages)</option>
+                      <option value="enterprise">Enterprise Audit (100,000 pages)</option>
+                      <option value="unlimited">Unlimited / Full Queue Exhaustion (0)</option>
+                      <option value="custom">Custom Configuration</option>
+                    </select>
+                  </div>
+
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                     <div>
                       <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>
-                        Max Crawl Pages:
+                        Max Crawl Pages (0 = Unlimited):
                       </label>
                       <input
                         type="number"
                         className="site-audit-input"
-                        min={1}
-                        max={100000}
-                        value={crawlSettings.max_pages ?? 500}
+                        min={0}
+                        max={1000000}
+                        value={crawlSettings.max_pages ?? 100000}
                         onChange={(e) => {
                           const val = parseInt(e.target.value, 10)
-                          setCrawlSettings((prev) => ({ ...prev, max_pages: isNaN(val) ? 500 : val }))
+                          setCrawlSettings((prev) => ({
+                            ...prev,
+                            max_pages: isNaN(val) ? 100000 : Math.max(0, val),
+                            unlimited_pages: val === 0,
+                          }))
                         }}
                         style={{ width: '100%', boxSizing: 'border-box' }}
                       />
@@ -2213,10 +2274,10 @@ function App() {
                         className="site-audit-input"
                         min={1}
                         max={50}
-                        value={crawlSettings.max_depth ?? 5}
+                        value={crawlSettings.max_depth ?? 10}
                         onChange={(e) => {
                           const val = parseInt(e.target.value, 10)
-                          setCrawlSettings((prev) => ({ ...prev, max_depth: isNaN(val) ? 5 : val }))
+                          setCrawlSettings((prev) => ({ ...prev, max_depth: isNaN(val) ? 10 : val }))
                         }}
                         style={{ width: '100%', boxSizing: 'border-box' }}
                       />
@@ -2243,6 +2304,27 @@ function App() {
                     </div>
                     <div>
                       <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                        Timeout per URL (Seconds):
+                      </label>
+                      <input
+                        type="number"
+                        className="site-audit-input"
+                        min={2}
+                        max={60}
+                        step={1}
+                        value={crawlSettings.timeout ?? 15.0}
+                        onChange={(e) => {
+                          const val = parseFloat(e.target.value)
+                          setCrawlSettings((prev) => ({ ...prev, timeout: isNaN(val) ? 15.0 : val }))
+                        }}
+                        style={{ width: '100%', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                    <div>
+                      <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>
                         Request Delay (Seconds):
                       </label>
                       <input
@@ -2255,6 +2337,23 @@ function App() {
                         onChange={(e) => {
                           const val = parseFloat(e.target.value)
                           setCrawlSettings((prev) => ({ ...prev, request_delay: isNaN(val) ? 0.1 : val }))
+                        }}
+                        style={{ width: '100%', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>
+                        Max Retries per URL:
+                      </label>
+                      <input
+                        type="number"
+                        className="site-audit-input"
+                        min={0}
+                        max={5}
+                        value={crawlSettings.max_retries ?? 2}
+                        onChange={(e) => {
+                          const val = parseInt(e.target.value, 10)
+                          setCrawlSettings((prev) => ({ ...prev, max_retries: isNaN(val) ? 2 : val }))
                         }}
                         style={{ width: '100%', boxSizing: 'border-box' }}
                       />
@@ -2291,6 +2390,22 @@ function App() {
                       />
                       <span>Auto-Discover XML Sitemaps from robots.txt</span>
                     </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px' }}>
+                      <input
+                        type="checkbox"
+                        checked={crawlSettings.avoid_url_traps ?? true}
+                        onChange={(e) => setCrawlSettings((prev) => ({ ...prev, avoid_url_traps: e.target.checked }))}
+                      />
+                      <span>Prevent URL Traps & Recursive Loops</span>
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px' }}>
+                      <input
+                        type="checkbox"
+                        checked={crawlSettings.strip_tracking ?? true}
+                        onChange={(e) => setCrawlSettings((prev) => ({ ...prev, strip_tracking: e.target.checked }))}
+                      />
+                      <span>Strip Marketing & Tracking Query Parameters (utm_*, fbclid)</span>
+                    </label>
                   </div>
 
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '8px' }}>
@@ -2299,12 +2414,16 @@ function App() {
                       className="btn-secondary"
                       onClick={() => {
                         const defaults: CrawlConfig = {
-                          max_pages: 500,
-                          max_depth: 5,
+                          max_pages: 100000,
+                          max_depth: 10,
                           concurrency: 5,
                           request_delay: 0.1,
+                          timeout: 15.0,
+                          max_retries: 2,
                           respect_robots_txt: true,
                           discover_sitemaps: true,
+                          avoid_url_traps: true,
+                          strip_tracking: true,
                           user_agent: 'SEO-Top-Audit-Bot/1.0',
                         }
                         setCrawlSettings(defaults)

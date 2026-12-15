@@ -112,6 +112,7 @@ class DesktopBridge:
         data: dict[str, Any] | None = None,
     ) -> None:
         """Emit a standard acknowledgement event."""
+        logger.info("[IPC] [PY_ACK] action=%s request_id=%s status=%s", action, request_id, status)
         event: dict[str, Any] = {
             "type": "ack",
             "request_id": request_id,
@@ -133,6 +134,12 @@ class DesktopBridge:
         audit_run_id: str | None = None,
     ) -> None:
         """Emit a structured machine-readable error event."""
+        logger.warning(
+            "[IPC] [PY_ERR] request_id=%s error_code=%s message=%s",
+            request_id,
+            error_code,
+            message,
+        )
         event: dict[str, Any] = {
             "type": "error",
             "request_id": request_id,
@@ -173,6 +180,8 @@ class DesktopBridge:
         if not request_id or not isinstance(request_id, str):
             self.emit_error(None, "MISSING_REQUEST_ID", "Missing or non-string 'request_id'.")
             return
+
+        logger.info("[IPC] [PY_RECV] action=%s request_id=%s", action, request_id)
 
         handler = getattr(self, f"_handle_{action}", None)
         if handler is None or not callable(handler):
@@ -861,16 +870,19 @@ class DesktopBridge:
                     )
                     return
                 cat_cleaned = raw_category.strip().lower()
-                valid_categories = {c.value for c in IssueCategory}
-                if cat_cleaned not in valid_categories:
-                    self.emit_error(
-                        request_id,
-                        "INVALID_PARAMETER",
-                        f"Invalid category '{raw_category}'. Must be one of: {', '.join(sorted(valid_categories))}.",
-                        audit_run_id=audit_run_id,
-                    )
-                    return
-                category = cat_cleaned
+                if cat_cleaned in ("", "all"):
+                    category = None
+                else:
+                    valid_categories = {c.value for c in IssueCategory}
+                    if cat_cleaned not in valid_categories:
+                        self.emit_error(
+                            request_id,
+                            "INVALID_PARAMETER",
+                            f"Invalid category '{raw_category}'. Must be one of: {', '.join(sorted(valid_categories))}.",
+                            audit_run_id=audit_run_id,
+                        )
+                        return
+                    category = cat_cleaned
 
             # Validate optional severity filter
             raw_severity = cmd.get("severity")
@@ -885,16 +897,19 @@ class DesktopBridge:
                     )
                     return
                 sev_cleaned = raw_severity.strip().lower()
-                valid_severities = {s.value for s in IssueSeverity}
-                if sev_cleaned not in valid_severities:
-                    self.emit_error(
-                        request_id,
-                        "INVALID_PARAMETER",
-                        f"Invalid severity '{raw_severity}'. Must be one of: {', '.join(sorted(valid_severities))}.",
-                        audit_run_id=audit_run_id,
-                    )
-                    return
-                severity = sev_cleaned
+                if sev_cleaned in ("", "all"):
+                    severity = None
+                else:
+                    valid_severities = {s.value for s in IssueSeverity}
+                    if sev_cleaned not in valid_severities:
+                        self.emit_error(
+                            request_id,
+                            "INVALID_PARAMETER",
+                            f"Invalid severity '{raw_severity}'. Must be one of: {', '.join(sorted(valid_severities))}.",
+                            audit_run_id=audit_run_id,
+                        )
+                        return
+                    severity = sev_cleaned
 
             # Validate optional page_id filter
             raw_page_id = cmd.get("page_id")
@@ -1303,14 +1318,20 @@ class DesktopBridge:
             return
 
         with self._state_lock:
-            if self._active_worker is not None and self._active_worker.is_alive():
-                self.emit_error(
-                    request_id,
-                    "ALREADY_RUNNING",
-                    f"An audit is already actively running: '{self._active_audit_id}'.",
-                    audit_run_id=self._active_audit_id,
-                )
-                return
+            if self._active_worker is not None:
+                if self._active_worker.is_alive():
+                    self.emit_error(
+                        request_id,
+                        "ALREADY_RUNNING",
+                        f"An audit is already actively running: '{self._active_audit_id}'.",
+                        audit_run_id=self._active_audit_id,
+                    )
+                    return
+                # Reclaim state from finished or dead worker thread
+                self._active_worker = None
+                self._active_token = None
+                self._active_audit_id = None
+                self._active_request_id = None
 
             cancellation_token = CancellationToken()
             self._active_token = cancellation_token
@@ -1320,9 +1341,19 @@ class DesktopBridge:
         # Build CrawlConfig from optional configuration overrides
         raw_config = cmd.get("config") or {}
         try:
+            raw_max_pages = raw_config.get("max_pages")
+            if raw_max_pages is not None:
+                max_pages_val = int(raw_max_pages)
+                # If 0 is passed or unlimited_pages flag is set, enable unlimited queue exhaustion
+                unlimited = (max_pages_val == 0) or bool(raw_config.get("unlimited_pages", False))
+            else:
+                max_pages_val = 100000
+                unlimited = False
+
             crawl_config = CrawlConfig(
                 seed_url=seed_url,
-                max_pages=int(raw_config.get("max_pages", 100)),
+                max_pages=max_pages_val,
+                unlimited_pages=unlimited,
                 max_depth=int(raw_config.get("max_depth", 5)),
                 timeout=float(raw_config.get("timeout", 15.0)),
                 concurrency=int(raw_config.get("concurrency", 2)),
@@ -1334,6 +1365,9 @@ class DesktopBridge:
                 verify_ssl=bool(raw_config.get("verify_ssl", True)),
                 excluded_patterns=list(raw_config.get("excluded_patterns", [])),
                 discover_sitemaps=bool(raw_config.get("discover_sitemaps", True)),
+                max_retries=int(raw_config.get("max_retries", 2)),
+                strip_tracking=bool(raw_config.get("strip_tracking", True)),
+                avoid_url_traps=bool(raw_config.get("avoid_url_traps", True)),
             )
         except Exception as cfg_err:
             self._clear_preflight_state(cancellation_token, request_id)
@@ -1766,6 +1800,9 @@ class DesktopBridge:
                     "status_code": event.get("status_code"),
                     "response_time_ms": event.get("response_time_ms"),
                     "success": event.get("success"),
+                    "queue_size": event.get("queue_size"),
+                    "crawl_speed": event.get("crawl_speed"),
+                    "eta_seconds": event.get("eta_seconds"),
                 })
 
         try:

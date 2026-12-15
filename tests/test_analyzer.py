@@ -203,15 +203,21 @@ def test_rule_registry_filter_by_category() -> None:
     http_rules = registry.get_rules_by_category(IssueCategory.HTTP)
     security_rules = registry.get_rules_by_category(IssueCategory.SECURITY)
     social_rules = registry.get_rules_by_category(IssueCategory.SOCIAL)
+    structured_data_rules = registry.get_rules_by_category(IssueCategory.STRUCTURED_DATA)
+    international_rules = registry.get_rules_by_category(IssueCategory.INTERNATIONAL)
+    cms_ecommerce_rules = registry.get_rules_by_category(IssueCategory.CMS_ECOMMERCE)
 
-    assert len(indexability_rules) == 11
-    assert len(content_rules) == 16
-    assert len(images_rules) == 4
-    assert len(links_rules) == 6
+    assert len(indexability_rules) == 17
+    assert len(content_rules) == 18
+    assert len(images_rules) == 7
+    assert len(links_rules) == 8
     assert len(http_rules) == 4
     assert len(security_rules) == 2
     assert len(social_rules) == 2
-    assert len(registry) == 45
+    assert len(structured_data_rules) == 4
+    assert len(international_rules) == 4
+    assert len(cms_ecommerce_rules) == 5
+    assert len(registry) == 71
 
 
 def test_selective_rule_execution() -> None:

@@ -28,6 +28,10 @@ export interface CrawlConfig {
   verify_ssl?: boolean;
   excluded_patterns?: string[];
   discover_sitemaps?: boolean;
+  unlimited_pages?: boolean;
+  max_retries?: number;
+  strip_tracking?: boolean;
+  avoid_url_traps?: boolean;
 }
 
 // ---------------------------------------------------------------------------

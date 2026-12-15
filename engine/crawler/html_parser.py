@@ -15,6 +15,7 @@ Extracts all core on-page SEO signals using Python's standard library html.parse
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Any, Final
@@ -211,6 +212,14 @@ class ParsedHtml:
     twitter_card: dict[str, str] = field(default_factory=dict)
     text_content: str = ""
     subresources: list[SubresourceInfo] = field(default_factory=list)
+    structured_data: list[dict[str, Any]] = field(default_factory=list)
+    structured_data_raw: list[str] = field(default_factory=list)
+    structured_data_errors: list[str] = field(default_factory=list)
+    microdata_types: list[str] = field(default_factory=list)
+    favicon_url: str | None = None
+    manifest_url: str | None = None
+    raw_canonical_urls: list[str] = field(default_factory=list)
+    html_byte_size: int = 0
 
     @property
     def title(self) -> str | None:
@@ -318,6 +327,36 @@ class SeoHtmlParser(HTMLParser):
         self.open_graph: dict[str, str] = {}
         self.twitter_card: dict[str, str] = {}
         self.subresources: list[SubresourceInfo] = []
+        self._in_json_ld: bool = False
+        self._json_ld_buffer: list[str] = []
+        self.structured_data: list[dict[str, Any]] = []
+        self.structured_data_raw: list[str] = []
+        self.structured_data_errors: list[str] = []
+        self.microdata_types: list[str] = []
+        self.favicon_url: str | None = None
+        self.manifest_url: str | None = None
+        self.raw_canonical_urls: list[str] = []
+        self.html_byte_size: int = 0
+
+    def _flush_json_ld(self) -> None:
+        raw_text = "".join(self._json_ld_buffer).strip()
+        self._in_json_ld = False
+        self._json_ld_buffer = []
+        if not raw_text:
+            return
+        self.structured_data_raw.append(raw_text)
+        try:
+            parsed = json.loads(raw_text)
+            if isinstance(parsed, dict):
+                self.structured_data.append(parsed)
+            elif isinstance(parsed, list):
+                for item in parsed:
+                    if isinstance(item, dict):
+                        self.structured_data.append(item)
+                    else:
+                        self.structured_data.append({"@value": item})
+        except Exception as exc:
+            self.structured_data_errors.append(f"JSON-LD syntax error: {exc}")
 
     def _add_subresource(
         self,
@@ -347,7 +386,7 @@ class SeoHtmlParser(HTMLParser):
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag_lower = tag.lower()
 
-        # Handle <script src="..."> before ignoring inner script content
+        # Handle <script> tags: subresource src, or JSON-LD body
         if tag_lower == "script":
             if self._ignored_depth == 0:
                 for k, v in attrs:
@@ -362,6 +401,13 @@ class SeoHtmlParser(HTMLParser):
                                 content_class="active",
                             )
                         break
+            attrs_dict_init = {
+                k.lower(): (v.strip() if v is not None else "") for k, v in attrs
+            }
+            type_val = attrs_dict_init.get("type", "").lower()
+            if "application/ld+json" in type_val:
+                self._in_json_ld = True
+                self._json_ld_buffer = []
             self._ignored_depth += 1
             return
 
@@ -380,6 +426,12 @@ class SeoHtmlParser(HTMLParser):
         attrs_dict: dict[str, str] = {
             k.lower(): (v.strip() if v is not None else "") for k, v in attrs
         }
+
+        # Microdata extraction (itemscope / itemtype)
+        if "itemscope" in attrs_dict or "itemtype" in attrs_dict:
+            itemtype = attrs_dict.get("itemtype", "").strip()
+            if itemtype and itemtype not in self.microdata_types:
+                self.microdata_types.append(itemtype)
 
         # Track media containers: <picture>, <video>, <audio>
         if tag_lower in ("picture", "video", "audio"):
@@ -557,6 +609,9 @@ class SeoHtmlParser(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         tag_lower = tag.lower()
 
+        if tag_lower == "script" and self._in_json_ld:
+            self._flush_json_ld()
+
         if tag_lower in IGNORED_TAGS:
             self._ignored_depth = max(0, self._ignored_depth - 1)
             return
@@ -590,6 +645,9 @@ class SeoHtmlParser(HTMLParser):
             return
 
     def handle_data(self, data: str) -> None:
+        if self._in_json_ld:
+            self._json_ld_buffer.append(data)
+
         if self._ignored_depth > 0:
             return
 
@@ -659,6 +717,7 @@ class SeoHtmlParser(HTMLParser):
 
         # Canonical URL
         if "canonical" in rel_tokens:
+            self.raw_canonical_urls.append(href)
             resolved = resolve_url(self.effective_base_url, href) or href
             self.canonical_urls.append(resolved)
 
@@ -675,6 +734,32 @@ class SeoHtmlParser(HTMLParser):
                 attribute="href",
                 resource_type="stylesheet",
                 content_class="active",
+            )
+
+        # Favicon / Icons
+        if any(tok in ("icon", "shortcut") for tok in rel_tokens) or "apple-touch-icon" in rel_tokens:
+            resolved_icon = resolve_url(self.effective_base_url, href) or href
+            if not self.favicon_url:
+                self.favicon_url = resolved_icon
+            self._add_subresource(
+                raw_url=href,
+                tag="link",
+                attribute="href",
+                resource_type="icon",
+                content_class="passive",
+            )
+
+        # Web App Manifest
+        if "manifest" in rel_tokens:
+            resolved_manifest = resolve_url(self.effective_base_url, href) or href
+            if not self.manifest_url:
+                self.manifest_url = resolved_manifest
+            self._add_subresource(
+                raw_url=href,
+                tag="link",
+                attribute="href",
+                resource_type="manifest",
+                content_class="passive",
             )
 
     def _handle_image_tag(
@@ -796,6 +881,8 @@ class SeoHtmlParser(HTMLParser):
         )
 
     def close(self) -> None:
+        if self._in_json_ld:
+            self._flush_json_ld()
         self._flush_current_heading()
         self._flush_current_link()
         if self._in_title and self._title_parts:
@@ -827,6 +914,14 @@ class SeoHtmlParser(HTMLParser):
             twitter_card=self.twitter_card,
             text_content=full_text,
             subresources=self.subresources,
+            structured_data=self.structured_data,
+            structured_data_raw=self.structured_data_raw,
+            structured_data_errors=self.structured_data_errors,
+            microdata_types=self.microdata_types,
+            favicon_url=self.favicon_url,
+            manifest_url=self.manifest_url,
+            raw_canonical_urls=self.raw_canonical_urls,
+            html_byte_size=self.html_byte_size,
         )
 
 
@@ -848,17 +943,21 @@ def parse_html(
     Returns:
         A structured ParsedHtml instance with all extracted SEO signals.
     """
-    if isinstance(html, bytes):
+    if isinstance(html, (bytes, bytearray)):
+        byte_size = len(html)
         try:
             content = html.decode(encoding)
         except (UnicodeDecodeError, LookupError):
             content = html.decode("utf-8", errors="replace")
     elif isinstance(html, str):
         content = html
+        byte_size = len(html.encode("utf-8", errors="replace"))
     else:
         content = ""
+        byte_size = 0
 
     parser = SeoHtmlParser(base_url=base_url, allow_subdomains=allow_subdomains)
+    parser.html_byte_size = byte_size
     try:
         parser.feed(content)
     except Exception:

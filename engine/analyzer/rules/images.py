@@ -198,3 +198,139 @@ class ImageMissingDimensionsRule(BaseRule):
                         )
                     )
         return findings
+
+
+class ImageOversizedRule(BaseRule):
+    """Flags images with excessively large declared HTML dimensions (> 2560px)."""
+
+    code = "image_oversized"
+    name = "Oversized Image Dimensions"
+    category = IssueCategory.IMAGES
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Image specifies HTML width or height dimensions exceeding 2560px. Unnecessarily large images "
+        "waste user bandwidth and slow down page load times."
+    )
+
+    def __init__(self, max_dimension: int = 2560) -> None:
+        self.max_dimension = max_dimension
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.images:
+                continue
+
+            oversized: list[dict[str, str]] = []
+            for img in meta.images:
+                w_str = img.get("width")
+                h_str = img.get("height")
+                try:
+                    w = int(w_str) if w_str and w_str.isdigit() else 0
+                    h = int(h_str) if h_str and h_str.isdigit() else 0
+                    if w > self.max_dimension or h > self.max_dimension:
+                        oversized.append({
+                            "src": img.get("src") or img.get("raw_src") or "",
+                            "dimensions": f"{w}x{h}",
+                        })
+                except (ValueError, TypeError):
+                    continue
+
+            if oversized:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page references {len(oversized)} oversized image(s) exceeding {self.max_dimension}px",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={"oversized_images": oversized},
+                    )
+                )
+        return findings
+
+
+class MissingFaviconRule(BaseRule):
+    """Flags key landing pages that lack a favicon link tag."""
+
+    code = "missing_favicon"
+    name = "Missing Favicon"
+    category = IssueCategory.IMAGES
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Page does not declare a favicon link tag (<link rel='icon'>). "
+        "Favicons improve brand recognition in browser tabs, bookmarks, and mobile search snippets."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            if page.depth > 1 or not (page.success and page.status_code == 200 and not page.is_redirect):
+                continue
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None:
+                continue
+
+            # Check meta.favicon_url or subresources
+            has_fav = bool(meta.favicon_url)
+            if not has_fav and page.id is not None:
+                subresources = context.subresources_by_page_id.get(page.id, [])
+                has_fav = any(s.resource_type == "icon" for s in subresources)
+
+            if not has_fav:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page is missing a favicon declaration (<link rel='icon'>)",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={"depth": page.depth},
+                    )
+                )
+        return findings
+
+
+class MissingWebManifestRule(BaseRule):
+    """Flags key landing pages that lack a Web App Manifest tag."""
+
+    code = "missing_manifest"
+    name = "Missing Web App Manifest"
+    category = IssueCategory.IMAGES
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Page does not declare a Web App Manifest (<link rel='manifest'>). "
+        "A web manifest is recommended for modern web apps and progressive web app (PWA) readiness."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            if page.depth > 1 or not (page.success and page.status_code == 200 and not page.is_redirect):
+                continue
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None:
+                continue
+
+            # Check meta.manifest_url or subresources
+            has_manifest = bool(meta.manifest_url)
+            if not has_manifest and page.id is not None:
+                subresources = context.subresources_by_page_id.get(page.id, [])
+                has_manifest = any(s.resource_type == "manifest" for s in subresources)
+
+            if not has_manifest:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page is missing a Web App Manifest declaration (<link rel='manifest'>)",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={"depth": page.depth},
+                    )
+                )
+        return findings

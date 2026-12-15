@@ -14,14 +14,16 @@ import urllib.robotparser
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Callable, Final
+from typing import TYPE_CHECKING, Any, Callable, Final
 
 from engine.common.url_utils import (
     get_hostname,
     is_internal_url,
+    is_url_trap,
     is_valid_url,
     normalize_url,
     sanitize_seed_url,
+    strip_tracking_params,
 )
 from engine.crawler.html_parser import ParsedHtml, parse_html
 from engine.crawler.http_client import (
@@ -84,7 +86,7 @@ class CrawlConfig:
     """Configuration options for a crawl session."""
 
     seed_url: str
-    max_pages: int = 100
+    max_pages: int = 100000
     max_depth: int = 5
     timeout: float = 15.0
     concurrency: int = 2
@@ -98,10 +100,14 @@ class CrawlConfig:
     excluded_patterns: list[str] = field(default_factory=list)
     retain_pages: bool = True
     discover_sitemaps: bool = True
+    unlimited_pages: bool = False
+    max_retries: int = 2
+    strip_tracking: bool = True
+    avoid_url_traps: bool = True
 
     def __post_init__(self) -> None:
         """Validate configuration parameters."""
-        if self.max_pages < 0:
+        if self.max_pages is not None and self.max_pages < 0:
             raise ValueError(f"max_pages must be non-negative, got {self.max_pages}")
         if self.max_depth < 0:
             raise ValueError(f"max_depth must be non-negative, got {self.max_depth}")
@@ -111,6 +117,8 @@ class CrawlConfig:
             raise ValueError(f"timeout must be positive, got {self.timeout}")
         if self.request_delay < 0.0:
             raise ValueError(f"request_delay must be non-negative, got {self.request_delay}")
+        if self.max_retries < 0:
+            raise ValueError(f"max_retries must be non-negative, got {self.max_retries}")
 
 
 @dataclass(slots=True)
@@ -211,10 +219,14 @@ class Crawler:
         cancellation_token: CancellationToken | None = None,
         on_page_crawled: Callable[[CrawledPage], None] | None = None,
         retain_pages: bool | None = None,
+        queue_repo: Any | None = None,
+        audit_run_id: str | None = None,
     ):
         self.config = config
         self.cancellation_token = cancellation_token or CancellationToken()
         self.on_page_crawled = on_page_crawled
+        self.queue_repo = queue_repo
+        self.audit_run_id = audit_run_id
         if retain_pages is not None:
             self.retain_pages = bool(retain_pages)
         else:
@@ -240,6 +252,7 @@ class Crawler:
         # Per-host pacing scheduling (avoids holding lock during delay sleep)
         self._pacing_lock = threading.Lock()
         self._next_allowed_time: dict[str, float] = {}
+        self._adaptive_delay: float = 0.0
 
         # Thread-safe single-flight robots.txt cache
         self._robots_lock = threading.Lock()
@@ -281,17 +294,18 @@ class Crawler:
         return token or "*"
 
     def _wait_for_host(self, host: str) -> None:
-        """Enforce polite per-host request pacing without holding lock during wait."""
+        """Enforce polite per-host request pacing and adaptive congestion throttling."""
         if not self.cancellation_token.wait_if_paused():
             return
-        if self.config.request_delay <= 0.0 or not host:
+        effective_delay = max(self.config.request_delay, self._adaptive_delay)
+        if effective_delay <= 0.0 or not host:
             return
 
         with self._pacing_lock:
             now = time.monotonic()
             next_time = self._next_allowed_time.get(host, now)
             scheduled_time = max(now, next_time)
-            self._next_allowed_time[host] = scheduled_time + self.config.request_delay
+            self._next_allowed_time[host] = scheduled_time + effective_delay
             delay = scheduled_time - now
 
         if delay > 0:
@@ -548,6 +562,14 @@ class Crawler:
             if self._is_internal_crawl_target(resp.final_url):
                 self._canonical_seed_url = resp.final_url
 
+        # Handle adaptive rate throttling on 429
+        if resp.status_code == 429:
+            with self._pacing_lock:
+                self._adaptive_delay = min(5.0, max(self._adaptive_delay, 1.0) * 1.5)
+        elif resp.is_success and self._adaptive_delay > 0.0:
+            with self._pacing_lock:
+                self._adaptive_delay = max(0.0, self._adaptive_delay - 0.2)
+
         # Handle failed HTTP or network responses
         if not resp.is_success:
             return CrawledPage(
@@ -622,8 +644,8 @@ class Crawler:
         stats = CrawlStats(start_time=start_time)
         errors: list[str] = []
 
-        # Handle max_pages == 0 immediately
-        if self.config.max_pages == 0:
+        # Handle max_pages == 0 immediately unless explicitly unlimited
+        if self.config.max_pages == 0 and not self.config.unlimited_pages:
             stats.end_time = time.time()
             stats.duration_seconds = 0.0
             return CrawlResult(
@@ -676,8 +698,32 @@ class Crawler:
         current_level: list[tuple[str, int]] = [(norm_seed, 0)]
         status = CrawlStatus.COMPLETED
 
-        # Discover XML sitemaps if configured
-        if getattr(self.config, "discover_sitemaps", True):
+        # Check for persistent queue recovery / resume
+        is_resumed = False
+        if self.queue_repo is not None and self.audit_run_id is not None:
+            pending_items = self.queue_repo.get_pending_urls_for_resume(self.audit_run_id)
+            if pending_items:
+                is_resumed = True
+                current_level = pending_items
+                discovered_urls = self.queue_repo.get_discovered_urls(self.audit_run_id)
+                stats.urls_discovered = len(discovered_urls)
+                try:
+                    with self.queue_repo._read_conn() as conn:
+                        crawled_rows = conn.execute(
+                            "SELECT url FROM crawl_queue WHERE audit_run_id = ? AND status = 'crawled';",
+                            (self.audit_run_id,),
+                        ).fetchall()
+                        visited_urls.update(str(r[0]) for r in crawled_rows)
+                        stats.pages_crawled = len(visited_urls)
+                except Exception:
+                    pass
+            else:
+                self.queue_repo.enqueue_urls(
+                    self.audit_run_id, [(norm_seed, 0)], initial_status="queued"
+                )
+
+        # Discover XML sitemaps if configured and not resuming
+        if not is_resumed and getattr(self.config, "discover_sitemaps", True):
             try:
                 from engine.crawler.sitemap import SitemapDiscovery
 
@@ -691,10 +737,20 @@ class Crawler:
                 sitemaps_override = rp.site_maps() if rp is not None else None
                 sitemap_res = sitemap_discovery.discover_and_parse(sitemaps_override=sitemaps_override)
                 stats.sitemaps_discovered = sitemap_res.sitemap_urls_found
+                sm_to_persist: list[tuple[str, int]] = []
                 for sm_url in sitemap_res.discovered_page_urls:
+                    if getattr(self.config, "strip_tracking", True):
+                        sm_url = strip_tracking_params(sm_url)
+                    if getattr(self.config, "avoid_url_traps", True) and is_url_trap(sm_url):
+                        continue
                     if sm_url not in discovered_urls:
                         discovered_urls.add(sm_url)
                         current_level.append((sm_url, 1))
+                        sm_to_persist.append((sm_url, 1))
+                if self.queue_repo is not None and self.audit_run_id is not None and sm_to_persist:
+                    self.queue_repo.enqueue_urls(
+                        self.audit_run_id, sm_to_persist, initial_status="queued"
+                    )
             except Exception as sm_err:
                 logger.debug("Sitemap discovery encountered an error: %s", sm_err)
 
@@ -707,121 +763,92 @@ class Crawler:
 
             # Filter out URLs already visited or beyond max_pages
             to_crawl: list[tuple[str, int]] = []
+            is_limited = not self.config.unlimited_pages and self.config.max_pages is not None and self.config.max_pages >= 0
             for item in current_level:
                 u, d = item
                 if u not in visited_urls:
-                    if stats.pages_crawled + len(to_crawl) >= self.config.max_pages:
+                    if is_limited and stats.pages_crawled + len(to_crawl) >= self.config.max_pages:
                         break
                     visited_urls.add(u)
                     to_crawl.append((u, d))
 
             if not to_crawl:
+                if is_limited and stats.pages_crawled >= self.config.max_pages and current_level:
+                    status = CrawlStatus.MAX_PAGES_REACHED
                 break
 
             next_level: list[tuple[str, int]] = []
-            max_workers = min(concurrency, len(to_crawl))
+            chunk_size = max(20, concurrency * 4)
 
-            if max_workers == 1:
-                # Deterministic single-threaded execution
-                for u, d in to_crawl:
-                    if self.cancellation_token.is_cancelled:
-                        status = CrawlStatus.CANCELLED
-                        break
+            for chunk_start in range(0, len(to_crawl), chunk_size):
+                if not self.cancellation_token.wait_if_paused() or self.cancellation_token.is_cancelled:
+                    status = CrawlStatus.CANCELLED
+                    break
 
-                    page = self._crawl_single_page(u, d)
-                    if self.retain_pages:
-                        crawled_pages.append(page)
-                    self._update_stats_for_page(stats, page)
-                    if page.final_url:
-                        norm_final = normalize_url(page.final_url)
-                        if norm_final:
-                            visited_urls.add(norm_final)
-                            if norm_final not in discovered_urls:
-                                discovered_urls.add(norm_final)
+                chunk = to_crawl[chunk_start : chunk_start + chunk_size]
+                max_workers = min(concurrency, len(chunk))
 
-                    if self.on_page_crawled is not None:
-                        try:
-                            self.on_page_crawled(page)
-                        except Exception:
-                            pass
-
-                    if not page.success and page.error and page.error_type != "Cancelled":
-                        errors.append(f"{page.url}: {page.error}")
-
-                    # Enqueue discovered links if within depth limit
-                    if page.success and d < self.config.max_depth:
-                        for discovered in page.discovered_links:
-                            if discovered not in discovered_urls:
-                                discovered_urls.add(discovered)
-                                next_level.append((discovered, d + 1))
-
-                    if stats.pages_crawled >= self.config.max_pages:
-                        status = CrawlStatus.MAX_PAGES_REACHED
-                        break
-            else:
-                # Concurrent execution with bounded thread pool
-                with ThreadPoolExecutor(max_workers=max_workers) as executor:
-                    future_to_item = {
-                        executor.submit(self._crawl_single_page, u, d): (u, d)
-                        for u, d in to_crawl
-                    }
-
-                    for future in as_completed(future_to_item):
+                if max_workers == 1:
+                    # Deterministic single-threaded execution
+                    for u, d in chunk:
                         if self.cancellation_token.is_cancelled:
                             status = CrawlStatus.CANCELLED
-                            for f in future_to_item:
-                                f.cancel()
-                            executor.shutdown(wait=False, cancel_futures=True)
                             break
 
-                        u, d = future_to_item[future]
-                        try:
-                            page = future.result()
-                        except Exception as err:
-                            page = CrawledPage(
-                                url=u,
-                                final_url=u,
-                                status_code=None,
-                                depth=d,
-                                content_type="",
-                                response_time_ms=0.0,
-                                headers={},
-                                redirect_history=[],
-                                content_length=0,
-                                html_data=None,
-                                success=False,
-                                error=str(err),
-                                error_type="ExecutionError",
-                            )
+                        page = self._crawl_single_page(u, d)
+                        self._process_crawled_page(
+                            page, d, stats, visited_urls, discovered_urls, next_level, errors, crawled_pages
+                        )
 
-                        if self.retain_pages:
-                            crawled_pages.append(page)
-                        self._update_stats_for_page(stats, page)
-                        if page.final_url:
-                            norm_final = normalize_url(page.final_url)
-                            if norm_final:
-                                visited_urls.add(norm_final)
-                                if norm_final not in discovered_urls:
-                                    discovered_urls.add(norm_final)
-
-                        if self.on_page_crawled is not None:
-                            try:
-                                self.on_page_crawled(page)
-                            except Exception:
-                                pass
-
-                        if not page.success and page.error and page.error_type != "Cancelled":
-                            errors.append(f"{page.url}: {page.error}")
-
-                        if page.success and d < self.config.max_depth:
-                            for discovered in page.discovered_links:
-                                if discovered not in discovered_urls:
-                                    discovered_urls.add(discovered)
-                                    next_level.append((discovered, d + 1))
-
-                        if stats.pages_crawled >= self.config.max_pages:
+                        if is_limited and stats.pages_crawled >= self.config.max_pages:
                             status = CrawlStatus.MAX_PAGES_REACHED
                             break
+                else:
+                    # Concurrent execution with bounded thread pool per chunk
+                    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+                        future_to_item = {
+                            executor.submit(self._crawl_single_page, u, d): (u, d)
+                            for u, d in chunk
+                        }
+
+                        for future in as_completed(future_to_item):
+                            if self.cancellation_token.is_cancelled:
+                                status = CrawlStatus.CANCELLED
+                                for f in future_to_item:
+                                    f.cancel()
+                                executor.shutdown(wait=False, cancel_futures=True)
+                                break
+
+                            u, d = future_to_item[future]
+                            try:
+                                page = future.result()
+                            except Exception as err:
+                                page = CrawledPage(
+                                    url=u,
+                                    final_url=u,
+                                    status_code=None,
+                                    depth=d,
+                                    content_type="",
+                                    response_time_ms=0.0,
+                                    headers={},
+                                    redirect_history=[],
+                                    content_length=0,
+                                    html_data=None,
+                                    success=False,
+                                    error=str(err),
+                                    error_type="ExecutionError",
+                                )
+
+                            self._process_crawled_page(
+                                page, d, stats, visited_urls, discovered_urls, next_level, errors, crawled_pages
+                            )
+
+                            if is_limited and stats.pages_crawled >= self.config.max_pages:
+                                status = CrawlStatus.MAX_PAGES_REACHED
+                                break
+
+                if status in (CrawlStatus.CANCELLED, CrawlStatus.MAX_PAGES_REACHED):
+                    break
 
             if status in (CrawlStatus.CANCELLED, CrawlStatus.MAX_PAGES_REACHED):
                 break
@@ -840,6 +867,83 @@ class Crawler:
             errors=errors,
             stats=stats,
         )
+
+    def _process_crawled_page(
+        self,
+        page: CrawledPage,
+        d: int,
+        stats: CrawlStats,
+        visited_urls: set[str],
+        discovered_urls: set[str],
+        next_level: list[tuple[str, int]],
+        errors: list[str],
+        crawled_pages: list[CrawledPage],
+    ) -> None:
+        """Process completed page crawl, persist to queue, update metrics, and discover links."""
+        if self.retain_pages:
+            crawled_pages.append(page)
+        self._update_stats_for_page(stats, page)
+        if page.final_url:
+            norm_final = normalize_url(page.final_url)
+            if norm_final:
+                visited_urls.add(norm_final)
+                if norm_final not in discovered_urls:
+                    discovered_urls.add(norm_final)
+
+        if self.on_page_crawled is not None:
+            try:
+                self.on_page_crawled(page)
+            except Exception:
+                pass
+
+        if self.queue_repo is not None and self.audit_run_id is not None:
+            if page.success:
+                try:
+                    self.queue_repo.mark_crawled(self.audit_run_id, page.url, page.status_code)
+                except Exception:
+                    pass
+            else:
+                is_transient = (
+                    page.error_type in ("Timeout", "ConnectionError", "NetworkError", "ExecutionError")
+                    or "timeout" in (page.error or "").lower()
+                )
+                max_ret = getattr(self.config, "max_retries", 2)
+                try:
+                    retried = self.queue_repo.mark_failed(
+                        self.audit_run_id,
+                        page.url,
+                        page.error or "Fetch failed",
+                        page.status_code,
+                        retry=is_transient,
+                        max_retries=max_ret,
+                    )
+                    if retried:
+                        next_level.append((page.url, d))
+                except Exception:
+                    pass
+
+        if not page.success and page.error and page.error_type != "Cancelled":
+            errors.append(f"{page.url}: {page.error}")
+
+        # Enqueue discovered links if within depth limit
+        if page.success and d < self.config.max_depth:
+            new_urls_to_persist: list[tuple[str, int]] = []
+            for discovered in page.discovered_links:
+                if getattr(self.config, "strip_tracking", True):
+                    discovered = strip_tracking_params(discovered)
+                if getattr(self.config, "avoid_url_traps", True) and is_url_trap(discovered):
+                    continue
+                if discovered not in discovered_urls:
+                    discovered_urls.add(discovered)
+                    next_level.append((discovered, d + 1))
+                    new_urls_to_persist.append((discovered, d + 1))
+            if self.queue_repo is not None and self.audit_run_id is not None and new_urls_to_persist:
+                try:
+                    self.queue_repo.enqueue_urls(
+                        self.audit_run_id, new_urls_to_persist, initial_status="queued"
+                    )
+                except Exception:
+                    pass
 
     def _update_stats_for_page(self, stats: CrawlStats, page: CrawledPage) -> None:
         """Update aggregate counters when a page completes."""

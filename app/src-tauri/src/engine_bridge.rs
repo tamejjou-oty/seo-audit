@@ -386,12 +386,18 @@ impl EngineSupervisor {
                         }
 
                         if let Ok(val) = serde_json::from_str::<serde_json::Value>(clean) {
-                            // Forward all valid protocol events to frontend
+                            // 1. Dispatch response to pending synchronous caller FIRST
+                            // with sub-microsecond latency before any IPC event emit.
+                            let was_resolved = try_resolve_pending_reply(&val, &replies_map);
+
+                            // 2. Forward protocol events to frontend
                             let _ = app_handle_stdout.emit("engine-event", &val);
 
-                            // Dispatch response to pending synchronous caller only if this is
-                            // a terminal/acknowledgement event (never consume for streaming progress)
-                            try_resolve_pending_reply(&val, &replies_map);
+                            if was_resolved {
+                                if let Some(req_id) = val.get("request_id").and_then(|v| v.as_str()) {
+                                    log::debug!("[IPC] [RESOLVED_EARLY] request_id={}", req_id);
+                                }
+                            }
                         } else {
                             log::warn!("Non-JSON received from engine stdout: {}", clean);
                         }
@@ -404,6 +410,19 @@ impl EngineSupervisor {
             }
 
             running_flag.store(false, Ordering::SeqCst);
+            // Immediately drain all pending reply channels to unblock waiting callers on process exit
+            {
+                let mut map = replies_map.lock().unwrap();
+                let pending_count = map.len();
+                map.clear();
+                if pending_count > 0 {
+                    log::warn!(
+                        "[IPC] Dropped {} pending reply channels due to engine process termination",
+                        pending_count
+                    );
+                }
+            }
+
             let _ = app_handle_stdout.emit(
                 "engine-event",
                 serde_json::json!({
@@ -434,6 +453,7 @@ impl EngineSupervisor {
     ) -> Result<serde_json::Value, String> {
         self.start()?;
 
+        let start_time = std::time::Instant::now();
         let request_id = format!(
             "req-{}",
             self.request_counter.fetch_add(1, Ordering::SeqCst)
@@ -441,32 +461,73 @@ impl EngineSupervisor {
         payload.insert("action".to_string(), serde_json::json!(action));
         payload.insert("request_id".to_string(), serde_json::json!(request_id));
 
+        log::info!(
+            "[IPC] [RUST->PY] action={} request_id={}",
+            action,
+            request_id
+        );
+
         let (tx, rx) = channel();
         {
             let mut map = self.pending_replies.lock().unwrap();
             map.insert(request_id.clone(), tx);
         }
 
-        let cmd_string = serde_json::to_string(&payload)
-            .map_err(|e| format!("Failed to serialize command: {}", e))?
-            + "\n";
+        let cmd_string = match serde_json::to_string(&payload) {
+            Ok(s) => s + "\n",
+            Err(e) => {
+                let mut map = self.pending_replies.lock().unwrap();
+                map.remove(&request_id);
+                log::error!(
+                    "[IPC] [SERIALIZE_ERROR] action={} request_id={} error={}",
+                    action,
+                    request_id,
+                    e
+                );
+                return Err(format!("Failed to serialize command: {}", e));
+            }
+        };
 
         {
             let mut stdin_guard = self.stdin.lock().unwrap();
             if let Some(ref mut stdin) = *stdin_guard {
-                stdin
-                    .write_all(cmd_string.as_bytes())
-                    .map_err(|e| format!("Failed to write to engine stdin: {}", e))?;
-                stdin
-                    .flush()
-                    .map_err(|e| format!("Failed to flush engine stdin: {}", e))?;
+                if let Err(e) = stdin.write_all(cmd_string.as_bytes()) {
+                    let mut map = self.pending_replies.lock().unwrap();
+                    map.remove(&request_id);
+                    log::error!(
+                        "[IPC] [WRITE_ERROR] action={} request_id={} error={}",
+                        action,
+                        request_id,
+                        e
+                    );
+                    return Err(format!("Failed to write to engine stdin: {}", e));
+                }
+                if let Err(e) = stdin.flush() {
+                    let mut map = self.pending_replies.lock().unwrap();
+                    map.remove(&request_id);
+                    log::error!(
+                        "[IPC] [FLUSH_ERROR] action={} request_id={} error={}",
+                        action,
+                        request_id,
+                        e
+                    );
+                    return Err(format!("Failed to flush engine stdin: {}", e));
+                }
             } else {
+                let mut map = self.pending_replies.lock().unwrap();
+                map.remove(&request_id);
+                log::error!(
+                    "[IPC] [STDIN_UNAVAILABLE] action={} request_id={}",
+                    action,
+                    request_id
+                );
                 return Err("Engine stdin is not available".to_string());
             }
         }
 
         match rx.recv_timeout(timeout) {
             Ok(response) => {
+                let elapsed = start_time.elapsed();
                 if response.get("type").and_then(|v| v.as_str()) == Some("error") {
                     let code = response
                         .get("error_code")
@@ -476,23 +537,69 @@ impl EngineSupervisor {
                         .get("message")
                         .and_then(|v| v.as_str())
                         .unwrap_or("Unknown engine error");
+                    log::warn!(
+                        "[IPC] [RESOLVED_ERROR] action={} request_id={} error_code={} elapsed_ms={}",
+                        action,
+                        request_id,
+                        code,
+                        elapsed.as_millis()
+                    );
                     Err(format!("{}: {}", code, msg))
                 } else {
+                    log::info!(
+                        "[IPC] [RESOLVED_OK] action={} request_id={} elapsed_ms={}",
+                        action,
+                        request_id,
+                        elapsed.as_millis()
+                    );
                     Ok(response)
                 }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                let elapsed = start_time.elapsed();
                 let mut map = self.pending_replies.lock().unwrap();
                 map.remove(&request_id);
+                log::error!(
+                    "[IPC] [TIMEOUT] action={} request_id={} elapsed_ms={}",
+                    action,
+                    request_id,
+                    elapsed.as_millis()
+                );
                 Err(format!(
                     "Timeout waiting for response to action '{}'",
                     action
                 ))
             }
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                let elapsed = start_time.elapsed();
+                let mut map = self.pending_replies.lock().unwrap();
+                map.remove(&request_id);
+                log::error!(
+                    "[IPC] [DISCONNECTED] action={} request_id={} elapsed_ms={}",
+                    action,
+                    request_id,
+                    elapsed.as_millis()
+                );
                 Err("Engine bridge process disconnected unexpectedly".to_string())
             }
         }
+    }
+
+    /// Asynchronous non-blocking wrapper that offloads `send_command` execution
+    /// to Tokio's blocking worker threadpool, guaranteeing that the async runtime
+    /// worker threads are never starved by `recv_timeout` during concurrent commands.
+    pub async fn send_command_async(
+        self: &Arc<Self>,
+        action: &'static str,
+        payload: serde_json::Map<String, serde_json::Value>,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, String> {
+        let supervisor = Arc::clone(self);
+        tauri::async_runtime::spawn_blocking(move || {
+            supervisor.send_command(action, payload, timeout)
+        })
+        .await
+        .map_err(|e| format!("Task execution failed for action '{}': {}", action, e))?
     }
 
     pub fn stop(&self) {
@@ -556,7 +663,7 @@ pub async fn init_engine(
     let resolved_path = state.resolve_db_path(db_path.as_deref())?;
     let mut payload = serde_json::Map::new();
     payload.insert("db_path".to_string(), serde_json::json!(resolved_path));
-    state.send_command("init", payload, Duration::from_secs(15))
+    state.send_command_async("init", payload, Duration::from_secs(15)).await
 }
 
 #[tauri::command]
@@ -564,7 +671,7 @@ pub async fn get_system_status(
     state: tauri::State<'_, Arc<EngineSupervisor>>,
 ) -> Result<serde_json::Value, String> {
     let payload = serde_json::Map::new();
-    state.send_command("get_system_status", payload, Duration::from_secs(5))
+    state.send_command_async("get_system_status", payload, Duration::from_secs(5)).await
 }
 
 #[tauri::command]
@@ -582,7 +689,7 @@ pub async fn start_audit(
     if let Some(cfg) = config {
         payload.insert("config".to_string(), cfg);
     }
-    state.send_command("start_audit", payload, Duration::from_secs(10))
+    state.send_command_async("start_audit", payload, Duration::from_secs(10)).await
 }
 
 #[tauri::command]
@@ -594,7 +701,7 @@ pub async fn cancel_audit(
     if let Some(aid) = audit_run_id {
         payload.insert("audit_run_id".to_string(), serde_json::json!(aid));
     }
-    state.send_command("cancel_audit", payload, Duration::from_secs(5))
+    state.send_command_async("cancel_audit", payload, Duration::from_secs(5)).await
 }
 
 #[tauri::command]
@@ -606,7 +713,7 @@ pub async fn pause_audit(
     if let Some(aid) = audit_run_id {
         payload.insert("audit_run_id".to_string(), serde_json::json!(aid));
     }
-    state.send_command("pause_audit", payload, Duration::from_secs(5))
+    state.send_command_async("pause_audit", payload, Duration::from_secs(5)).await
 }
 
 #[tauri::command]
@@ -618,7 +725,7 @@ pub async fn resume_audit(
     if let Some(aid) = audit_run_id {
         payload.insert("audit_run_id".to_string(), serde_json::json!(aid));
     }
-    state.send_command("resume_audit", payload, Duration::from_secs(5))
+    state.send_command_async("resume_audit", payload, Duration::from_secs(5)).await
 }
 
 pub fn build_list_projects_payload(
@@ -674,7 +781,7 @@ pub async fn list_projects(
     offset: Option<u32>,
 ) -> Result<serde_json::Value, String> {
     let payload = build_list_projects_payload(limit, offset);
-    state.send_command("list_projects", payload, Duration::from_secs(10))
+    state.send_command_async("list_projects", payload, Duration::from_secs(10)).await
 }
 
 #[tauri::command]
@@ -685,7 +792,7 @@ pub async fn list_audit_runs(
     offset: Option<u32>,
 ) -> Result<serde_json::Value, String> {
     let payload = build_list_audit_runs_payload(project_id, limit, offset);
-    state.send_command("list_audit_runs", payload, Duration::from_secs(10))
+    state.send_command_async("list_audit_runs", payload, Duration::from_secs(10)).await
 }
 
 #[tauri::command]
@@ -694,7 +801,7 @@ pub async fn get_audit_details(
     audit_run_id: String,
 ) -> Result<serde_json::Value, String> {
     let payload = build_get_audit_details_payload(&audit_run_id)?;
-    state.send_command("get_audit_details", payload, Duration::from_secs(10))
+    state.send_command_async("get_audit_details", payload, Duration::from_secs(10)).await
 }
 
 pub fn build_list_pages_payload(
@@ -752,13 +859,13 @@ pub fn build_list_issues_payload(
     }
     if let Some(cat) = category {
         let trimmed_cat = cat.trim();
-        if !trimmed_cat.is_empty() {
+        if !trimmed_cat.is_empty() && !trimmed_cat.eq_ignore_ascii_case("all") {
             payload.insert("category".to_string(), serde_json::json!(trimmed_cat));
         }
     }
     if let Some(sev) = severity {
         let trimmed_sev = sev.trim();
-        if !trimmed_sev.is_empty() {
+        if !trimmed_sev.is_empty() && !trimmed_sev.eq_ignore_ascii_case("all") {
             payload.insert("severity".to_string(), serde_json::json!(trimmed_sev));
         }
     }
@@ -804,7 +911,7 @@ pub async fn list_pages(
         status_code,
         search.as_deref(),
     )?;
-    state.send_command("list_pages", payload, Duration::from_secs(10))
+    state.send_command_async("list_pages", payload, Duration::from_secs(10)).await
 }
 
 #[tauri::command]
@@ -825,7 +932,7 @@ pub async fn list_issues(
         severity.as_deref(),
         page_id,
     )?;
-    state.send_command("list_issues", payload, Duration::from_secs(10))
+    state.send_command_async("list_issues", payload, Duration::from_secs(10)).await
 }
 
 #[tauri::command]
@@ -835,7 +942,7 @@ pub async fn get_page_details(
     page_id: i64,
 ) -> Result<serde_json::Value, String> {
     let payload = build_get_page_details_payload(&audit_run_id, page_id)?;
-    state.send_command("get_page_details", payload, Duration::from_secs(10))
+    state.send_command_async("get_page_details", payload, Duration::from_secs(10)).await
 }
 
 pub fn build_list_links_payload(
@@ -922,7 +1029,7 @@ pub async fn list_links(
         is_ugc,
         search.as_deref(),
     )?;
-    state.send_command("list_links", payload, Duration::from_secs(10))
+    state.send_command_async("list_links", payload, Duration::from_secs(10)).await
 }
 
 pub fn build_generate_report_payload(
@@ -1021,7 +1128,7 @@ pub async fn generate_report(
         report_type.as_deref(),
         output_path.as_deref(),
     )?;
-    state.send_command("generate_report", payload, Duration::from_secs(10))
+    state.send_command_async("generate_report", payload, Duration::from_secs(10)).await
 }
 
 #[tauri::command]
@@ -1101,7 +1208,7 @@ pub async fn export_data(
         output_path.as_deref(),
         filters,
     )?;
-    state.send_command("export_data", payload, Duration::from_secs(30))
+    state.send_command_async("export_data", payload, Duration::from_secs(30)).await
 }
 
 pub fn build_delete_project_payload(project_id: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
@@ -1120,7 +1227,7 @@ pub async fn delete_project(
     project_id: String,
 ) -> Result<serde_json::Value, String> {
     let payload = build_delete_project_payload(&project_id)?;
-    state.send_command("delete_project", payload, Duration::from_secs(15))
+    state.send_command_async("delete_project", payload, Duration::from_secs(15)).await
 }
 
 pub fn build_delete_audit_run_payload(audit_run_id: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
@@ -1139,7 +1246,7 @@ pub async fn delete_audit_run(
     audit_run_id: String,
 ) -> Result<serde_json::Value, String> {
     let payload = build_delete_audit_run_payload(&audit_run_id)?;
-    state.send_command("delete_audit_run", payload, Duration::from_secs(15))
+    state.send_command_async("delete_audit_run", payload, Duration::from_secs(15)).await
 }
 
 // ---------------------------------------------------------------------------
@@ -1825,11 +1932,16 @@ mod tests {
         assert_eq!(full.get("severity"), Some(&serde_json::json!("critical")));
         assert_eq!(full.get("page_id"), Some(&serde_json::json!(15)));
 
-        // Empty category/severity strings are omitted
+        // Empty category/severity strings or "all" are omitted
         let empty_filters = build_list_issues_payload("run-iss-3", None, None, Some("   "), Some("   "), None)
             .expect("Expected valid payload with empty filters omitted");
         assert!(!empty_filters.contains_key("category"));
         assert!(!empty_filters.contains_key("severity"));
+
+        let all_filters = build_list_issues_payload("run-iss-3b", None, None, Some("All"), Some("ALL"), None)
+            .expect("Expected valid payload with 'all' filters omitted");
+        assert!(!all_filters.contains_key("category"));
+        assert!(!all_filters.contains_key("severity"));
 
         // Non-positive page_id rejected
         let err_zero = build_list_issues_payload("run-iss-4", None, None, None, None, Some(0))
@@ -2341,5 +2453,118 @@ mod tests {
         let received = rx.try_recv().expect("Expected response");
         assert_eq!(received["action"], "delete_project");
         assert_eq!(received["data"]["deleted"], true);
+    }
+
+    #[test]
+    fn test_try_resolve_pending_reply_immediate_resolution() {
+        let replies = Mutex::new(HashMap::new());
+        let (tx, rx) = channel();
+        replies.lock().unwrap().insert("req-imm-1".to_string(), tx);
+
+        let ack = serde_json::json!({
+            "type": "ack",
+            "request_id": "req-imm-1",
+            "action": "start_audit",
+            "status": "starting"
+        });
+
+        assert!(try_resolve_pending_reply(&ack, &replies));
+        // Must be removed immediately from map
+        assert!(!replies.lock().unwrap().contains_key("req-imm-1"));
+        // Receiver must have payload immediately
+        let res = rx.try_recv().expect("Expected response on channel");
+        assert_eq!(res["action"], "start_audit");
+        assert_eq!(res["status"], "starting");
+    }
+
+    #[test]
+    fn test_pending_replies_drain_on_process_termination() {
+        let replies = Mutex::new(HashMap::new());
+        let (tx1, rx1) = channel::<serde_json::Value>();
+        let (tx2, rx2) = channel::<serde_json::Value>();
+        let (tx3, rx3) = channel::<serde_json::Value>();
+
+        replies.lock().unwrap().insert("req-t1".to_string(), tx1);
+        replies.lock().unwrap().insert("req-t2".to_string(), tx2);
+        replies.lock().unwrap().insert("req-t3".to_string(), tx3);
+
+        assert_eq!(replies.lock().unwrap().len(), 3);
+
+        // Simulate reader thread termination logic:
+        {
+            let mut map = replies.lock().unwrap();
+            map.clear();
+        }
+
+        // All receivers must be immediately notified of Disconnected without hanging
+        assert_eq!(rx1.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+        assert_eq!(rx2.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+        assert_eq!(rx3.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+    }
+
+    #[test]
+    fn test_multiple_concurrent_pending_replies_out_of_order() {
+        let replies = Mutex::new(HashMap::new());
+        let (tx_a, rx_a) = channel();
+        let (tx_b, rx_b) = channel();
+        let (tx_c, rx_c) = channel();
+
+        replies.lock().unwrap().insert("req-a".to_string(), tx_a);
+        replies.lock().unwrap().insert("req-b".to_string(), tx_b);
+        replies.lock().unwrap().insert("req-c".to_string(), tx_c);
+
+        // B arrives first
+        let reply_b = serde_json::json!({
+            "type": "ack",
+            "request_id": "req-b",
+            "action": "list_projects",
+            "status": "ok"
+        });
+        assert!(try_resolve_pending_reply(&reply_b, &replies));
+
+        // C arrives second (with error)
+        let reply_c = serde_json::json!({
+            "type": "error",
+            "request_id": "req-c",
+            "error_code": "AUDIT_NOT_FOUND",
+            "message": "Not found"
+        });
+        assert!(try_resolve_pending_reply(&reply_c, &replies));
+
+        // A arrives third
+        let reply_a = serde_json::json!({
+            "type": "ack",
+            "request_id": "req-a",
+            "action": "get_system_status",
+            "status": "ok"
+        });
+        assert!(try_resolve_pending_reply(&reply_a, &replies));
+
+        // Verify each receiver got its exact corresponding reply
+        let val_b = rx_b.try_recv().unwrap();
+        assert_eq!(val_b["action"], "list_projects");
+
+        let val_c = rx_c.try_recv().unwrap();
+        assert_eq!(val_c["error_code"], "AUDIT_NOT_FOUND");
+
+        let val_a = rx_a.try_recv().unwrap();
+        assert_eq!(val_a["action"], "get_system_status");
+
+        assert!(replies.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_is_synchronous_reply_extended_coverage() {
+        // Must reject progress and analysis_progress
+        assert!(!is_synchronous_reply(&serde_json::json!({"type": "progress"})));
+        assert!(!is_synchronous_reply(&serde_json::json!({"type": "analysis_progress"})));
+
+        // Must accept standard command terminal events
+        assert!(is_synchronous_reply(&serde_json::json!({"type": "ack"})));
+        assert!(is_synchronous_reply(&serde_json::json!({"type": "ready"})));
+        assert!(is_synchronous_reply(&serde_json::json!({"type": "error"})));
+        assert!(is_synchronous_reply(&serde_json::json!({"type": "finished"})));
+        assert!(is_synchronous_reply(&serde_json::json!({"type": "report_generated"})));
+        assert!(is_synchronous_reply(&serde_json::json!({"type": "shutdown_complete"})));
     }
 }

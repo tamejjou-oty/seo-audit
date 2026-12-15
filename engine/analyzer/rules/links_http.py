@@ -463,3 +463,105 @@ class TemporaryRedirectRule(BaseRule):
                     )
                 )
         return findings
+
+
+class GenericAnchorTextRule(BaseRule):
+    """Flags internal links using non-descriptive generic anchor text."""
+
+    code = "generic_anchor_text"
+    name = "Generic Anchor Text"
+    category = IssueCategory.LINKS
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Internal hyperlink uses non-descriptive anchor text (such as 'click here', 'read more', 'learn more'). "
+        "Descriptive anchor text provides topical relevance signals to search engines."
+    )
+
+    GENERIC_WORDS = frozenset({
+        "click here",
+        "read more",
+        "learn more",
+        "here",
+        "link",
+        "more",
+        "details",
+        "this link",
+        "view more",
+        "see more",
+        "continue",
+        "en savoir plus",
+        "cliquez ici",
+        "lire la suite",
+    })
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        seen: set[tuple[int, str]] = set()
+
+        for link in context.internal_links:
+            anchor = " ".join((link.anchor_text or "").split()).lower()
+            if not anchor or anchor not in self.GENERIC_WORDS:
+                continue
+
+            dedup_key = (link.source_page_id, link.url)
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+
+            source_page = context.pages_by_id.get(link.source_page_id)
+            source_url = source_page.url if source_page else link.url
+
+            findings.append(
+                Finding(
+                    code=self.code,
+                    category=self.category,
+                    severity=self.default_severity,
+                    message=f"Internal link to '{link.url}' uses generic anchor text '{link.anchor_text.strip()}'",
+                    page_id=link.source_page_id,
+                    affected_url=source_url,
+                    details={
+                        "target_url": link.url,
+                        "anchor_text": link.anchor_text.strip(),
+                        "raw_href": link.raw_href,
+                    },
+                )
+            )
+        return findings
+
+
+class DeepClickDepthRule(BaseRule):
+    """Flags indexable pages that require more than 4 clicks from the homepage to reach."""
+
+    code = "deep_click_depth"
+    name = "Deep Click Depth (> 4)"
+    category = IssueCategory.LINKS
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Page has a click depth greater than 4 hops from the crawl seed. "
+        "Pages buried deep in website hierarchy receive less crawl budget and page authority."
+    )
+
+    def __init__(self, max_depth: int = 4) -> None:
+        self.max_depth = max_depth
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            if not (page.success and page.status_code == 200 and not page.is_redirect):
+                continue
+            if page.depth > self.max_depth:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page is {page.depth} clicks away from homepage (recommended max is {self.max_depth})",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "depth": page.depth,
+                            "max_recommended_depth": self.max_depth,
+                        },
+                    )
+                )
+        return findings

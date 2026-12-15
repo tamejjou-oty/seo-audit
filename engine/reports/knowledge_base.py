@@ -65,6 +65,20 @@ CATEGORY_CLIENT_INFO: dict[str, dict[str, str]] = {
             "across networks like Facebook, LinkedIn, and X, maximizing visual engagement and referral traffic."
         ),
     },
+    "structured_data": {
+        "title": "Structured Data & Schema.org Markup",
+        "description": (
+            "Structured data (Schema.org JSON-LD / Microdata) enables rich snippets, product prices, "
+            "review stars, breadcrumbs, and enhanced search results, helping search engines understand your entities."
+        ),
+    },
+    "international": {
+        "title": "International SEO & Hreflang",
+        "description": (
+            "Hreflang annotations direct search engines to serve language- and region-appropriate "
+            "versions of your content to international audiences, preventing duplicate content conflicts."
+        ),
+    },
 }
 
 
@@ -546,6 +560,180 @@ ISSUE_TECHNICAL_KNOWLEDGE: dict[str, dict[str, str]] = {
             "Add explicit width and height attributes to all <img> tags."
         ),
         "expected": "width and height attributes on <img> tags",
+    },
+    "x_robots_noindex": {
+        "name": "X-Robots-Tag Noindex Header",
+        "impact": "HTTP header instructs search engines not to index this page, preventing it from appearing in search results.",
+        "guidance": "Remove 'noindex' from the X-Robots-Tag HTTP response header if this page should be indexed.",
+        "expected": "No 'noindex' in X-Robots-Tag response header",
+    },
+    "canonical_relative": {
+        "name": "Relative Canonical URL",
+        "impact": "Relative canonical URLs can be misinterpreted by crawlers when protocols, hostnames, or paths vary.",
+        "guidance": "Convert relative canonical links to absolute URLs including protocol and domain.",
+        "expected": "Absolute canonical URL with scheme and host",
+    },
+    "canonical_points_to_redirect": {
+        "name": "Canonical Points to Redirect",
+        "impact": "Canonical links pointing to redirecting URLs cause crawl inefficiencies and delayed indexing signals.",
+        "guidance": "Update the canonical link to point directly to the final 200 OK destination URL.",
+        "expected": "Direct canonical link to 200 OK destination",
+    },
+    "canonical_points_to_error": {
+        "name": "Canonical Points to Error Page",
+        "impact": "Canonical link points to a 4xx client or 5xx server error, preventing search engines from establishing canonical authority.",
+        "guidance": "Correct the canonical URL to point to a valid, live 200 OK page or remove it if no canonical version exists.",
+        "expected": "Canonical URL pointing to a 200 OK response",
+    },
+    "canonical_points_to_homepage": {
+        "name": "Deep Page Canonical Points to Homepage",
+        "impact": "Deep subpages pointing their canonical tag to the homepage tell search engines to de-index the subpage and treat the homepage as duplicate.",
+        "guidance": "Set self-referential canonical tags on deep pages or point them to true duplicate equivalents, not the root homepage.",
+        "expected": "Self-referencing canonical or valid duplicate target",
+    },
+    "soft_404": {
+        "name": "Soft 404 (Missing Content with 200 OK)",
+        "impact": "Page displays 'page not found' or error indicators but returns HTTP 200 OK, confusing search crawlers and wasting crawl budget.",
+        "guidance": "Configure the web server to return true HTTP 404 Not Found or 410 Gone status codes for non-existent pages.",
+        "expected": "HTTP 404 / 410 response for missing content",
+    },
+    "trailing_slash_inconsistent": {
+        "name": "Inconsistent Trailing Slash in Canonical",
+        "impact": "URL paths differing only by trailing slashes create duplicate content versions and dilute internal link equity.",
+        "guidance": "Standardize all site URLs and canonical tags to consistently include or omit trailing slashes.",
+        "expected": "Consistent trailing slash pattern across URL and canonical",
+    },
+    "empty_heading": {
+        "name": "Empty Heading Tag",
+        "impact": "Empty heading tags (<h1-h6>) clutter semantic DOM structure without providing search engines or screen readers any topical context.",
+        "guidance": "Provide descriptive text within all heading elements or remove empty heading tags.",
+        "expected": "Non-empty text content inside heading tags",
+    },
+    "low_text_ratio": {
+        "name": "Low Text-to-HTML Ratio",
+        "impact": "Pages with excessive HTML markup relative to visible body text can indicate thin content, heavy code bloat, or poor indexable substance.",
+        "guidance": "Streamline inline scripts, styles, and redundant DOM wrappers, and enhance valuable textual content.",
+        "expected": "Text-to-HTML ratio >= 10%",
+    },
+    "title_length": {
+        "name": "Title Tag Length Out of Bounds",
+        "impact": "Titles outside 30 to 60 characters risk truncation in search results or underutilize available SERP headline width.",
+        "guidance": "Craft title tags between 30 and 60 characters for optimal SERP presentation.",
+        "expected": "Title tag length between 30 and 60 characters",
+    },
+    "meta_description_length": {
+        "name": "Meta Description Length Out of Bounds",
+        "impact": "Descriptions shorter than 70 or longer than 160 characters may be truncated or replaced algorithmically by search engines.",
+        "guidance": "Write concise, compelling meta descriptions between 70 and 160 characters with clear calls to action.",
+        "expected": "Meta description length between 70 and 160 characters",
+    },
+    "oversized_html": {
+        "name": "Oversized HTML Document",
+        "impact": "HTML documents exceeding 2MB slow down browser rendering, increase bandwidth costs, and risk truncation by search engine crawlers.",
+        "guidance": "Minimize DOM node count, remove inline Base64 data, and separate heavy scripts and CSS into cached external files.",
+        "expected": "HTML document size under 2MB",
+    },
+    "insecure_image": {
+        "name": "Insecure HTTP Image on HTTPS Page",
+        "impact": "Serving images over insecure HTTP on an HTTPS page creates mixed content warnings and degrades visitor trust.",
+        "guidance": "Update image source URLs to use HTTPS or relative paths.",
+        "expected": "All image src URLs served over HTTPS",
+    },
+    "image_oversized": {
+        "name": "Oversized Image Asset",
+        "impact": "Images exceeding 1MB significantly inflate page weight and delay Largest Contentful Paint (LCP).",
+        "guidance": "Compress images using modern formats (WebP, AVIF) and resize images to display dimensions.",
+        "expected": "Image file size under 1MB",
+    },
+    "missing_favicon": {
+        "name": "Missing Favicon",
+        "impact": "Missing favicons result in default browser globes in search results and browser tabs, weakening brand recognition.",
+        "guidance": "Add a <link rel='icon' href='/favicon.ico'> or apple-touch-icon in the document <head>.",
+        "expected": "Favicon declared via <link rel='icon'>",
+    },
+    "missing_manifest": {
+        "name": "Missing Web App Manifest",
+        "impact": "Without a web app manifest (<link rel='manifest'>), progressive web app (PWA) features and rich mobile install prompts are unavailable.",
+        "guidance": "Provide a valid web manifest.json declaring site name, icons, and display modes.",
+        "expected": "Web app manifest link in document <head>",
+    },
+    "insecure_internal_link": {
+        "name": "Insecure Internal Link (HTTP)",
+        "impact": "Linking to HTTP versions of internal pages triggers unnecessary redirects, risks mixed content warnings, and leaks referrer data.",
+        "guidance": "Update internal href links to use explicit HTTPS protocols.",
+        "expected": "Internal links using HTTPS protocol",
+    },
+    "generic_anchor_text": {
+        "name": "Generic or Non-Descriptive Anchor Text",
+        "impact": "Anchor text like 'click here', 'read more', or 'link' provides zero keyword context to search engines about target page relevance.",
+        "guidance": "Replace generic phrases with descriptive anchor text summarizing the destination topic.",
+        "expected": "Descriptive anchor text conveying destination relevance",
+    },
+    "deep_click_depth": {
+        "name": "Excessive Click Depth (> 3 Clicks)",
+        "impact": "Pages buried more than 3 clicks from the homepage receive lower PageRank distribution and are crawled less frequently.",
+        "guidance": "Improve site architecture with category landing pages, breadcrumbs, and cross-linking to bring deep pages within 3 clicks.",
+        "expected": "Click depth <= 3 from seed / homepage",
+    },
+    "slow_response": {
+        "name": "Slow Server Response Time (> 2.0s)",
+        "impact": "High Time to First Byte (TTFB) directly degrades user experience, increases bounce rates, and lowers crawl frequency.",
+        "guidance": "Optimize server-side caching, database queries, and CDN edge delivery to reduce response times below 500ms.",
+        "expected": "Server response time under 2000ms",
+    },
+    "mixed_content": {
+        "name": "Mixed Content (Insecure Passive/Active Assets)",
+        "impact": "Modern browsers block insecure scripts/stylesheets or flag pages with security warnings when loaded over HTTP on HTTPS sites.",
+        "guidance": "Ensure all subresources (scripts, styles, fonts, iframes) are requested over HTTPS.",
+        "expected": "All resources requested via secure HTTPS",
+    },
+    "json_ld_syntax_error": {
+        "name": "JSON-LD Structured Data Syntax Error",
+        "impact": "Syntax errors in <script type='application/ld+json'> blocks cause search engines to completely discard structured data and rich snippets.",
+        "guidance": "Validate JSON-LD syntax using a JSON validator and Google's Rich Results Test tool to fix syntax errors.",
+        "expected": "Valid, parseable JSON-LD syntax",
+    },
+    "structured_data_missing": {
+        "name": "Missing Structured Data on Key Page",
+        "impact": "Key pages (homepage, products, articles) without structured data miss rich snippet opportunities (prices, reviews, breadcrumbs).",
+        "guidance": "Implement appropriate Schema.org types (e.g. Organization, Product, Article) via JSON-LD in the page <head>.",
+        "expected": "Valid Schema.org structured data on key landing pages",
+    },
+    "schema_missing_required": {
+        "name": "Schema Missing Required Properties",
+        "impact": "Structured data missing required properties is rejected for Google Rich Results.",
+        "guidance": "Add all required Schema.org properties per Google Search Central documentation for the declared entity type.",
+        "expected": "All required Schema.org properties present",
+    },
+    "schema_duplicate_entities": {
+        "name": "Duplicate Primary Schema Entities",
+        "impact": "Declaring multiple conflicting primary entities creates ambiguity for search parsers.",
+        "guidance": "Consolidate multiple entity declarations into a unified schema or use nested @graph notation with unique @id identifiers.",
+        "expected": "Single unambiguous primary entity declaration per type",
+    },
+    "hreflang_invalid": {
+        "name": "Invalid Hreflang Language/Region Code",
+        "impact": "Invalid language or country codes cause search engines to ignore international targeting.",
+        "guidance": "Use valid BCP 47 language codes (e.g., 'en', 'fr', 'es-MX', or 'x-default').",
+        "expected": "Valid BCP 47 / ISO language and region codes",
+    },
+    "hreflang_missing_x_default": {
+        "name": "Missing hreflang='x-default' Annotation",
+        "impact": "Without an x-default hreflang tag, search engines lack a fallback destination for unmatched user languages and international visitors.",
+        "guidance": "Add a <link rel='alternate' hreflang='x-default' href='...'> pointing to the global or language selector landing page.",
+        "expected": "Presence of hreflang='x-default' alternate link",
+    },
+    "hreflang_non_reciprocal": {
+        "name": "Non-Reciprocal (Missing Return) Hreflang Link",
+        "impact": "If page A links to page B via hreflang, but page B does not link back to page A, search engines may discard the relationship.",
+        "guidance": "Ensure bidirectional reciprocity between localized versions.",
+        "expected": "Bidirectional reciprocal hreflang links between localized versions",
+    },
+    "hreflang_target_non_indexable": {
+        "name": "Hreflang Points to Non-Indexable or Error Page",
+        "impact": "Directing international users to broken (4xx/5xx), redirected (3xx), or noindexed URLs causes severe user experience and indexing failures.",
+        "guidance": "Update all hreflang URLs to point directly to canonical, indexable 200 OK localized pages.",
+        "expected": "All hreflang targets return 200 OK and are indexable",
     },
 }
 

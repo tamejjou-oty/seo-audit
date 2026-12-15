@@ -723,3 +723,91 @@ class H2MissingRule(BaseRule):
                     )
                 )
         return findings
+
+
+class EmptyHeadingRule(BaseRule):
+    """Flags pages containing empty heading elements (H1-H6) with no text."""
+
+    code = "empty_heading"
+    name = "Empty Heading Tag"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Page contains one or more heading tags (<h1> through <h6>) with no text content. "
+        "Empty headings create confusing document outline structures for accessibility and search engines."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.headings:
+                continue
+
+            empty_levels: list[int] = []
+            for h in meta.headings:
+                text = (h.get("text") or "").strip()
+                if not text:
+                    empty_levels.append(int(h.get("level", 1)))
+
+            if empty_levels:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page contains {len(empty_levels)} empty heading tag(s): {', '.join(f'H{lv}' for lv in empty_levels)}",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={"empty_heading_levels": empty_levels},
+                    )
+                )
+        return findings
+
+
+class LowTextRatioRule(BaseRule):
+    """Flags pages with a very low text-to-HTML ratio (< 10%) and thin word count."""
+
+    code = "low_text_ratio"
+    name = "Low Text to HTML Ratio"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Visible text constitutes less than 10% of total HTML page size and word count is under 100 words. "
+        "Low text-to-HTML ratio often indicates thin content, heavy inline scripts, or excessive template boilerplate."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            if not (page.success and page.status_code == 200 and not page.is_redirect):
+                continue
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None:
+                continue
+
+            html_size = meta.html_byte_size or page.content_length or 0
+            if html_size < 1000:
+                continue
+
+            text_size = len(meta.text_content.encode("utf-8", errors="replace")) if meta.text_content else 0
+            ratio = (text_size / html_size) * 100.0 if html_size > 0 else 0.0
+
+            if ratio < 10.0 and meta.word_count < 100:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Low text-to-HTML ratio ({ratio:.1f}%) with only {meta.word_count} words",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "ratio_percent": round(ratio, 2),
+                            "word_count": meta.word_count,
+                            "html_size_bytes": html_size,
+                            "text_size_bytes": text_size,
+                        },
+                    )
+                )
+        return findings

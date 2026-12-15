@@ -443,3 +443,284 @@ class UrlContainsUnderscoresRule(BaseRule):
                     )
                 )
         return findings
+
+
+class CanonicalRelativeRule(BaseRule):
+    """Flags canonical URL tags that specify a relative URL instead of an absolute URL."""
+
+    code = "canonical_relative"
+    name = "Relative Canonical URL"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Canonical link tag uses a relative URL path (e.g. href='/about') instead of a fully qualified "
+        "absolute URL with scheme and host (e.g. href='https://example.com/about')."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.raw_canonical_urls:
+                continue
+
+            relative_canonicals = [
+                u for u in meta.raw_canonical_urls
+                if not (u.startswith("http://") or u.startswith("https://") or u.startswith("//"))
+            ]
+            if relative_canonicals:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Canonical tag uses a relative URL instead of an absolute URL",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={"relative_canonical_urls": relative_canonicals},
+                    )
+                )
+        return findings
+
+
+class CanonicalPointsToRedirectRule(BaseRule):
+    """Flags canonical URLs pointing to target URLs that redirect (3xx)."""
+
+    code = "canonical_points_to_redirect"
+    name = "Canonical Points to Redirect"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Canonical tag points to a target URL that responds with an HTTP 3xx redirect. "
+        "Canonical tags should always point directly to the final 200 OK indexable destination."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.canonical_url:
+                continue
+
+            c_url = meta.canonical_url.strip()
+            target_page = context.pages_by_url.get(c_url) or context.pages_by_final_url.get(c_url)
+            if target_page is not None:
+                if target_page.is_redirect or (target_page.status_code is not None and 300 <= target_page.status_code < 400):
+                    findings.append(
+                        Finding(
+                            code=self.code,
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=f"Canonical URL points to a redirect (HTTP {target_page.status_code})",
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={
+                                "canonical_url": c_url,
+                                "target_status": target_page.status_code,
+                                "final_url": target_page.final_url,
+                            },
+                        )
+                    )
+        return findings
+
+
+class CanonicalPointsToErrorRule(BaseRule):
+    """Flags canonical URLs pointing to target URLs returning HTTP 4xx or 5xx errors."""
+
+    code = "canonical_points_to_error"
+    name = "Canonical Points to Error"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.CRITICAL
+    description = (
+        "Canonical tag points to a target URL that returns an HTTP client error (4xx) or server error (5xx)."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.canonical_url:
+                continue
+
+            c_url = meta.canonical_url.strip()
+            target_page = context.pages_by_url.get(c_url) or context.pages_by_final_url.get(c_url)
+            if target_page is not None:
+                if (target_page.status_code is not None and target_page.status_code >= 400) or not target_page.success:
+                    findings.append(
+                        Finding(
+                            code=self.code,
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=f"Canonical URL points to an error page (HTTP {target_page.status_code})",
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={
+                                "canonical_url": c_url,
+                                "target_status": target_page.status_code,
+                            },
+                        )
+                    )
+        return findings
+
+
+class CanonicalPointsToHomepageRule(BaseRule):
+    """Flags deep pages whose canonical tag erroneously points to the homepage root."""
+
+    code = "canonical_points_to_homepage"
+    name = "Canonical Points to Homepage"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "A deep or interior page specifies a canonical tag pointing to the website root/homepage. "
+        "This is usually a CMS misconfiguration that prevents search engines from indexing the interior page."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        from urllib.parse import urlparse
+
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.canonical_url:
+                continue
+
+            page_parsed = urlparse(page.url)
+            page_path = (page_parsed.path or "").strip()
+            # If the page itself is the homepage, self-canonical to homepage is expected
+            if page_path in ("", "/"):
+                continue
+
+            canon_parsed = urlparse(meta.canonical_url)
+            canon_path = (canon_parsed.path or "").strip()
+            if canon_path in ("", "/"):
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Interior page specifies canonical pointing to homepage: '{meta.canonical_url}'",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "page_path": page_path,
+                            "canonical_url": meta.canonical_url,
+                        },
+                    )
+                )
+        return findings
+
+
+class Soft404Rule(BaseRule):
+    """Flags pages returning HTTP 200 OK but whose content indicates a missing or deleted page."""
+
+    code = "soft_404"
+    name = "Soft 404 Detected"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.CRITICAL
+    description = (
+        "Page returns an HTTP 200 OK status code, but page title, heading, or content contains "
+        "'404', 'Page Not Found', or 'Not Found'. These should return a true 404 Not Found HTTP status."
+    )
+
+    INDICATORS = (
+        "404 not found",
+        "page not found",
+        "page introuvable",
+        "seite nicht gefunden",
+        "pagina non trovata",
+        "error 404",
+        "not found",
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            if page.status_code != 200 or page.is_redirect:
+                continue
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None:
+                continue
+
+            title_lower = (meta.title or "").lower()
+            h1s_lower = " ".join(meta.headings[i]["text"] for i in range(len(meta.headings)) if meta.headings[i].get("level") == 1).lower()
+
+            matched = False
+            for ind in self.INDICATORS:
+                if ind in title_lower or ind in h1s_lower:
+                    matched = True
+                    break
+
+            # Also check very thin body (< 30 words) containing 404
+            if not matched and meta.word_count < 30:
+                body_lower = meta.text_content.lower()
+                if "404" in body_lower and "not found" in body_lower:
+                    matched = True
+
+            if matched:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page returns HTTP 200 OK but displays a 'Page Not Found' (Soft 404) message",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "title": meta.title,
+                            "word_count": meta.word_count,
+                        },
+                    )
+                )
+        return findings
+
+
+class TrailingSlashInconsistentRule(BaseRule):
+    """Flags internal URLs differing only by trailing slash without canonical disambiguation."""
+
+    code = "trailing_slash_inconsistent"
+    name = "Inconsistent Trailing Slash"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Internal URLs were crawled or linked with inconsistent trailing slashes (e.g. /path and /path/), "
+        "which can cause duplicate content unless resolved by a 301 redirect or self-canonical."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        from urllib.parse import urlparse
+
+        # Map normalized url path (without trailing slash) to pages crawled
+        pages_by_norm_path: dict[str, list[tuple[str, int | None]]] = {}
+        for page in context.pages:
+            if not page.is_html or not page.success:
+                continue
+            parsed = urlparse(page.url)
+            path = parsed.path or ""
+            if path in ("", "/"):
+                continue
+            norm = f"{parsed.scheme}://{parsed.netloc}{path.rstrip('/')}"
+            if norm not in pages_by_norm_path:
+                pages_by_norm_path[norm] = []
+            pages_by_norm_path[norm].append((page.url, page.id))
+
+        for norm_url, variants in pages_by_norm_path.items():
+            if len(variants) > 1:
+                urls = [v[0] for v in variants]
+                # Check if they have distinct trailing slash states
+                has_slash = any(u.endswith("/") for u in urls)
+                no_slash = any(not u.endswith("/") for u in urls)
+                if has_slash and no_slash:
+                    for v_url, v_id in variants:
+                        findings.append(
+                            Finding(
+                                code=self.code,
+                                category=self.category,
+                                severity=self.default_severity,
+                                message=f"URL has duplicate trailing slash variant: {', '.join(urls)}",
+                                page_id=v_id,
+                                affected_url=v_url,
+                                details={"conflicting_urls": urls},
+                            )
+                        )
+        return findings

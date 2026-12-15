@@ -24,6 +24,8 @@ from engine.storage.migrations import (
 from engine.storage.models import (
     AuditRun,
     AuditStatus,
+    CrawlQueueRecord,
+    CrawlQueueStatus,
     IssueRecord,
     LinkRecord,
     PageRecord,
@@ -34,6 +36,7 @@ from engine.storage.models import (
 )
 from engine.storage.repositories import (
     AuditRunRepository,
+    CrawlQueueRepository,
     IssueRepository,
     LinkRepository,
     PageRepository,
@@ -43,6 +46,7 @@ from engine.storage.repositories import (
 )
 from engine.storage.schema_v1 import ALL_MIGRATIONS, MIGRATION_V1
 from engine.storage.schema_v2 import MIGRATION_V2
+from engine.storage.schema_v3 import MIGRATION_V3
 
 __all__ = [
     "ALL_MIGRATIONS",
@@ -51,6 +55,9 @@ __all__ = [
     "AuditRun",
     "AuditRunRepository",
     "AuditStatus",
+    "CrawlQueueRecord",
+    "CrawlQueueRepository",
+    "CrawlQueueStatus",
     "DatabaseManager",
     "FatalStorageError",
     "IssueRecord",
@@ -59,6 +66,7 @@ __all__ = [
     "LinkRepository",
     "MIGRATION_V1",
     "MIGRATION_V2",
+    "MIGRATION_V3",
     "Migration",
     "MigrationError",
     "MigrationIntegrityError",

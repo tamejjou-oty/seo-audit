@@ -35,6 +35,7 @@ from engine.storage.migrations import (
 )
 from engine.storage.schema_v1 import MIGRATION_V1
 from engine.storage.schema_v2 import MIGRATION_V2
+from engine.storage.schema_v3 import MIGRATION_V3
 
 # =============================================================================
 # 1. Path Classification Tests
@@ -332,7 +333,7 @@ def test_migration_runner_applies_v1_schema() -> None:
     try:
         runner = MigrationRunner(db)
         applied = runner.migrate()
-        assert applied == [1, 2]
+        assert applied == [1, 2, 3]
 
         # Verify schema_migrations record
         with db.get_connection() as conn:
@@ -351,6 +352,14 @@ def test_migration_runner_applies_v1_schema() -> None:
             assert row2["version"] == 2
             assert row2["name"] == "subresources_schema"
             assert row2["checksum"] == MIGRATION_V2.checksum
+
+            row3 = conn.execute(
+                "SELECT version, name, checksum FROM schema_migrations WHERE version = 3;"
+            ).fetchone()
+            assert row3 is not None
+            assert row3["version"] == 3
+            assert row3["name"] == "crawl_queue_schema"
+            assert row3["checksum"] == MIGRATION_V3.checksum
 
         # Subsequent run is a no-op
         applied_again = runner.migrate()

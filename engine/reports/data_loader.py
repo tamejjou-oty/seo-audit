@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
+from engine.analyzer.models import IssueCategory
 from engine.storage.repositories import (
     AuditRunRepository,
     IssueRepository,
@@ -124,8 +125,8 @@ class ReportDataLoader:
         by_sev: dict[str, list[IssueRecord]] = defaultdict(list)
         by_code: dict[str, list[IssueRecord]] = defaultdict(list)
 
-        for c in ("indexability", "content", "images", "links", "http"):
-            by_cat[c] = []
+        for c in IssueCategory:
+            by_cat[c.value] = []
         for s in ("critical", "warning", "info"):
             by_sev[s] = []
 

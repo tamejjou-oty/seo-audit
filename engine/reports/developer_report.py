@@ -242,7 +242,19 @@ class DeveloperReportGenerator:
             )
             return flowables
 
-        categories = ["indexability", "content", "images", "links", "http"]
+        standard_order = [
+            "indexability",
+            "content",
+            "images",
+            "links",
+            "http",
+            "security",
+            "social",
+            "structured_data",
+            "international",
+        ]
+        extra_categories = [c for c in self.data.issues_by_category if c not in standard_order]
+        categories = [c for c in standard_order if c in self.data.issues_by_category] + sorted(extra_categories)
 
         for cat in categories:
             cat_issues = self.data.issues_by_category.get(cat, [])

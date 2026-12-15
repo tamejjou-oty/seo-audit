@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from typing import TYPE_CHECKING, Any, Callable
 
 from engine.crawler.crawler import (
@@ -21,7 +22,11 @@ from engine.crawler.crawler import (
 from engine.storage.batch_writer import AuditBatchWriter, StoragePersistenceError
 from engine.storage.database import DatabaseManager
 from engine.storage.models import AuditStatus
-from engine.storage.repositories import AuditRunRepository, ProjectRepository
+from engine.storage.repositories import (
+    AuditRunRepository,
+    CrawlQueueRepository,
+    ProjectRepository,
+)
 
 if TYPE_CHECKING:
     from engine.crawler.http_client import HttpClient
@@ -100,6 +105,7 @@ def run_audit(
     # 6. Instantiate crawler with shared token, writer callback, and optional progress
     crawled_count = 0
     progress_lock = threading.Lock()
+    crawl_start_time = time.time()
 
     def _page_crawled_callback(page: CrawledPage) -> None:
         writer.on_page_crawled(page)
@@ -109,6 +115,13 @@ def run_audit(
                 crawled_count += 1
                 current_count = crawled_count
             try:
+                now = time.time()
+                elapsed = max(0.1, now - crawl_start_time)
+                speed = round(current_count / elapsed, 2)
+                disc_count = getattr(writer, "discovered_urls_count", 0) or current_count
+                remaining = max(0, disc_count - current_count)
+                eta = round(remaining / speed, 1) if speed > 0 and remaining > 0 else 0.0
+
                 on_progress({
                     "audit_run_id": audit_run_id,
                     "crawled_count": current_count,
@@ -120,6 +133,9 @@ def run_audit(
                     "response_time_ms": page.response_time_ms,
                     "success": page.success,
                     "error": page.error,
+                    "queue_size": remaining,
+                    "crawl_speed": speed,
+                    "eta_seconds": eta,
                 })
             except Exception as cb_err:
                 logger.warning("on_progress callback raised exception: %s", cb_err)
@@ -132,6 +148,8 @@ def run_audit(
             _page_crawled_callback if on_progress is not None else writer.on_page_crawled
         ),
         retain_pages=retain_pages,
+        queue_repo=CrawlQueueRepository(db),
+        audit_run_id=audit_run_id,
     )
 
     # 7. Execute crawl run

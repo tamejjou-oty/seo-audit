@@ -40,6 +40,9 @@ class IssueCategory(StrEnum):
     HTTP = "http"
     SECURITY = "security"
     SOCIAL = "social"
+    STRUCTURED_DATA = "structured_data"
+    INTERNATIONAL = "international"
+    CMS_ECOMMERCE = "cms_ecommerce"
 
 
 @dataclass(slots=True)

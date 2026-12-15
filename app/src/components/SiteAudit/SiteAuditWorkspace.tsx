@@ -859,6 +859,8 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
                 <option value="http">Status Codes & HTTP</option>
                 <option value="security">Security</option>
                 <option value="social">Social & Metadata</option>
+                <option value="structured_data">Structured Data</option>
+                <option value="international">International SEO</option>
               </select>
             </div>
 

@@ -1295,3 +1295,56 @@ def test_reports_with_security_and_social_categories(
     assert res_client.pdf_path == str(client_path)
     assert res_dev.pdf_path == str(dev_path)
 
+
+def test_reports_include_structured_data_and_international_categories(
+    db: DatabaseManager, sample_project: str, tmp_path: Path
+) -> None:
+    """Verify that reports cleanly format structured_data and international findings."""
+    run = _create_audit_run(db, sample_project, seed_url="https://schema-intl-test.com/")
+    page_repo = PageRepository(db)
+    issue_repo = IssueRepository(db)
+
+    p1 = page_repo.insert_page(_make_page_record(run.id, "https://schema-intl-test.com/product/1"))
+    assert p1.id is not None
+
+    issue_repo.create_issue(
+        audit_run_id=run.id,
+        page_id=p1.id,
+        code="json_ld_syntax_error",
+        category="structured_data",
+        severity="critical",
+        message="Unparseable JSON-LD syntax in ld+json script",
+        details={"error": "Expecting ',' delimiter: line 1 column 45"},
+    )
+    issue_repo.create_issue(
+        audit_run_id=run.id,
+        page_id=p1.id,
+        code="hreflang_invalid",
+        category="international",
+        severity="critical",
+        message="Invalid hreflang language code 'eng-usa'",
+        details={"raw_hreflang": "eng-usa"},
+    )
+    issue_repo.create_issue(
+        audit_run_id=run.id,
+        page_id=p1.id,
+        code="hreflang_missing_x_default",
+        category="international",
+        severity="warning",
+        message="Missing hreflang x-default alternate tag",
+    )
+
+    client_path = tmp_path / "client_report_schema.pdf"
+    dev_path = tmp_path / "dev_report_schema.pdf"
+
+    res_client = generate_client_report(db, run.id, output_path=client_path)
+    res_dev = generate_developer_report(db, run.id, output_path=dev_path)
+
+    assert client_path.exists()
+    assert client_path.stat().st_size > 1000
+    assert dev_path.exists()
+    assert dev_path.stat().st_size > 1000
+    assert res_client.pdf_path == str(client_path)
+    assert res_dev.pdf_path == str(dev_path)
+
+

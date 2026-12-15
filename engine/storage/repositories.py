@@ -19,6 +19,8 @@ from engine.storage.database import DatabaseManager
 from engine.storage.models import (
     AuditRun,
     AuditStatus,
+    CrawlQueueRecord,
+    CrawlQueueStatus,
     IssueRecord,
     LinkRecord,
     PageRecord,
@@ -723,6 +725,28 @@ class PageRepository(_RepositoryBase):
             return int(conn.execute(sql, (audit_run_id,)).fetchone()[0])
 
 
+def _serialize_open_graph_with_metadata(m: PageSeoMetadata) -> str:
+    """Pack extended metadata (structured data, favicon, manifest, raw canonicals) into open_graph_json."""
+    og = dict(m.open_graph) if m.open_graph else {}
+    if m.structured_data:
+        og["__structured_data__"] = json.dumps(m.structured_data)
+    if m.structured_data_raw:
+        og["__structured_data_raw__"] = json.dumps(m.structured_data_raw)
+    if m.structured_data_errors:
+        og["__structured_data_errors__"] = json.dumps(m.structured_data_errors)
+    if m.microdata_types:
+        og["__microdata_types__"] = json.dumps(m.microdata_types)
+    if m.favicon_url:
+        og["__favicon_url__"] = m.favicon_url
+    if m.manifest_url:
+        og["__manifest_url__"] = m.manifest_url
+    if m.raw_canonical_urls:
+        og["__raw_canonical_urls__"] = json.dumps(m.raw_canonical_urls)
+    if m.html_byte_size:
+        og["__html_byte_size__"] = str(m.html_byte_size)
+    return json.dumps(og)
+
+
 class PageSeoMetadataRepository(_RepositoryBase):
     """Repository managing PageSeoMetadata persistence and retrieval."""
 
@@ -767,7 +791,7 @@ class PageSeoMetadataRepository(_RepositoryBase):
             metadata.images_missing_alt_count,
             metadata.images_empty_alt_count,
             json.dumps(metadata.hreflangs),
-            json.dumps(metadata.open_graph),
+            _serialize_open_graph_with_metadata(metadata),
             json.dumps(metadata.twitter_card),
             metadata.lang,
             metadata.charset,
@@ -825,7 +849,7 @@ class PageSeoMetadataRepository(_RepositoryBase):
                     m.images_missing_alt_count,
                     m.images_empty_alt_count,
                     json.dumps(m.hreflangs),
-                    json.dumps(m.open_graph),
+                    _serialize_open_graph_with_metadata(m),
                     json.dumps(m.twitter_card),
                     m.lang,
                     m.charset,
@@ -1572,4 +1596,202 @@ class SubresourceRepository(_RepositoryBase):
 
         with self._read_conn() as conn:
             return int(conn.execute(sql, tuple(params)).fetchone()[0])
+
+
+class CrawlQueueRepository(_RepositoryBase):
+    """Data access repository for persistent crawl queue operations."""
+
+    def enqueue_urls(
+        self,
+        audit_run_id: str,
+        urls_with_depth: Sequence[tuple[str, int]],
+        initial_status: str = "discovered",
+    ) -> int:
+        """Batch insert discovered URLs into the persistent crawl queue.
+
+        Uses INSERT OR IGNORE to guarantee deduplication at database level.
+        Returns the number of new records actually inserted.
+        """
+        if not urls_with_depth:
+            return 0
+
+        now_str = _now_utc_iso()
+        rows = [
+            (audit_run_id, u, d, initial_status, now_str, 0)
+            for u, d in urls_with_depth
+        ]
+
+        sql = """
+        INSERT OR IGNORE INTO crawl_queue (
+            audit_run_id, url, depth, status, discovered_at, retry_count
+        ) VALUES (?, ?, ?, ?, ?, ?);
+        """
+        with self._write_conn() as conn:
+            cursor = conn.executemany(sql, rows)
+            return cursor.rowcount if cursor.rowcount > 0 else 0
+
+    def fetch_pending_batch(
+        self,
+        audit_run_id: str,
+        limit: int = 100,
+    ) -> list[CrawlQueueRecord]:
+        """Fetch the next batch of pending URLs ordered by depth ASC, id ASC."""
+        sql = """
+        SELECT * FROM crawl_queue
+        WHERE audit_run_id = ? AND status IN ('discovered', 'queued')
+        ORDER BY depth ASC, id ASC
+        LIMIT ?;
+        """
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, (audit_run_id, max(1, limit))).fetchall()
+            return [CrawlQueueRecord.from_row(r) for r in rows]
+
+    def mark_crawling(self, audit_run_id: str, ids: Sequence[int]) -> None:
+        """Mark discrete queue records as currently undergoing crawling."""
+        if not ids:
+            return
+        placeholders = ",".join("?" for _ in ids)
+        sql = f"""
+        UPDATE crawl_queue
+        SET status = 'crawling'
+        WHERE audit_run_id = ? AND id IN ({placeholders});
+        """
+        params = [audit_run_id, *ids]
+        with self._write_conn() as conn:
+            conn.execute(sql, tuple(params))
+
+    def mark_crawled(
+        self,
+        audit_run_id: str,
+        url: str,
+        http_status: int | None = None,
+        crawled_at: str | None = None,
+    ) -> None:
+        """Mark a URL record as successfully crawled."""
+        now_str = crawled_at or _now_utc_iso()
+        sql = """
+        UPDATE crawl_queue
+        SET status = 'crawled', http_status = ?, crawled_at = ?
+        WHERE audit_run_id = ? AND url = ?;
+        """
+        with self._write_conn() as conn:
+            conn.execute(sql, (http_status, now_str, audit_run_id, url))
+
+    def mark_failed(
+        self,
+        audit_run_id: str,
+        url: str,
+        error_message: str,
+        http_status: int | None = None,
+        retry: bool = False,
+        max_retries: int = 2,
+    ) -> bool:
+        """Mark a URL record as failed or re-queue it if retry is enabled.
+
+        Returns True if the URL was re-queued for retry, False if marked failed.
+        """
+        now_str = _now_utc_iso()
+        with self._write_conn() as conn:
+            row = conn.execute(
+                "SELECT retry_count FROM crawl_queue WHERE audit_run_id = ? AND url = ?;",
+                (audit_run_id, url),
+            ).fetchone()
+
+            current_retries = int(row[0]) if row is not None else 0
+            if retry and current_retries < max_retries:
+                conn.execute(
+                    """
+                    UPDATE crawl_queue
+                    SET status = 'queued',
+                        retry_count = retry_count + 1,
+                        error_message = ?,
+                        http_status = ?
+                    WHERE audit_run_id = ? AND url = ?;
+                    """,
+                    (f"Retry #{current_retries + 1}: {error_message}", http_status, audit_run_id, url),
+                )
+                return True
+            else:
+                conn.execute(
+                    """
+                    UPDATE crawl_queue
+                    SET status = 'failed',
+                        error_message = ?,
+                        http_status = ?,
+                        crawled_at = ?
+                    WHERE audit_run_id = ? AND url = ?;
+                    """,
+                    (error_message, http_status, now_str, audit_run_id, url),
+                )
+                return False
+
+    def mark_excluded(self, audit_run_id: str, url: str, reason: str = "") -> None:
+        """Mark a URL record as excluded from crawling."""
+        sql = """
+        UPDATE crawl_queue
+        SET status = 'excluded', error_message = ?
+        WHERE audit_run_id = ? AND url = ?;
+        """
+        with self._write_conn() as conn:
+            conn.execute(sql, (reason, audit_run_id, url))
+
+    def get_pending_urls_for_resume(self, audit_run_id: str) -> list[tuple[str, int]]:
+        """Recover any 'crawling' items back to 'queued' and return all pending URLs."""
+        with self._write_conn() as conn:
+            conn.execute(
+                "UPDATE crawl_queue SET status = 'queued' WHERE audit_run_id = ? AND status = 'crawling';",
+                (audit_run_id,),
+            )
+            rows = conn.execute(
+                """
+                SELECT url, depth FROM crawl_queue
+                WHERE audit_run_id = ? AND status IN ('discovered', 'queued')
+                ORDER BY depth ASC, id ASC;
+                """,
+                (audit_run_id,),
+            ).fetchall()
+            return [(str(r[0]), int(r[1])) for r in rows]
+
+    def count_pending(self, audit_run_id: str) -> int:
+        """Count remaining pending URLs in the queue."""
+        sql = """
+        SELECT COUNT(*) FROM crawl_queue
+        WHERE audit_run_id = ? AND status IN ('discovered', 'queued');
+        """
+        with self._read_conn() as conn:
+            return int(conn.execute(sql, (audit_run_id,)).fetchone()[0])
+
+    def get_queue_stats(self, audit_run_id: str) -> dict[str, int]:
+        """Aggregate counts of queue entries grouped by status."""
+        sql = """
+        SELECT status, COUNT(*) FROM crawl_queue
+        WHERE audit_run_id = ?
+        GROUP BY status;
+        """
+        stats: dict[str, int] = {
+            "discovered": 0,
+            "queued": 0,
+            "crawling": 0,
+            "crawled": 0,
+            "excluded": 0,
+            "failed": 0,
+            "duplicate": 0,
+            "total": 0,
+        }
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, (audit_run_id,)).fetchall()
+            for r in rows:
+                st = str(r[0])
+                cnt = int(r[1])
+                stats[st] = cnt
+                stats["total"] += cnt
+        return stats
+
+    def get_discovered_urls(self, audit_run_id: str) -> set[str]:
+        """Return the set of all URLs registered in the crawl queue for this run."""
+        sql = "SELECT url FROM crawl_queue WHERE audit_run_id = ?;"
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, (audit_run_id,)).fetchall()
+            return {str(r[0]) for r in rows}
+
 
