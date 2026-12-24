@@ -20,13 +20,14 @@ from engine.reports.client_report import ClientReportGenerator
 from engine.reports.data_loader import AuditReportData, ReportDataLoader
 from engine.reports.developer_report import DeveloperReportGenerator
 from engine.reports.models import ReportGenerationError, ReportResult, ReportType
+from engine.storage.paths import DEFAULT_REPORTS_DIR
 
 if TYPE_CHECKING:
     from engine.storage.database import DatabaseManager
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_REPORTS_DIR = Path("reports")
+__all__ = ["DEFAULT_REPORTS_DIR"]
 
 
 def _sanitize_filename(name: str) -> str:

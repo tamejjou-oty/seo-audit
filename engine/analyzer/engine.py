@@ -153,6 +153,7 @@ class AnalysisEngine:
                 audit_run_id,
                 issues,
                 replace_codes=list(dict.fromkeys(succeeded_codes)),
+                allow_replace_completed=True,
             )
             logger.info("Persisted %d issues for audit run '%s'", len(persisted), audit_run_id)
             return persisted

@@ -1757,7 +1757,7 @@ class DesktopBridge:
 
         try:
             repo = ProjectRepository(self.db)
-            deleted = repo.delete_project(clean_project_id)
+            deleted = repo.delete_project(clean_project_id, allow_delete_completed=True)
             if not deleted:
                 self.emit_error(request_id, "PROJECT_NOT_FOUND", f"Project '{clean_project_id}' not found.")
                 return
@@ -1800,7 +1800,7 @@ class DesktopBridge:
 
         try:
             repo = AuditRunRepository(self.db)
-            deleted = repo.delete_audit_run(clean_audit_id)
+            deleted = repo.delete_audit_run(clean_audit_id, allow_delete_completed=True)
             if not deleted:
                 self.emit_error(request_id, "AUDIT_NOT_FOUND", f"Audit run '{clean_audit_id}' not found.")
                 return

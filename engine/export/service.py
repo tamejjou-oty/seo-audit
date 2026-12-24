@@ -18,13 +18,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from engine.export.models import DatasetType, ExportError, ExportFormat, ExportResult
+from engine.storage.paths import DEFAULT_EXPORTS_DIR
 
 if TYPE_CHECKING:
     from engine.storage.database import DatabaseManager
 
 logger = logging.getLogger(__name__)
-
-DEFAULT_EXPORTS_DIR = Path("exports")
 
 
 def _sanitize_filename(name: str) -> str:

@@ -32,6 +32,10 @@ from engine.storage.models import (
 )
 
 
+class CompletedAuditProtectedError(ValueError):
+    """Raised when attempting to modify or delete a completed historical audit without explicit override."""
+
+
 def _now_utc_iso() -> str:
     """Return current UTC timestamp in ISO-8601 format."""
     return datetime.now(timezone.utc).isoformat()
@@ -188,8 +192,16 @@ class ProjectRepository(_RepositoryBase):
             settings=new_settings,
         )
 
-    def delete_project(self, project_id: str) -> bool:
+    def delete_project(
+        self,
+        project_id: str,
+        *,
+        allow_delete_completed: bool = False,
+    ) -> bool:
         """Delete project and cascade delete all its audit runs.
+
+        By default, protects projects that contain completed historical audits
+        unless ``allow_delete_completed=True`` is explicitly passed.
 
         Returns:
             True if project existed and was deleted, False otherwise.
@@ -198,9 +210,18 @@ class ProjectRepository(_RepositoryBase):
         if not clean_id:
             return False
 
-        sql = "DELETE FROM projects WHERE id = ?;"
         with self._write_conn() as conn:
-            cursor = conn.execute(sql, (clean_id,))
+            if not allow_delete_completed:
+                completed_row = conn.execute(
+                    "SELECT COUNT(*) FROM audit_runs WHERE project_id = ? AND status = ?;",
+                    (clean_id, AuditStatus.COMPLETED.value),
+                ).fetchone()
+                if completed_row and int(completed_row[0]) > 0:
+                    raise CompletedAuditProtectedError(
+                        f"Project '{clean_id}' contains {int(completed_row[0])} completed "
+                        "historical audit(s). Pass allow_delete_completed=True to delete."
+                    )
+            cursor = conn.execute("DELETE FROM projects WHERE id = ?;", (clean_id,))
             return cursor.rowcount > 0
 
 
@@ -412,17 +433,31 @@ class AuditRunRepository(_RepositoryBase):
         self,
         audit_run_id: str,
         status: AuditStatus | str,
+        *,
+        allow_modify_completed: bool = False,
     ) -> bool:
         """Update audit run status. Returns True if updated, False if run not found.
 
         Raises:
             ValueError: If status is not a recognized AuditStatus.
+            CompletedAuditProtectedError: If attempting to change a completed audit
+                without ``allow_modify_completed=True``.
         """
         audit_status = status if isinstance(status, AuditStatus) else AuditStatus.from_str(status)
 
-        sql = "UPDATE audit_runs SET status = ? WHERE id = ?;"
         with self._write_conn() as conn:
-            cursor = conn.execute(sql, (audit_status.value, audit_run_id))
+            if not allow_modify_completed:
+                existing = conn.execute(
+                    "SELECT status FROM audit_runs WHERE id = ?;", (audit_run_id,)
+                ).fetchone()
+                if existing and existing["status"] == AuditStatus.COMPLETED.value:
+                    raise CompletedAuditProtectedError(
+                        f"Audit run '{audit_run_id}' is completed and protected from modification."
+                    )
+            cursor = conn.execute(
+                "UPDATE audit_runs SET status = ? WHERE id = ?;",
+                (audit_status.value, audit_run_id),
+            )
             return cursor.rowcount > 0
 
     def update_completion(
@@ -435,6 +470,7 @@ class AuditRunRepository(_RepositoryBase):
         errors: list[str] | None = None,
         discovered_urls: Sequence[str] | set[str] | None = None,
         max_stored_discovered_urls: int | None = 1000,
+        allow_modify_completed: bool = False,
     ) -> bool:
         """Update audit run upon crawl finalization (completion, limit, cancel, or failure).
 
@@ -490,6 +526,14 @@ class AuditRunRepository(_RepositoryBase):
         """
 
         with self._write_conn() as conn:
+            if not allow_modify_completed:
+                existing = conn.execute(
+                    "SELECT status FROM audit_runs WHERE id = ?;", (audit_run_id,)
+                ).fetchone()
+                if existing and existing["status"] == AuditStatus.COMPLETED.value:
+                    raise CompletedAuditProtectedError(
+                        f"Audit run '{audit_run_id}' is completed and protected from modification."
+                    )
             cursor = conn.execute(
                 sql,
                 (
@@ -551,11 +595,19 @@ class AuditRunRepository(_RepositoryBase):
 
             return len(orphans)
 
-    def delete_audit_run(self, audit_run_id: str) -> bool:
+    def delete_audit_run(
+        self,
+        audit_run_id: str,
+        *,
+        allow_delete_completed: bool = False,
+    ) -> bool:
         """Delete an audit run and cascade delete all its associated crawl data.
 
         Foreign key cascades defined in schema will automatically delete rows
         in pages, page_seo_metadata, links, issues, and subresources.
+
+        By default, protects completed historical audits from accidental deletion
+        unless ``allow_delete_completed=True`` is explicitly passed.
 
         Returns:
             True if audit run existed and was deleted, False otherwise.
@@ -564,9 +616,17 @@ class AuditRunRepository(_RepositoryBase):
         if not clean_id:
             return False
 
-        sql = "DELETE FROM audit_runs WHERE id = ?;"
         with self._write_conn() as conn:
-            cursor = conn.execute(sql, (clean_id,))
+            if not allow_delete_completed:
+                existing = conn.execute(
+                    "SELECT status FROM audit_runs WHERE id = ?;", (clean_id,)
+                ).fetchone()
+                if existing and existing["status"] == AuditStatus.COMPLETED.value:
+                    raise CompletedAuditProtectedError(
+                        f"Audit run '{clean_id}' is completed and protected from deletion. "
+                        "Pass allow_delete_completed=True to delete."
+                    )
+            cursor = conn.execute("DELETE FROM audit_runs WHERE id = ?;", (clean_id,))
             return cursor.rowcount > 0
 
 
@@ -1345,6 +1405,7 @@ class IssueRepository(_RepositoryBase):
         issues: Sequence[IssueRecord],
         *,
         replace_codes: Sequence[str] | None = None,
+        allow_replace_completed: bool = False,
     ) -> list[IssueRecord]:
         """Atomically replace persisted analysis issues for specific rule codes.
 
@@ -1374,6 +1435,15 @@ class IssueRepository(_RepositoryBase):
         """
 
         def _perform(conn: sqlite3.Connection) -> list[IssueRecord]:
+            if not allow_replace_completed:
+                run_row = conn.execute(
+                    "SELECT status FROM audit_runs WHERE id = ?;", (audit_run_id,)
+                ).fetchone()
+                if run_row and run_row["status"] == AuditStatus.COMPLETED.value:
+                    raise CompletedAuditProtectedError(
+                        f"Audit run '{audit_run_id}' is completed; historical issues are protected "
+                        "from replacement unless allow_replace_completed=True."
+                    )
             if normalized_codes is None:
                 conn.execute(
                     "DELETE FROM issues WHERE audit_run_id = ?;",

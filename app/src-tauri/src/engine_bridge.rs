@@ -273,9 +273,32 @@ impl EngineSupervisor {
         self.is_running.load(Ordering::SeqCst)
     }
 
-    /// Resolves the default production SQLite database path under the application's
-    /// local data directory (%LOCALAPPDATA%\com.seoaudit.desktop\seo_audit.db on Windows).
+    /// Resolves the default production SQLite database path.
+    /// Priority:
+    ///   1. `SEO_AUDIT_DB_PATH` environment variable (explicit override).
+    ///   2. `D:\SEO-Audit\data\seo_audit.db` when the D: project directory exists
+    ///      (keeps all new data off C: without touching the legacy 4.85 GB DB on C:).
+    ///   3. Fallback to `%LOCALAPPDATA%\com.seoaudit.desktop\seo_audit.db`.
     pub fn default_db_path(&self) -> Result<PathBuf, String> {
+        if let Ok(env_path) = std::env::var("SEO_AUDIT_DB_PATH") {
+            let trimmed = env_path.trim();
+            if !trimmed.is_empty() {
+                let pb = PathBuf::from(trimmed);
+                if let Some(parent) = pb.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                return Ok(pb);
+            }
+        }
+        #[cfg(windows)]
+        {
+            let d_root = PathBuf::from(r"D:\SEO-Audit");
+            if d_root.is_dir() {
+                let data_dir = d_root.join("data");
+                let _ = std::fs::create_dir_all(&data_dir);
+                return Ok(data_dir.join("seo_audit.db"));
+            }
+        }
         let base_dir =
             self.app_handle.path().app_local_data_dir().map_err(|e| {
                 format!("Failed to resolve application local data directory: {}", e)

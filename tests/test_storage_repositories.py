@@ -434,8 +434,12 @@ def test_update_status_transitions(db: DatabaseManager) -> None:
     assert a_repo.update_status(run.id, AuditStatus.COMPLETED) is True
     assert a_repo.get_audit_run_by_id(run.id).status == AuditStatus.COMPLETED
 
-    # To cancelled
-    assert a_repo.update_status(run.id, AuditStatus.CANCELLED) is True
+    # Completed audit is protected unless explicitly overridden
+    with pytest.raises(ValueError, match="protected from modification"):
+        a_repo.update_status(run.id, AuditStatus.CANCELLED)
+
+    # To cancelled (explicit override)
+    assert a_repo.update_status(run.id, AuditStatus.CANCELLED, allow_modify_completed=True) is True
     assert a_repo.get_audit_run_by_id(run.id).status == AuditStatus.CANCELLED
 
     # To failed

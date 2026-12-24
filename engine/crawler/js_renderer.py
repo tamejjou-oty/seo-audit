@@ -15,11 +15,22 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 logger = logging.getLogger(__name__)
+
+# Cap concurrent headless browser renders to prevent RAM spikes on large crawls.
+DEFAULT_MAX_CONCURRENT_RENDERS: Final[int] = max(
+    1,
+    int(os.environ.get("SEO_AUDIT_MAX_JS_CONCURRENCY", "2") or "2"),
+)
+_RENDER_SEMAPHORE = threading.BoundedSemaphore(DEFAULT_MAX_CONCURRENT_RENDERS)
+
+# Resource types blocked during Playwright rendering (heavy, non-SEO assets).
+BLOCKED_RESOURCE_TYPES: Final[frozenset[str]] = frozenset({"image", "media", "font"})
 
 _WINDOWS_BROWSER_CANDIDATES: Final[tuple[str, ...]] = (
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -116,82 +127,108 @@ def render_url_locally(
             error="No local Playwright installation or Chromium/Chrome/Edge browser found.",
         )
 
-    if caps.playwright_available:
-        try:
-            from playwright.sync_api import sync_playwright  # type: ignore[import-not-found]
+    with _RENDER_SEMAPHORE:
+        if caps.playwright_available:
+            try:
+                from playwright.sync_api import sync_playwright  # type: ignore[import-not-found]
 
-            with sync_playwright() as p:
-                browser = p.chromium.launch(headless=True)
-                try:
-                    page = browser.new_page()
-                    page.goto(url, wait_until="networkidle", timeout=int(timeout_seconds * 1000))
-                    rendered_html = page.content()
-                finally:
-                    browser.close()
-            return RenderedPageResult(
-                url=url,
-                success=True,
-                backend="playwright",
-                html=rendered_html,
-            )
-        except Exception as exc:
-            logger.warning("Playwright rendering failed for %s: %s", url, exc)
-            if not caps.browser_binary:
+                with sync_playwright() as p:
+                    browser = p.chromium.launch(
+                        headless=True,
+                        args=[
+                            "--disable-gpu",
+                            "--disable-dev-shm-usage",
+                            "--disable-extensions",
+                            "--js-flags=--max-old-space-size=512",
+                        ],
+                    )
+                    try:
+                        context = browser.new_context()
+                        page = context.new_page()
+
+                        def _block_heavy_assets(route: object) -> None:
+                            try:
+                                req = getattr(route, "request")
+                                if getattr(req, "resource_type", "") in BLOCKED_RESOURCE_TYPES:
+                                    getattr(route, "abort")()
+                                else:
+                                    getattr(route, "continue_")()
+                            except Exception:
+                                pass
+
+                        page.route("**/*", _block_heavy_assets)
+                        page.goto(url, wait_until="networkidle", timeout=int(timeout_seconds * 1000))
+                        rendered_html = page.content()
+                        context.close()
+                    finally:
+                        browser.close()
+                return RenderedPageResult(
+                    url=url,
+                    success=True,
+                    backend="playwright",
+                    html=rendered_html,
+                )
+            except Exception as exc:
+                logger.warning("Playwright rendering failed for %s: %s", url, exc)
+                if not caps.browser_binary:
+                    return RenderedPageResult(
+                        url=url,
+                        success=False,
+                        backend="playwright",
+                        error=str(exc),
+                    )
+
+        assert caps.browser_binary is not None
+        cmd = [
+            caps.browser_binary,
+            "--headless=new",
+            "--disable-gpu",
+            "--disable-dev-shm-usage",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-extensions",
+            "--blink-settings=imagesEnabled=false",
+            "--js-flags=--max-old-space-size=512",
+            f"--virtual-time-budget={max(1000, int(virtual_time_budget_ms))}",
+            "--dump-dom",
+            url,
+        ]
+        kwargs: dict[str, object] = {
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "timeout": max(5.0, float(timeout_seconds)),
+        }
+        if sys.platform == "win32":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x0800_0000)
+
+        try:
+            proc = subprocess.run(cmd, **kwargs)  # type: ignore[arg-type]
+            if proc.returncode != 0 and not (proc.stdout or "").strip():
                 return RenderedPageResult(
                     url=url,
                     success=False,
-                    backend="playwright",
-                    error=str(exc),
+                    backend=caps.backend_name,
+                    error=(proc.stderr or f"Browser exited with code {proc.returncode}").strip()[:500],
                 )
-
-    assert caps.browser_binary is not None
-    cmd = [
-        caps.browser_binary,
-        "--headless=new",
-        "--disable-gpu",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-extensions",
-        f"--virtual-time-budget={max(1000, int(virtual_time_budget_ms))}",
-        "--dump-dom",
-        url,
-    ]
-    kwargs: dict[str, object] = {
-        "capture_output": True,
-        "text": True,
-        "encoding": "utf-8",
-        "errors": "replace",
-        "timeout": max(5.0, float(timeout_seconds)),
-    }
-    if sys.platform == "win32":
-        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x0800_0000)
-
-    try:
-        proc = subprocess.run(cmd, **kwargs)  # type: ignore[arg-type]
-        if proc.returncode != 0 and not (proc.stdout or "").strip():
+            return RenderedPageResult(
+                url=url,
+                success=True,
+                backend=caps.backend_name,
+                html=proc.stdout or "",
+            )
+        except subprocess.TimeoutExpired:
             return RenderedPageResult(
                 url=url,
                 success=False,
                 backend=caps.backend_name,
-                error=(proc.stderr or f"Browser exited with code {proc.returncode}").strip()[:500],
+                error=f"Local browser render timed out after {timeout_seconds:.1f}s.",
             )
-        return RenderedPageResult(
-            url=url,
-            success=True,
-            backend=caps.backend_name,
-            html=proc.stdout or "",
-        )
-    except subprocess.TimeoutExpired:
-        return RenderedPageResult(
-            url=url,
-            success=False,
-            backend=caps.backend_name,
-            error=f"Local browser render timed out after {timeout_seconds:.1f}s.",
-        )
-    except Exception as exc:
-        return RenderedPageResult(
-            url=url,
-            success=False,
-            backend=caps.backend_name,
-            error=str(exc),
-        )
+        except Exception as exc:
+            return RenderedPageResult(
+                url=url,
+                success=False,
+                backend=caps.backend_name,
+                error=str(exc),
+            )
