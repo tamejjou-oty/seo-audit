@@ -132,7 +132,13 @@ def compute_template_adjusted_score(
     for iss in issues:
         sev = (iss.severity or "").lower().strip()
         code = (iss.code or "").strip()
-        if sev not in ("critical", "warning") or not code or code in _NOTICE_LEVEL_RULES:
+        cat = (iss.category or "").lower().strip()
+        if (
+            sev not in ("critical", "warning")
+            or not code
+            or code in _NOTICE_LEVEL_RULES
+            or cat == "ai_search"
+        ):
             continue
         grp = _OVERLAP_PENALTY_GROUPS.get(code, code)
         if group_sev.get(grp) != "critical":

@@ -1532,7 +1532,8 @@ def test_get_audit_details_success(
     assert data["project"]["domain"] == "details.com"
 
     assert data["pages_count"] == 1
-    assert data["health_score"] == 35
+    # Authoritative template-adjusted score: 1 critical (24.0) + 1 warning (8.0) + 1 info (0.0) -> 68
+    assert data["health_score"] == 68
 
     assert data["links_count"]["total"] == 2
     assert data["links_count"]["internal"] == 1

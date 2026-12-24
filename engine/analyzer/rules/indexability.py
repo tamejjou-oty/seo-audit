@@ -414,7 +414,8 @@ class UrlContainsUppercaseRule(BaseRule):
                         page_id=page.id,
                         affected_url=page.url,
                         details={
-                            "path_query": path_query,
+                            "path_query": path_only,
+                            "path": path_only,
                         },
                     )
                 )

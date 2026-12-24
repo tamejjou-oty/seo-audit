@@ -28,7 +28,7 @@ from reportlab.platypus import KeepTogether, Paragraph, Table
 from engine.analyzer.engine import AnalysisEngine
 from engine.crawler.crawler import CrawlConfig
 from engine.reports.client_report import ClientReportGenerator
-from engine.reports.data_loader import ReportDataLoader
+from engine.reports.data_loader import ReportDataLoader, compute_health_score
 from engine.reports.developer_report import DeveloperReportGenerator
 from engine.reports.models import ReportType
 from engine.reports.service import (
@@ -746,12 +746,13 @@ def test_invalid_report_type_raises_value_error(
 def test_health_score_exact_formula_and_info_invariance(
     db: DatabaseManager, sample_project: str
 ) -> None:
-    """Verifies exact Health Score mathematical formula and invariance to informational notices.
+    """Verifies authoritative template-adjusted Health Score formula and info invariance.
 
-    Formula:
-        penalty = (crit_count * 5.0) + (warn_count * 1.5)
-        deduction = (penalty / total_pages) * 10.0
-        health_score = max(0, min(100, int(round(100.0 - deduction))))
+    Authoritative formula (compute_template_adjusted_score):
+        critical group deduction = 24.0 * (unique_affected_pages / total_pages)
+        warning group deduction  =  8.0 * (unique_affected_pages / total_pages)
+        info / notice / ai_search = 0.0
+    Legacy formula (compute_health_score) is also verified directly for backwards compatibility.
     """
     run = _create_audit_run(db, sample_project)
     page_repo = PageRepository(db)
@@ -808,7 +809,9 @@ def test_health_score_exact_formula_and_info_invariance(
     assert data.critical_issues_count == 2
     assert data.warning_issues_count == 4
     assert data.info_issues_count == 0
-    assert data.health_score == 84
+    # 2 critical groups (1/10 each -> 4.8) + 4 warning groups (1/10 each -> 3.2) = 8.0 -> 92
+    assert data.health_score == 92
+    assert compute_health_score(2, 4, 10) == 84
 
     # Now add 15 informational notices (severity="info")
     info_batch = [
@@ -828,7 +831,8 @@ def test_health_score_exact_formula_and_info_invariance(
     data_after_info = ReportDataLoader.load(db, run.id)
     assert data_after_info.info_issues_count == 15
     # Crucial assertion: Info notices have 0 weight and do not penalize the score
-    assert data_after_info.health_score == 84
+    assert data_after_info.health_score == 92
+    assert data_after_info.health_score == data.health_score
 
 
 def test_health_score_clamping_and_empty_audits(
@@ -942,10 +946,11 @@ def test_site_wide_vs_page_level_findings_and_page_counting(
     assert data.warning_issues_count == 2
     assert data.total_issues_count == 4
 
-    # Formula check: penalty = (2 * 5.0) + (2 * 1.5) = 13.0
-    # deduction = (13.0 / 5) * 10.0 = 26.0
-    # health_score = 100 - 26 = 74
-    assert data.health_score == 74
+    # Authoritative template-adjusted formula:
+    # 2 critical groups (1/5 each -> 4.8 * 2 = 9.6) + 2 warning groups (1/5 each -> 1.6 * 2 = 3.2)
+    # deduction = 12.8 -> health_score = 87.2
+    assert data.health_score == 87.2
+    assert compute_health_score(2, 2, 5) == 74
 
 
 def test_multiple_occurrences_of_same_rule_on_different_pages(
@@ -999,8 +1004,9 @@ def test_multiple_occurrences_of_same_rule_on_different_pages(
     assert data.pages_with_issues_count == 3
     assert len(data.issues_by_code["title_missing"]) == 3
 
-    # Formula check: penalty = 3 * 5.0 = 15.0; deduction = (15 / 3) * 10 = 50; score = 50
-    assert data.health_score == 50
+    # Authoritative template-adjusted formula: 1 critical group affecting 3/3 pages -> 24.0 deduction -> 76
+    assert data.health_score == 76
+    assert compute_health_score(3, 0, 3) == 50
 
 
 def test_client_report_explains_health_score_not_google_ranking(
@@ -1167,9 +1173,11 @@ def test_health_score_exact_specification_examples(
     data_1000 = ReportDataLoader.load(db, run_1000.id)
     assert data_1000.total_pages_crawled == 1000
     assert data_1000.critical_issues_count == 10
-    assert data_1000.health_score == 99.5
+    # 10 critical groups * (24.0 * 1/1000) = 0.24 -> rounded 99.8
+    assert data_1000.health_score == 99.8
+    assert compute_health_score(10, 0, 1000) == 99.5
 
-    # Example 2: 10 critical issues / 10 pages = 50
+    # Example 2: 10 critical issues / 10 pages = 76 (legacy: 50)
     run_10 = _create_audit_run(db, sample_project, seed_url="https://ex2.com/")
     pages_10 = [
         _make_page_record(run_10.id, f"https://ex2.com/p{i}")
@@ -1193,7 +1201,9 @@ def test_health_score_exact_specification_examples(
     data_10 = ReportDataLoader.load(db, run_10.id)
     assert data_10.total_pages_crawled == 10
     assert data_10.critical_issues_count == 10
-    assert data_10.health_score == 50
+    # 10 critical groups * (24.0 * 1/10) = 24.0 -> 76
+    assert data_10.health_score == 76
+    assert compute_health_score(10, 0, 10) == 50
 
     # Example 3: 30 critical issues / 1 page = 0
     run_1 = _create_audit_run(db, sample_project, seed_url="https://ex3.com/")

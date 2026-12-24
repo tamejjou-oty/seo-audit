@@ -102,3 +102,12 @@ def test_canonical_parameter_variants_deduplicated_in_scoring() -> None:
     assert compute_template_adjusted_score(issues, 60, canon_map) == compute_template_adjusted_score(
         single_issue, 60, single_canon
     )
+
+
+def test_ai_search_findings_never_reduce_health_score() -> None:
+    issues = [
+        _iss("ai_search_llms_txt_missing", "ai_search", "warning", 1),
+        _iss("ai_search_bot_blocked", "ai_search", "critical", 2),
+        _iss("ai_search_js_only_content", "AI_SEARCH", "warning", 3),
+    ]
+    assert compute_template_adjusted_score(issues, 10) == 100
