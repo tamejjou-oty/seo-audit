@@ -7,13 +7,20 @@ and canonical link configurations.
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from engine.analyzer.base import BaseRule
 from engine.analyzer.models import Finding, IssueCategory, IssueSeverity
-from engine.common.url_utils import is_valid_url
+from engine.analyzer.rules._helpers import (
+    first_redirect_status,
+    has_http_or_network_error,
+    is_redirecting_page,
+)
+from engine.common.url_utils import is_valid_url, normalize_url, strip_tracking_params
 
 if TYPE_CHECKING:
     from engine.analyzer.models import AuditAnalysisContext
+    from engine.storage.models import PageRecord
 
 
 class TitleMissingRule(BaseRule):
@@ -82,7 +89,7 @@ class NoindexDirectiveRule(BaseRule):
     code = "noindex_directive"
     name = "Noindex Directive Detected"
     category = IssueCategory.INDEXABILITY
-    default_severity = IssueSeverity.WARNING
+    default_severity = IssueSeverity.INFO
     description = "Page defines a 'noindex' directive instructing crawlers not to index it."
 
     def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
@@ -192,7 +199,7 @@ class CanonicalMissingRule(BaseRule):
     code = "canonical_missing"
     name = "Missing Canonical Tag"
     category = IssueCategory.INDEXABILITY
-    default_severity = IssueSeverity.WARNING
+    default_severity = IssueSeverity.INFO
     description = "Page is missing a rel='canonical' tag to define preferred URL."
 
     def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
@@ -294,11 +301,13 @@ class CanonicalConflictingRule(BaseRule):
                     context.pages_by_url.get(c_url) or context.pages_by_final_url.get(c_url)
                 )
                 if target_page is not None:
-                    err_status = (
-                        target_page.status_code is not None and target_page.status_code >= 400
-                    )
-                    if err_status or not target_page.success:
-                        msg = f"Canonical points to an error page (HTTP {target_page.status_code})"
+                    if has_http_or_network_error(target_page):
+                        status = target_page.status_code
+                        msg = (
+                            f"Canonical points to an error page (HTTP {status})"
+                            if status is not None
+                            else "Canonical points to an error page"
+                        )
                         findings.append(
                             Finding(
                                 code=self.code,
@@ -309,15 +318,18 @@ class CanonicalConflictingRule(BaseRule):
                                 affected_url=page.url,
                                 details={
                                     "canonical_url": c_url,
-                                    "target_status": target_page.status_code,
+                                    "target_status": status,
+                                    "target_error": target_page.error,
                                 },
                             )
                         )
-                    elif target_page.is_redirect or (
-                        target_page.status_code is not None
-                        and 300 <= target_page.status_code < 400
-                    ):
-                        msg = f"Canonical points to a redirect (HTTP {target_page.status_code})"
+                    elif is_redirecting_page(target_page):
+                        redirect_status = first_redirect_status(target_page)
+                        msg = (
+                            f"Canonical points to a redirect (HTTP {redirect_status})"
+                            if redirect_status is not None
+                            else "Canonical points to a redirect"
+                        )
                         findings.append(
                             Finding(
                                 code=self.code,
@@ -328,7 +340,7 @@ class CanonicalConflictingRule(BaseRule):
                                 affected_url=page.url,
                                 details={
                                     "canonical_url": c_url,
-                                    "target_status": target_page.status_code,
+                                    "target_status": redirect_status,
                                     "final_url": target_page.final_url,
                                 },
                             )
@@ -391,14 +403,14 @@ class UrlContainsUppercaseRule(BaseRule):
 
         for page in context.pages:
             parsed = urlparse(page.url)
-            path_query = (parsed.path or "") + (f"?{parsed.query}" if parsed.query else "")
-            if any(c.isupper() for c in path_query):
+            path_only = parsed.path or ""
+            if any(c.isupper() for c in path_only):
                 findings.append(
                     Finding(
                         code=self.code,
                         category=self.category,
                         severity=self.default_severity,
-                        message="URL contains uppercase characters in path or query",
+                        message="URL path contains uppercase characters",
                         page_id=page.id,
                         affected_url=page.url,
                         details={
@@ -504,23 +516,40 @@ class CanonicalPointsToRedirectRule(BaseRule):
 
             c_url = meta.canonical_url.strip()
             target_page = context.pages_by_url.get(c_url) or context.pages_by_final_url.get(c_url)
-            if target_page is not None:
-                if target_page.is_redirect or (target_page.status_code is not None and 300 <= target_page.status_code < 400):
-                    findings.append(
-                        Finding(
-                            code=self.code,
-                            category=self.category,
-                            severity=self.default_severity,
-                            message=f"Canonical URL points to a redirect (HTTP {target_page.status_code})",
-                            page_id=page.id,
-                            affected_url=page.url,
-                            details={
-                                "canonical_url": c_url,
-                                "target_status": target_page.status_code,
-                                "final_url": target_page.final_url,
-                            },
-                        )
-                    )
+            if target_page is None:
+                continue
+
+            # A redirect whose final destination errors is reported by
+            # CanonicalPointsToErrorRule, not duplicated here.
+            if has_http_or_network_error(target_page):
+                continue
+
+            redirect_status = first_redirect_status(target_page)
+            if not target_page.is_redirect and redirect_status is None:
+                continue
+
+            msg = (
+                f"Canonical URL points to a redirect (HTTP {redirect_status})"
+                if redirect_status is not None
+                else "Canonical URL points to a redirect"
+            )
+            findings.append(
+                Finding(
+                    code=self.code,
+                    category=self.category,
+                    severity=self.default_severity,
+                    message=msg,
+                    page_id=page.id,
+                    affected_url=page.url,
+                    details={
+                        "canonical_url": c_url,
+                        "target_status": redirect_status,
+                        "redirect_status": redirect_status,
+                        "final_status": target_page.status_code,
+                        "final_url": target_page.final_url,
+                    },
+                )
+            )
         return findings
 
 
@@ -545,7 +574,20 @@ class CanonicalPointsToErrorRule(BaseRule):
             c_url = meta.canonical_url.strip()
             target_page = context.pages_by_url.get(c_url) or context.pages_by_final_url.get(c_url)
             if target_page is not None:
-                if (target_page.status_code is not None and target_page.status_code >= 400) or not target_page.success:
+                if has_http_or_network_error(target_page):
+                    redirect_status = (
+                        first_redirect_status(target_page)
+                        if is_redirecting_page(target_page)
+                        else None
+                    )
+                    details: dict[str, Any] = {
+                        "canonical_url": c_url,
+                        "target_status": target_page.status_code,
+                        "target_error": target_page.error,
+                    }
+                    if redirect_status is not None:
+                        details["redirect_status"] = redirect_status
+                        details["final_url"] = target_page.final_url
                     findings.append(
                         Finding(
                             code=self.code,
@@ -554,10 +596,7 @@ class CanonicalPointsToErrorRule(BaseRule):
                             message=f"Canonical URL points to an error page (HTTP {target_page.status_code})",
                             page_id=page.id,
                             affected_url=page.url,
-                            details={
-                                "canonical_url": c_url,
-                                "target_status": target_page.status_code,
-                            },
+                            details=details,
                         )
                     )
         return findings
@@ -688,39 +727,47 @@ class TrailingSlashInconsistentRule(BaseRule):
 
     def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
         findings: list[Finding] = []
-        from urllib.parse import urlparse
-
-        # Map normalized url path (without trailing slash) to pages crawled
-        pages_by_norm_path: dict[str, list[tuple[str, int | None]]] = {}
+        # Group crawled URLs by scheme/host/path-without-trailing-slash/query so
+        # distinct query pages are never treated as trailing-slash variants.
+        pages_by_key: dict[tuple[str, str, str, str], list[tuple[PageRecord, bool]]] = {}
         for page in context.pages:
             if not page.is_html or not page.success:
                 continue
-            parsed = urlparse(page.url)
+            # A trailing-slash redirect pair is an intentional canonical choice.
+            if is_redirecting_page(page):
+                continue
+
+            normalized = normalize_url(strip_tracking_params(page.url))
+            if not normalized:
+                continue
+            parsed = urlsplit(normalized)
             path = parsed.path or ""
             if path in ("", "/"):
                 continue
-            norm = f"{parsed.scheme}://{parsed.netloc}{path.rstrip('/')}"
-            if norm not in pages_by_norm_path:
-                pages_by_norm_path[norm] = []
-            pages_by_norm_path[norm].append((page.url, page.id))
+            key = (parsed.scheme, parsed.netloc, path.rstrip("/"), parsed.query)
+            pages_by_key.setdefault(key, []).append((page, path.endswith("/")))
 
-        for norm_url, variants in pages_by_norm_path.items():
-            if len(variants) > 1:
-                urls = [v[0] for v in variants]
-                # Check if they have distinct trailing slash states
-                has_slash = any(u.endswith("/") for u in urls)
-                no_slash = any(not u.endswith("/") for u in urls)
-                if has_slash and no_slash:
-                    for v_url, v_id in variants:
-                        findings.append(
-                            Finding(
-                                code=self.code,
-                                category=self.category,
-                                severity=self.default_severity,
-                                message=f"URL has duplicate trailing slash variant: {', '.join(urls)}",
-                                page_id=v_id,
-                                affected_url=v_url,
-                                details={"conflicting_urls": urls},
-                            )
+        for (scheme, netloc, norm_path, query), variants in pages_by_key.items():
+            if len(variants) <= 1:
+                continue
+            has_slash = any(has_trailing for _, has_trailing in variants)
+            no_slash = any(not has_trailing for _, has_trailing in variants)
+            if has_slash and no_slash:
+                urls = [page.url for page, _ in variants]
+                for page, _ in variants:
+                    findings.append(
+                        Finding(
+                            code=self.code,
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=f"URL has duplicate trailing slash variant: {', '.join(urls)}",
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={
+                                "conflicting_urls": urls,
+                                "normalized_path": norm_path,
+                                "query": query,
+                            },
                         )
+                    )
         return findings

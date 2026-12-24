@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useEngine } from './hooks/useEngine.ts'
+import { saveReportFile } from './api/engine.ts'
 import type { ReportType, ProjectSummary, AuditRunSummary, CrawlConfig } from './api/engine.ts'
+import seoTopAuditIcon from './assets/seo-top-audit-icon.png'
 import { SiteAuditWorkspace } from './components/SiteAudit/SiteAuditWorkspace.tsx'
 import './App.css'
 
@@ -17,6 +19,7 @@ function App() {
   const [selectedReportAuditId, setSelectedReportAuditId] = useState<string | null>(null)
   const [reportTypeChoice, setReportTypeChoice] = useState<ReportType>('client')
   const [openReportError, setOpenReportError] = useState<string | null>(null)
+  const [savedReportNotice, setSavedReportNotice] = useState<string | null>(null)
   const [reportsFilterStatus, setReportsFilterStatus] = useState<'all' | 'eligible'>('all')
 
   // Screaming Frog Crawl Configuration State
@@ -39,6 +42,7 @@ function App() {
       discover_sitemaps: true,
       avoid_url_traps: true,
       strip_tracking: true,
+      render_js: false,
       user_agent: 'SEO-Top-Audit-Bot/1.0',
     }
   })
@@ -398,6 +402,22 @@ function App() {
     }
   }
 
+  async function handleDownloadReport(sourcePath?: string) {
+    const targetPath = sourcePath ?? latestGeneratedReport?.output_path
+    if (!targetPath) return
+    setOpenReportError(null)
+    setSavedReportNotice(null)
+    try {
+      const savedPath = await saveReportFile(targetPath)
+      if (savedPath) {
+        setSavedReportNotice(`Report saved to: ${savedPath}`)
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err)
+      setOpenReportError(`Failed to save report PDF: ${msg}`)
+    }
+  }
+
   const projectScopedRuns = selectedProjectId
     ? auditRuns.filter((r) => r.project_id === selectedProjectId)
     : auditRuns
@@ -507,10 +527,16 @@ function App() {
     <div className="app-shell">
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-icon">S</div>
+          <div className="brand-icon brand-icon-logo">
+            <img
+              src={seoTopAuditIcon}
+              alt="SEO TOP AUDIT logo"
+              className="brand-icon-img"
+            />
+          </div>
           <div>
-            <h2>SEO Audit</h2>
-            <span>DESKTOP PLATFORM</span>
+            <h2>SEO TOP AUDIT</h2>
+            <span>CRAWL · ANALYZE · OPTIMIZE</span>
           </div>
         </div>
 
@@ -827,7 +853,7 @@ function App() {
                         </div>
 
                         <div className="telemetry-item">
-                          <span className="telemetry-label">Issues / Errors</span>
+                          <span className="telemetry-label">HTTP / Crawl Errors</span>
                           <span className="telemetry-value">
                             {latestFinishedAudit.errors_count}
                           </span>
@@ -1445,6 +1471,13 @@ function App() {
                   <div className="report-alert-actions">
                     <button
                       className="btn-primary"
+                      onClick={() => void handleDownloadReport()}
+                      title="Save generated PDF to a chosen folder"
+                    >
+                      Download PDF
+                    </button>
+                    <button
+                      className="btn-secondary"
                       onClick={() => void handleOpenReport()}
                       title="Open generated PDF with default system viewer"
                     >
@@ -1452,12 +1485,29 @@ function App() {
                     </button>
                     <button
                       className="btn-secondary"
-                      onClick={() => clearReportState()}
+                      onClick={() => {
+                        setSavedReportNotice(null)
+                        clearReportState()
+                      }}
                       title="Dismiss notification"
                     >
                       ✕
                     </button>
                   </div>
+                </div>
+              )}
+
+              {/* Saved PDF Notice */}
+              {savedReportNotice && (
+                <div className="notice success" style={{ margin: 0 }}>
+                  <span>✓ {savedReportNotice}</span>
+                  <button
+                    className="icon-button"
+                    style={{ marginLeft: 'auto' }}
+                    onClick={() => setSavedReportNotice(null)}
+                  >
+                    Dismiss
+                  </button>
                 </div>
               )}
 
@@ -2406,6 +2456,33 @@ function App() {
                       />
                       <span>Strip Marketing & Tracking Query Parameters (utm_*, fbclid)</span>
                     </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '13px' }}>
+                      <input
+                        type="checkbox"
+                        checked={crawlSettings.render_js ?? false}
+                        onChange={(e) => setCrawlSettings((prev) => ({ ...prev, render_js: e.target.checked }))}
+                      />
+                      <span>Render JavaScript (Optional — local Chrome/Edge or Playwright; static crawl continues for remaining pages)</span>
+                    </label>
+                    {crawlSettings.render_js && (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingLeft: '24px', fontSize: '12px' }}>
+                        <label htmlFor="max-js-renders-input">Max JS-rendered pages:</label>
+                        <input
+                          id="max-js-renders-input"
+                          type="number"
+                          min={1}
+                          max={500}
+                          value={crawlSettings.max_js_renders ?? 25}
+                          onChange={(e) =>
+                            setCrawlSettings((prev) => ({
+                              ...prev,
+                              max_js_renders: Math.max(1, Math.min(500, Number(e.target.value) || 25)),
+                            }))
+                          }
+                          style={{ width: '80px', padding: '4px 6px' }}
+                        />
+                      </div>
+                    )}
                   </div>
 
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '8px' }}>
@@ -2424,6 +2501,7 @@ function App() {
                           discover_sitemaps: true,
                           avoid_url_traps: true,
                           strip_tracking: true,
+                          render_js: false,
                           user_agent: 'SEO-Top-Audit-Bot/1.0',
                         }
                         setCrawlSettings(defaults)

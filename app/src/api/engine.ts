@@ -32,6 +32,8 @@ export interface CrawlConfig {
   max_retries?: number;
   strip_tracking?: boolean;
   avoid_url_traps?: boolean;
+  render_js?: boolean;
+  max_js_renders?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -138,6 +140,10 @@ export interface FinishedEvent {
   errors?: string[];
   error_message?: string | null;
   health_score: number | null;
+  analysis_failed?: boolean;
+  analysis_error?: string | null;
+  rule_errors?: Record<string, string>;
+  rule_errors_count?: number;
 }
 
 export type ReportType = 'client' | 'developer';
@@ -239,12 +245,23 @@ export interface IssuesCountSummary {
   by_category: Record<string, number>;
 }
 
+export interface SiteArtifactSummary {
+  artifact_type: string;
+  url: string;
+  status_code: number | null;
+  content_type: string;
+  parsed: Record<string, unknown>;
+  fetched_at: string;
+}
+
 export interface AuditRunDetailsData {
   audit_run: AuditRunRecord;
   project: ProjectInfo | null;
   pages_count: number;
+  health_score?: number | null;
   links_count: LinksCountSummary;
   issues_count: IssuesCountSummary;
+  site_artifacts?: SiteArtifactSummary[];
 }
 
 export interface GetAuditDetailsAck extends AckEvent {
@@ -260,7 +277,7 @@ export interface GenerateReportAck extends AckEvent {
   audit_run_id: string;
 }
 
-export type ExportDatasetType = 'pages' | 'links' | 'issues';
+export type ExportDatasetType = 'pages' | 'links' | 'issues' | 'workbook';
 export type ExportFileFormat = 'csv' | 'tsv' | 'json' | 'xlsx' | 'html';
 
 export interface ExportDataOptions {
@@ -1117,6 +1134,25 @@ export async function openReportFile(path: string): Promise<void> {
 }
 
 /**
+ * Opens a native Save File dialog to save a generated PDF report to a chosen location.
+ * Returns the destination path, or null if the user cancelled.
+ */
+export async function saveReportFile(
+  sourcePath: string,
+  suggestedName?: string
+): Promise<string | null> {
+  const trimmedPath = sourcePath.trim();
+  if (trimmedPath.length === 0) {
+    throw new Error('INVALID_PATH: Report path cannot be empty');
+  }
+  const args: Record<string, unknown> = { sourcePath: trimmedPath };
+  if (suggestedName && suggestedName.trim().length > 0) {
+    args.suggestedName = suggestedName.trim();
+  }
+  return invoke<string | null>('save_report_file', args);
+}
+
+/**
  * Exports complete dataset (pages, links, issues) to CSV or TSV on disk.
  *
  * @param options Export configuration including auditRunId, datasetType, format, outputPath, and filters.
@@ -1132,9 +1168,9 @@ export async function exportData(
   }
 
   const cleanDatasetType = datasetType.trim().toLowerCase() as ExportDatasetType;
-  if (!['pages', 'links', 'issues'].includes(cleanDatasetType)) {
+  if (!['pages', 'links', 'issues', 'workbook'].includes(cleanDatasetType)) {
     throw new Error(
-      `INVALID_PARAMETER: datasetType must be 'pages', 'links', or 'issues', got '${datasetType}'`
+      `INVALID_PARAMETER: datasetType must be 'pages', 'links', 'issues', or 'workbook', got '${datasetType}'`
     );
   }
 

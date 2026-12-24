@@ -8,13 +8,73 @@ thin content, character encodings, and viewport meta tags.
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from engine.analyzer.base import BaseRule
 from engine.analyzer.models import Finding, IssueCategory, IssueSeverity
+from engine.analyzer.rules._helpers import canonical_identity_url
 
 if TYPE_CHECKING:
     from engine.analyzer.models import AuditAnalysisContext
+
+
+def _build_duplicate_findings(
+    entries: list[tuple[str, str, str, int, str]],
+    *,
+    code: str,
+    category: IssueCategory,
+    severity: IssueSeverity,
+    value_key: str,
+    message_fn: Callable[[str, int], str],
+) -> list[Finding]:
+    """Emit one finding per distinct canonical identity sharing a value.
+
+    Each entry is ``(normalized_value, raw_value, canonical_identity,
+    page_id, page_url)``. Crawled variants (tracking/query/canonical/redirect)
+    that resolve to the same canonical identity collapse into a single
+    representative finding while all variant URLs remain traceable in details.
+    """
+    value_groups: dict[str, dict[str, list[tuple[int, str]]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
+    raw_values: dict[str, str] = {}
+    for norm_value, raw_value, identity, page_id, page_url in entries:
+        raw_values.setdefault(norm_value, raw_value)
+        value_groups[norm_value][identity].append((page_id, page_url))
+
+    findings: list[Finding] = []
+    for norm_value, identities in value_groups.items():
+        if len(identities) <= 1:
+            continue
+        raw_value = raw_values[norm_value]
+        identity_urls = list(identities)
+        for identity, variants in identities.items():
+            other_identity_urls = [u for u in identity_urls if u != identity]
+            representative_id, representative_url = variants[0]
+            variant_urls = [u for _, u in variants]
+            findings.append(
+                Finding(
+                    code=code,
+                    category=category,
+                    severity=severity,
+                    message=message_fn(raw_value, len(other_identity_urls)),
+                    page_id=representative_id,
+                    affected_url=representative_url,
+                    details={
+                        value_key: raw_value,
+                        "duplicate_count": len(identity_urls),
+                        "duplicate_urls": other_identity_urls,
+                        "canonical_identity": identity,
+                        "canonical_identities": identity_urls,
+                        "variant_urls": variant_urls,
+                        "collapsed_variant_urls": [
+                            u for u in variant_urls if u != representative_url
+                        ],
+                    },
+                )
+            )
+    return findings
 
 
 class H1MissingRule(BaseRule):
@@ -113,41 +173,31 @@ class TitleDuplicateRule(BaseRule):
     description = "Two or more pages have identical title tags, causing keyword cannibalization."
 
     def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
-        findings: list[Finding] = []
-        title_groups: dict[str, list[tuple[int, str, str]]] = defaultdict(list)
-
+        entries: list[tuple[str, str, str, int, str]] = []
         for page in context.html_pages:
             meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
             if meta is not None and meta.title and meta.title.strip() and page.id is not None:
-                norm_title = " ".join(meta.title.strip().split()).lower()
-                title_groups[norm_title].append((page.id, page.url, meta.title.strip()))
-
-        for norm_title, group in title_groups.items():
-            if len(group) > 1:
-                all_urls = [u for _, u, _ in group]
-                raw_title = group[0][2]
-                for p_id, p_url, _ in group:
-                    other_urls = [u for u in all_urls if u != p_url]
-                    msg = (
-                        f"Duplicate title shared with {len(other_urls)} other page(s): "
-                        f"'{raw_title}'"
+                raw_title = meta.title.strip()
+                norm_title = " ".join(raw_title.split()).lower()
+                entries.append(
+                    (
+                        norm_title,
+                        raw_title,
+                        canonical_identity_url(page, meta),
+                        page.id,
+                        page.url,
                     )
-                    findings.append(
-                        Finding(
-                            code=self.code,
-                            category=self.category,
-                            severity=self.default_severity,
-                            message=msg,
-                            page_id=p_id,
-                            affected_url=p_url,
-                            details={
-                                "title": raw_title,
-                                "duplicate_count": len(group),
-                                "duplicate_urls": other_urls,
-                            },
-                        )
-                    )
-        return findings
+                )
+        return _build_duplicate_findings(
+            entries,
+            code=self.code,
+            category=self.category,
+            severity=self.default_severity,
+            value_key="title",
+            message_fn=lambda raw, other: (
+                f"Duplicate title shared with {other} other page(s): '{raw}'"
+            ),
+        )
 
 
 class MetaDescriptionDuplicateRule(BaseRule):
@@ -160,40 +210,36 @@ class MetaDescriptionDuplicateRule(BaseRule):
     description = "Two or more pages share identical meta descriptions across the site."
 
     def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
-        findings: list[Finding] = []
-        desc_groups: dict[str, list[tuple[int, str, str]]] = defaultdict(list)
-
+        entries: list[tuple[str, str, str, int, str]] = []
         for page in context.html_pages:
             meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
-            has_desc = meta is not None and meta.meta_description and meta.meta_description.strip()
-            if has_desc and meta is not None and page.id is not None:
-                assert meta.meta_description is not None
-                norm_desc = " ".join(meta.meta_description.strip().split()).lower()
-                desc_groups[norm_desc].append((page.id, page.url, meta.meta_description.strip()))
-
-        for norm_desc, group in desc_groups.items():
-            if len(group) > 1:
-                all_urls = [u for _, u, _ in group]
-                raw_desc = group[0][2]
-                for p_id, p_url, _ in group:
-                    other_urls = [u for u in all_urls if u != p_url]
-                    msg = f"Duplicate meta description shared with {len(other_urls)} other page(s)"
-                    findings.append(
-                        Finding(
-                            code=self.code,
-                            category=self.category,
-                            severity=self.default_severity,
-                            message=msg,
-                            page_id=p_id,
-                            affected_url=p_url,
-                            details={
-                                "meta_description": raw_desc,
-                                "duplicate_count": len(group),
-                                "duplicate_urls": other_urls,
-                            },
-                        )
+            if (
+                meta is not None
+                and meta.meta_description
+                and meta.meta_description.strip()
+                and page.id is not None
+            ):
+                raw_desc = meta.meta_description.strip()
+                norm_desc = " ".join(raw_desc.split()).lower()
+                entries.append(
+                    (
+                        norm_desc,
+                        raw_desc,
+                        canonical_identity_url(page, meta),
+                        page.id,
+                        page.url,
                     )
-        return findings
+                )
+        return _build_duplicate_findings(
+            entries,
+            code=self.code,
+            category=self.category,
+            severity=self.default_severity,
+            value_key="meta_description",
+            message_fn=lambda _raw, other: (
+                f"Duplicate meta description shared with {other} other page(s)"
+            ),
+        )
 
 
 class TitleLengthRule(BaseRule):
@@ -637,45 +683,35 @@ class DuplicateH1Rule(BaseRule):
     )
 
     def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
-        findings: list[Finding] = []
-        h1_groups: dict[str, list[tuple[int, str, str]]] = defaultdict(list)
-
+        entries: list[tuple[str, str, str, int, str]] = []
         for page in context.html_pages:
             meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
             if meta is None or meta.h1_count == 0 or page.id is None:
                 continue
 
-            h1_texts = [
-                h.get("text", "").strip()
-                for h in meta.headings
-                if h.get("level") == 1 and h.get("text", "").strip()
-            ]
-            for raw_h1 in h1_texts:
+            identity = canonical_identity_url(page, meta)
+            seen_norms: set[str] = set()
+            for heading in meta.headings:
+                if heading.get("level") != 1:
+                    continue
+                raw_h1 = (heading.get("text") or "").strip()
+                if not raw_h1:
+                    continue
                 norm_h1 = " ".join(raw_h1.split()).lower()
-                h1_groups[norm_h1].append((page.id, page.url, raw_h1))
-
-        for norm_h1, group in h1_groups.items():
-            if len(group) > 1:
-                all_urls = [u for _, u, _ in group]
-                raw_h1_text = group[0][2]
-                for p_id, p_url, _ in group:
-                    other_urls = [u for u in all_urls if u != p_url]
-                    findings.append(
-                        Finding(
-                            code=self.code,
-                            category=self.category,
-                            severity=self.default_severity,
-                            message=f"Duplicate <h1> heading shared with {len(other_urls)} other page(s): '{raw_h1_text}'",
-                            page_id=p_id,
-                            affected_url=p_url,
-                            details={
-                                "h1": raw_h1_text,
-                                "duplicate_count": len(group),
-                                "duplicate_urls": other_urls,
-                            },
-                        )
-                    )
-        return findings
+                if norm_h1 in seen_norms:
+                    continue
+                seen_norms.add(norm_h1)
+                entries.append((norm_h1, raw_h1, identity, page.id, page.url))
+        return _build_duplicate_findings(
+            entries,
+            code=self.code,
+            category=self.category,
+            severity=self.default_severity,
+            value_key="h1",
+            message_fn=lambda raw, other: (
+                f"Duplicate <h1> heading shared with {other} other page(s): '{raw}'"
+            ),
+        )
 
 
 class H2MissingRule(BaseRule):
@@ -771,7 +807,7 @@ class LowTextRatioRule(BaseRule):
     code = "low_text_ratio"
     name = "Low Text to HTML Ratio"
     category = IssueCategory.CONTENT
-    default_severity = IssueSeverity.WARNING
+    default_severity = IssueSeverity.INFO
     description = (
         "Visible text constitutes less than 10% of total HTML page size and word count is under 100 words. "
         "Low text-to-HTML ratio often indicates thin content, heavy inline scripts, or excessive template boilerplate."

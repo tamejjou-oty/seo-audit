@@ -26,6 +26,7 @@ from engine.storage.models import (
     PageRecord,
     PageSeoMetadata,
     Project,
+    SiteArtifactRecord,
     SubresourceRecord,
     is_eligible_subresource_url,
 )
@@ -1338,6 +1339,114 @@ class IssueRepository(_RepositoryBase):
 
         return inserted
 
+    def replace_issues(
+        self,
+        audit_run_id: str,
+        issues: Sequence[IssueRecord],
+        *,
+        replace_codes: Sequence[str] | None = None,
+    ) -> list[IssueRecord]:
+        """Atomically replace persisted analysis issues for specific rule codes.
+
+        Existing rows for ``audit_run_id`` whose ``code`` is in ``replace_codes``
+        are deleted before inserting ``issues``. When ``replace_codes`` is None,
+        every issue for the audit run is replaced. Unrelated rule codes (and their
+        row IDs) are left untouched so partial re-analysis does not disturb other
+        findings. Deletion and insertion run in a single transaction: any failure
+        rolls back both changes and restores the previous rows.
+        """
+        if replace_codes is None:
+            normalized_codes: list[str] | None = None
+        else:
+            normalized_codes = list(
+                dict.fromkeys(
+                    code.strip()
+                    for code in replace_codes
+                    if isinstance(code, str) and code.strip()
+                )
+            )
+
+        sql = """
+        INSERT INTO issues (
+            audit_run_id, page_id, code, category, severity, message,
+            details_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+        """
+
+        def _perform(conn: sqlite3.Connection) -> list[IssueRecord]:
+            if normalized_codes is None:
+                conn.execute(
+                    "DELETE FROM issues WHERE audit_run_id = ?;",
+                    (audit_run_id,),
+                )
+            elif normalized_codes:
+                placeholders = ", ".join("?" for _ in normalized_codes)
+                conn.execute(
+                    f"DELETE FROM issues WHERE audit_run_id = ? "
+                    f"AND code IN ({placeholders});",
+                    (audit_run_id, *normalized_codes),
+                )
+
+            now = _now_utc_iso()
+            inserted: list[IssueRecord] = []
+            for iss in issues:
+                if iss.audit_run_id != audit_run_id:
+                    raise ValueError(
+                        "Issue audit_run_id does not match the audit run being replaced"
+                    )
+                code = iss.code.strip()
+                if not code:
+                    raise ValueError("code cannot be empty")
+                category = iss.category.strip()
+                if not category:
+                    raise ValueError("category cannot be empty")
+                severity = iss.severity.strip().lower()
+                if severity not in ("critical", "warning", "info"):
+                    raise ValueError(
+                        "severity must be one of: 'critical', 'warning', 'info'"
+                    )
+                message = iss.message.strip()
+                if not message:
+                    raise ValueError("message cannot be empty")
+
+                ts = iss.created_at or now
+                cursor = conn.execute(
+                    sql,
+                    (
+                        audit_run_id,
+                        iss.page_id,
+                        code,
+                        category,
+                        severity,
+                        message,
+                        json.dumps(iss.details),
+                        ts,
+                    ),
+                )
+                iss.id = cursor.lastrowid
+                iss.created_at = ts
+                inserted.append(iss)
+
+            return inserted
+
+        if isinstance(self._target, sqlite3.Connection):
+            conn = self._target
+            started_transaction = not conn.in_transaction
+            if started_transaction:
+                conn.execute("BEGIN IMMEDIATE;")
+            try:
+                inserted = _perform(conn)
+                if started_transaction:
+                    conn.execute("COMMIT;")
+                return inserted
+            except Exception:
+                if started_transaction and conn.in_transaction:
+                    conn.execute("ROLLBACK;")
+                raise
+
+        with self._target.transaction() as conn:
+            return _perform(conn)
+
     def get_issue_by_id(self, issue_id: int) -> IssueRecord | None:
         """Fetch an issue by its primary key ID."""
         sql = "SELECT * FROM issues WHERE id = ?;"
@@ -1793,5 +1902,73 @@ class CrawlQueueRepository(_RepositoryBase):
         with self._read_conn() as conn:
             rows = conn.execute(sql, (audit_run_id,)).fetchall()
             return {str(r[0]) for r in rows}
+
+
+class SiteArtifactRepository(_RepositoryBase):
+    """Repository for site-level audit artifacts (robots.txt, llms.txt, sitemaps)."""
+
+    def upsert_artifact(self, artifact: SiteArtifactRecord) -> SiteArtifactRecord:
+        """Insert or replace a site artifact for an audit run."""
+        sql = """
+        INSERT INTO site_artifacts (
+            audit_run_id, artifact_type, url, status_code,
+            content_type, content, parsed_json, fetched_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(audit_run_id, artifact_type, url) DO UPDATE SET
+            status_code = excluded.status_code,
+            content_type = excluded.content_type,
+            content = excluded.content,
+            parsed_json = excluded.parsed_json,
+            fetched_at = excluded.fetched_at;
+        """
+        parsed_json = json.dumps(artifact.parsed or {}, ensure_ascii=False)
+        with self._write_conn() as conn:
+            conn.execute(
+                sql,
+                (
+                    artifact.audit_run_id,
+                    artifact.artifact_type,
+                    artifact.url,
+                    artifact.status_code,
+                    artifact.content_type,
+                    artifact.content,
+                    parsed_json,
+                    artifact.fetched_at,
+                ),
+            )
+            row = conn.execute(
+                """
+                SELECT * FROM site_artifacts
+                WHERE audit_run_id = ? AND artifact_type = ? AND url = ?;
+                """,
+                (artifact.audit_run_id, artifact.artifact_type, artifact.url),
+            ).fetchone()
+        return SiteArtifactRecord.from_row(row) if row is not None else artifact
+
+    def list_artifacts(
+        self,
+        audit_run_id: str,
+        artifact_type: str | None = None,
+    ) -> list[SiteArtifactRecord]:
+        """List site artifacts for an audit run, optionally filtered by type."""
+        if artifact_type is not None:
+            sql = """
+            SELECT * FROM site_artifacts
+            WHERE audit_run_id = ? AND artifact_type = ?
+            ORDER BY id ASC;
+            """
+            params: tuple[Any, ...] = (audit_run_id, artifact_type)
+        else:
+            sql = """
+            SELECT * FROM site_artifacts
+            WHERE audit_run_id = ?
+            ORDER BY artifact_type ASC, id ASC;
+            """
+            params = (audit_run_id,)
+
+        with self._read_conn() as conn:
+            rows = conn.execute(sql, params).fetchall()
+            return [SiteArtifactRecord.from_row(r) for r in rows]
 
 

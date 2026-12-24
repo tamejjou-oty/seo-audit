@@ -10,9 +10,41 @@ from typing import TYPE_CHECKING, Any
 
 from engine.analyzer.base import BaseRule
 from engine.analyzer.models import Finding, IssueCategory, IssueSeverity
+from engine.analyzer.rules._helpers import (
+    first_redirect_status,
+    has_http_or_network_error,
+)
 
 if TYPE_CHECKING:
     from engine.analyzer.models import AuditAnalysisContext
+    from engine.storage.models import PageRecord
+
+
+def _http_error_message(page: PageRecord) -> str:
+    """Compose a single-prefix HTTP/network error message for a page."""
+    status_code = page.status_code
+    raw_error = (page.error or "").strip()
+
+    if status_code is not None:
+        status_prefix = f"HTTP {status_code}"
+        error_detail = raw_error
+        if error_detail.upper().startswith(status_prefix.upper()):
+            error_detail = error_detail[len(status_prefix) :].lstrip(": -").strip()
+        else:
+            first_token = error_detail.split(":", 1)[0].split(" ", 1)[0]
+            if first_token == str(status_code):
+                error_detail = error_detail[len(str(status_code)) :].lstrip(": -").strip()
+        if error_detail:
+            return f"Page returned {status_prefix}: {error_detail}"
+        return f"Page returned {status_prefix}"
+
+    base = "Connection failure"
+    if not raw_error:
+        return f"Page returned {base}"
+    if raw_error.lower().startswith(base.lower()):
+        remainder = raw_error[len(base) :].lstrip(": -").strip()
+        return f"Page returned {base}: {remainder}" if remainder else f"Page returned {base}"
+    return f"Page returned {base}: {raw_error}"
 
 
 class BrokenInternalLinkRule(BaseRule):
@@ -40,10 +72,7 @@ class BrokenInternalLinkRule(BaseRule):
                 )
 
             if target_page is not None:
-                is_broken = not target_page.success or (
-                    target_page.status_code is not None and target_page.status_code >= 400
-                )
-                if is_broken:
+                if has_http_or_network_error(target_page):
                     dedup_key = (link.source_page_id, link.url)
                     if dedup_key not in seen:
                         seen.add(dedup_key)
@@ -105,9 +134,15 @@ class InternalLinkRedirectRule(BaseRule):
                         seen.add(dedup_key)
                         source_page = context.pages_by_id.get(link.source_page_id)
                         source_url = source_page.url if source_page else link.url
+                        redirect_status = first_redirect_status(target_page)
+                        status_label = (
+                            f"HTTP {redirect_status}"
+                            if redirect_status is not None
+                            else "HTTP 3xx"
+                        )
                         msg = (
                             f"Internal link points to redirect "
-                            f"(HTTP {target_page.status_code}): '{link.url}'"
+                            f"({status_label}): '{link.url}'"
                         )
                         findings.append(
                             Finding(
@@ -119,7 +154,8 @@ class InternalLinkRedirectRule(BaseRule):
                                 affected_url=source_url,
                                 details={
                                     "target_url": link.url,
-                                    "redirect_status": target_page.status_code,
+                                    "redirect_status": redirect_status,
+                                    "final_status": target_page.status_code,
                                     "final_url": target_page.final_url,
                                     "anchor_text": link.anchor_text,
                                     "raw_href": link.raw_href,
@@ -242,29 +278,23 @@ class HttpErrorStatusRule(BaseRule):
     def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
         findings: list[Finding] = []
         for page in context.pages:
-            has_error = not page.success or (
-                page.status_code is not None and page.status_code >= 400
+            if not has_http_or_network_error(page):
+                continue
+            findings.append(
+                Finding(
+                    code=self.code,
+                    category=self.category,
+                    severity=self.default_severity,
+                    message=_http_error_message(page),
+                    page_id=page.id,
+                    affected_url=page.url,
+                    details={
+                        "status_code": page.status_code,
+                        "error": page.error,
+                        "error_type": page.error_type,
+                    },
+                )
             )
-            if has_error:
-                status_str = (
-                    f"HTTP {page.status_code}" if page.status_code else "Connection failure"
-                )
-                err_msg = page.error or "Page request failed"
-                findings.append(
-                    Finding(
-                        code=self.code,
-                        category=self.category,
-                        severity=self.default_severity,
-                        message=f"Page returned {status_str}: {err_msg}",
-                        page_id=page.id,
-                        affected_url=page.url,
-                        details={
-                            "status_code": page.status_code,
-                            "error": page.error,
-                            "error_type": page.error_type,
-                        },
-                    )
-                )
         return findings
 
 

@@ -1,6 +1,6 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
-  "productName": "SEO Audit",
+  "productName": "SEO TOP AUDIT",
   "version": "0.1.0",
   "identifier": "com.seoaudit.desktop",
   "build": {
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "SEO Audit",
+        "title": "SEO TOP AUDIT",
         "width": 800,
         "height": 600,
         "resizable": true,

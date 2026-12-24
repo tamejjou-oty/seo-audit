@@ -18,6 +18,7 @@ from engine.storage.repositories import (
     LinkRepository,
     PageRepository,
     PageSeoMetadataRepository,
+    SiteArtifactRepository,
     SubresourceRepository,
 )
 
@@ -42,6 +43,8 @@ class AnalysisEngine:
     ) -> None:
         self.db = db
         self.registry = registry if registry is not None else create_default_registry()
+        # Rule codes that raised during the most recent run_analysis() call.
+        self.last_rule_errors: dict[str, str] = {}
 
     def load_context(self, audit_run_id: str) -> AuditAnalysisContext:
         """Load and index all stored pages, metadata, and links for an audit run.
@@ -64,6 +67,11 @@ class AnalysisEngine:
         metadata_map = {m.page_id: m for m in metadata_list}
         links = link_repo.get_links_for_audit(audit_run_id)
         subresources = subresource_repo.get_subresources_for_audit(audit_run_id)
+        site_artifacts = []
+        try:
+            site_artifacts = SiteArtifactRepository(self.db).list_artifacts(audit_run_id)
+        except Exception as exc:
+            logger.debug("site_artifacts table unavailable or empty: %s", exc)
 
         return AuditAnalysisContext(
             audit_run_id=audit_run_id,
@@ -71,6 +79,7 @@ class AnalysisEngine:
             metadata_by_page_id=metadata_map,
             links=links,
             subresources=subresources,
+            site_artifacts=site_artifacts,
         )
 
     def run_analysis(
@@ -100,11 +109,15 @@ class AnalysisEngine:
         )
 
         raw_findings: list[Finding] = []
+        succeeded_codes: list[str] = []
+        failed_rules: dict[str, str] = {}
         for rule in rules:
             try:
                 results = rule.analyze(context)
                 raw_findings.extend(results)
+                succeeded_codes.append(rule.code)
             except Exception as exc:
+                failed_rules[rule.code] = str(exc)
                 logger.error(
                     "Rule '%s' raised an unexpected exception during audit %s: %s",
                     rule.code,
@@ -112,6 +125,7 @@ class AnalysisEngine:
                     exc,
                     exc_info=True,
                 )
+        self.last_rule_errors = failed_rules
 
         # Deduplicate findings to prevent repeated reports for same page and rule
         deduped_findings: list[Finding] = []
@@ -130,9 +144,16 @@ class AnalysisEngine:
 
         issues = [f.to_issue_record(audit_run_id) for f in deduped_findings]
 
-        if persist and issues:
+        if persist:
             issue_repo = IssueRepository(self.db)
-            persisted = issue_repo.create_issues_bulk(issues)
+            # Replace results for every rule that ran successfully, even when it
+            # produced zero findings, so stale issues disappear on re-analysis.
+            # Rules that raised keep their previously persisted findings intact.
+            persisted = issue_repo.replace_issues(
+                audit_run_id,
+                issues,
+                replace_codes=list(dict.fromkeys(succeeded_codes)),
+            )
             logger.info("Persisted %d issues for audit run '%s'", len(persisted), audit_run_id)
             return persisted
 

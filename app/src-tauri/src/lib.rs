@@ -33,6 +33,7 @@ pub fn run() {
       engine_bridge::get_audit_details,
       engine_bridge::generate_report,
       engine_bridge::open_report_file,
+      engine_bridge::save_report_file,
       engine_bridge::list_pages,
       engine_bridge::list_issues,
       engine_bridge::get_page_details,

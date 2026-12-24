@@ -21,11 +21,12 @@ from engine.crawler.crawler import (
 )
 from engine.storage.batch_writer import AuditBatchWriter, StoragePersistenceError
 from engine.storage.database import DatabaseManager
-from engine.storage.models import AuditStatus
+from engine.storage.models import AuditStatus, SiteArtifactRecord
 from engine.storage.repositories import (
     AuditRunRepository,
     CrawlQueueRepository,
     ProjectRepository,
+    SiteArtifactRepository,
 )
 
 if TYPE_CHECKING:
@@ -227,4 +228,22 @@ def run_audit(
         )
 
     assert crawl_result is not None
+    # Persist any collected site-level artifacts (robots.txt, llms.txt, sitemaps, rendering_info)
+    if getattr(crawl_result, "site_artifacts", None):
+        artifact_repo = SiteArtifactRepository(db)
+        for art in crawl_result.site_artifacts:
+            try:
+                artifact_repo.upsert_artifact(
+                    SiteArtifactRecord(
+                        audit_run_id=audit_run_id,
+                        artifact_type=str(art.get("artifact_type", "")),
+                        url=str(art.get("url", "")),
+                        status_code=art.get("status_code"),
+                        content_type=str(art.get("content_type", "")),
+                        content=str(art.get("content", "")),
+                        parsed=dict(art.get("parsed") or {}),
+                    )
+                )
+            except Exception as art_err:
+                logger.warning("Failed to persist site artifact %s: %s", art.get("url"), art_err)
     return audit_run_id, crawl_result

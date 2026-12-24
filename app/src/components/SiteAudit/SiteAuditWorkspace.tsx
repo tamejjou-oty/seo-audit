@@ -317,8 +317,9 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
   }
 
   function openExportDialog(type: ExportDatasetType) {
+    const ext = type === 'workbook' ? 'xlsx' : 'csv';
     setExportDatasetType(type);
-    setExportFormatChoice('csv');
+    setExportFormatChoice(ext);
     setExportScopeChoice('filtered');
     setExportError(null);
     setExportSuccessResult(null);
@@ -326,7 +327,7 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
     const domain = selectedAuditRun?.seed_url ? extractDomain(selectedAuditRun.seed_url) : 'site';
     const nowStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     const shortId = selectedAuditRunId ? selectedAuditRunId.slice(0, 8) : 'export';
-    const defaultFilename = `exports/seo_${type}_${domain}_${nowStr}_${shortId}.csv`;
+    const defaultFilename = `exports/seo_${type}_${domain}_${nowStr}_${shortId}.${ext}`;
     setExportCustomPath(defaultFilename);
     setIsExportModalOpen(true);
   }
@@ -800,6 +801,103 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
             </div>
           </div>
 
+          {/* Category Breakdown Scorecard */}
+          {selectedAuditDetails?.issues_count.by_category &&
+            Object.keys(selectedAuditDetails.issues_count.by_category).length > 0 && (
+              <div className="site-audit-section" style={{ marginBottom: '16px' }}>
+                <h3 className="site-audit-section-title">Category Breakdown</h3>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))',
+                    gap: '10px',
+                  }}
+                >
+                  {Object.entries(selectedAuditDetails.issues_count.by_category)
+                    .sort((a, b) => b[1] - a[1])
+                    .map(([cat, count]) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        className="btn-secondary"
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '10px 12px',
+                          textAlign: 'left',
+                        }}
+                        onClick={() => {
+                          void setIssuesFilters('all', cat);
+                          setActiveTab('issues');
+                        }}
+                      >
+                        <span style={{ textTransform: 'capitalize' }}>
+                          {cat.replace(/_/g, ' ')}
+                        </span>
+                        <strong>{count}</strong>
+                      </button>
+                    ))}
+                </div>
+              </div>
+            )}
+
+          {/* Site Artifacts & AI Search Readiness (Informational) */}
+          {selectedAuditDetails?.site_artifacts &&
+            selectedAuditDetails.site_artifacts.length > 0 && (
+              <div className="site-audit-section" style={{ marginBottom: '16px' }}>
+                <h3 className="site-audit-section-title">
+                  Site Artifacts &amp; AI Search Readiness (Informational)
+                </h3>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+                    gap: '10px',
+                  }}
+                >
+                  {selectedAuditDetails.site_artifacts.map((art, idx) => {
+                    const parsed = art.parsed || {};
+                    const label =
+                      art.artifact_type === 'robots_txt'
+                        ? 'robots.txt'
+                        : art.artifact_type === 'llms_txt'
+                        ? 'llms.txt (Optional)'
+                        : art.artifact_type === 'sitemap'
+                        ? 'XML Sitemaps'
+                        : 'JS Rendering';
+                    const summary =
+                      art.artifact_type === 'llms_txt'
+                        ? parsed.exists
+                          ? `Present (${String(parsed.link_count ?? 0)} links)`
+                          : 'Not found (optional)'
+                        : art.artifact_type === 'sitemap'
+                        ? `${Array.isArray(parsed.sitemaps_found) ? parsed.sitemaps_found.length : 0} file(s), ${String(parsed.discovered_url_count ?? 0)} URLs`
+                        : art.artifact_type === 'robots_txt'
+                        ? parsed.exists
+                          ? `Present (HTTP ${art.status_code ?? '—'})`
+                          : `Not found (HTTP ${art.status_code ?? '—'})`
+                        : String(parsed.backend ?? 'Detected');
+                    return (
+                      <div
+                        key={`${art.artifact_type}-${idx}`}
+                        style={{
+                          border: '1px solid rgba(148, 163, 184, 0.25)',
+                          borderRadius: '8px',
+                          padding: '10px 12px',
+                        }}
+                      >
+                        <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>{label}</div>
+                        <div style={{ opacity: 0.85, fontSize: '0.82rem', marginTop: '4px' }}>
+                          {summary}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
           {/* Quick Actions */}
           <div className="site-audit-quick-actions">
             <button
@@ -816,6 +914,12 @@ export function SiteAuditWorkspace(props: SiteAuditWorkspaceComponentProps) {
             </button>
             <button className="btn-secondary" onClick={() => setActiveTab('links')}>
               Explore Discovered Links ({totalLinksCount}) →
+            </button>
+            <button
+              className="btn-primary"
+              onClick={() => openExportDialog('workbook')}
+            >
+              Export Full Audit Workbook (.xlsx)
             </button>
           </div>
         </div>

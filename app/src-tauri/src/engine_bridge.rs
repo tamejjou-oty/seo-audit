@@ -329,6 +329,15 @@ impl EngineSupervisor {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
+        // On Windows, prevent allocating a visible console window for the Python
+        // sidecar process while preserving stdin/stdout/stderr pipes and NDJSON IPC.
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
         let mut child_proc = cmd
             .spawn()
             .map_err(|e| format!("Failed to spawn engine bridge: {}", e))?;
@@ -1086,13 +1095,18 @@ pub fn validate_report_file_path(path: &str) -> Result<PathBuf, String> {
 
 #[cfg(target_os = "windows")]
 fn launch_viewer_for_path(path: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
     // Windows: `cmd.exe /C start "" "<path>"`
     // Passing separate arguments ensures no shell string interpolation or injection.
     // The empty string `""` is the window title parameter required by Windows `start`
     // when the target path is quoted or contains spaces.
+    // CREATE_NO_WINDOW prevents a brief CMD window flash when opening reports/exports.
     Command::new("cmd")
         .args(["/C", "start", ""])
         .arg(path)
+        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("LAUNCH_FAILED: Failed to launch viewer: {}", e))?;
     Ok(())
@@ -1137,6 +1151,92 @@ pub async fn open_report_file(path: String) -> Result<(), String> {
     launch_viewer_for_path(&valid_path)
 }
 
+#[cfg(target_os = "windows")]
+fn prompt_save_pdf_dialog(default_name: &str) -> Result<Option<PathBuf>, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let script = r#"
+Add-Type -AssemblyName System.Windows.Forms
+$dlg = New-Object System.Windows.Forms.SaveFileDialog
+$dlg.Title = 'Save SEO TOP AUDIT Report As'
+$dlg.Filter = 'PDF Documents (*.pdf)|*.pdf|All Files (*.*)|*.*'
+$dlg.DefaultExt = 'pdf'
+$dlg.AddExtension = $true
+$dlg.OverwritePrompt = $true
+$dlg.FileName = $env:SEO_AUDIT_SUGGESTED_NAME
+$docs = [Environment]::GetFolderPath('MyDocuments')
+if ($docs -and (Test-Path $docs)) { $dlg.InitialDirectory = $docs }
+if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+    [Console]::Out.Write($dlg.FileName)
+}
+"#;
+
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
+        .env("SEO_AUDIT_SUGGESTED_NAME", default_name)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("SAVE_DIALOG_FAILED: Could not open save dialog: {}", e))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("SAVE_DIALOG_FAILED: {}", stderr.trim()));
+    }
+
+    let selected = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if selected.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(PathBuf::from(selected)))
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn prompt_save_pdf_dialog(_default_name: &str) -> Result<Option<PathBuf>, String> {
+    Err("SAVE_DIALOG_UNSUPPORTED: Native save dialog is currently implemented for Windows.".to_string())
+}
+
+#[tauri::command]
+pub async fn save_report_file(
+    source_path: String,
+    suggested_name: Option<String>,
+) -> Result<Option<String>, String> {
+    let valid_source = validate_report_file_path(&source_path)?;
+    let default_name = suggested_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            valid_source
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(ToString::to_string)
+        })
+        .unwrap_or_else(|| "seo-top-audit-report.pdf".to_string());
+
+    let dest_opt = prompt_save_pdf_dialog(&default_name)?;
+    match dest_opt {
+        None => Ok(None),
+        Some(dest_path) => {
+            if dest_path == valid_source {
+                return Ok(Some(dest_path.to_string_lossy().to_string()));
+            }
+            if let Some(parent) = dest_path.parent() {
+                if !parent.as_os_str().is_empty() && !parent.exists() {
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        format!("SAVE_FAILED: Could not create target directory: {}", e)
+                    })?;
+                }
+            }
+            std::fs::copy(&valid_source, &dest_path)
+                .map_err(|e| format!("SAVE_FAILED: Could not save PDF report: {}", e))?;
+            Ok(Some(dest_path.to_string_lossy().to_string()))
+        }
+    }
+}
+
 pub fn build_export_data_payload(
     audit_run_id: &str,
     dataset_type: &str,
@@ -1150,9 +1250,13 @@ pub fn build_export_data_payload(
     }
 
     let trimmed_dt = dataset_type.trim().to_lowercase();
-    if trimmed_dt != "pages" && trimmed_dt != "links" && trimmed_dt != "issues" {
+    if trimmed_dt != "pages"
+        && trimmed_dt != "links"
+        && trimmed_dt != "issues"
+        && trimmed_dt != "workbook"
+    {
         return Err(format!(
-            "INVALID_PARAMETER: dataset_type must be 'pages', 'links', or 'issues', got '{}'",
+            "INVALID_PARAMETER: dataset_type must be 'pages', 'links', 'issues', or 'workbook', got '{}'",
             dataset_type
         ));
     }

@@ -265,6 +265,17 @@ class MissingFaviconRule(BaseRule):
     )
 
     def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        from urllib.parse import urlsplit
+
+        # Detect any origins where an implicit /favicon.ico was crawled successfully
+        origins_with_root_favicon: set[str] = set()
+        for candidate in context.pages:
+            if not (candidate.success and candidate.status_code == 200):
+                continue
+            parsed = urlsplit(candidate.final_url or candidate.url)
+            if parsed.path.lower() == "/favicon.ico":
+                origins_with_root_favicon.add(f"{parsed.scheme.lower()}://{parsed.netloc.lower()}")
+
         findings: list[Finding] = []
         for page in context.html_pages:
             if page.depth > 1 or not (page.success and page.status_code == 200 and not page.is_redirect):
@@ -273,11 +284,15 @@ class MissingFaviconRule(BaseRule):
             if meta is None:
                 continue
 
-            # Check meta.favicon_url or subresources
+            # Check meta.favicon_url, subresources, or crawled implicit /favicon.ico
             has_fav = bool(meta.favicon_url)
             if not has_fav and page.id is not None:
                 subresources = context.subresources_by_page_id.get(page.id, [])
                 has_fav = any(s.resource_type == "icon" for s in subresources)
+            if not has_fav:
+                parsed_page = urlsplit(page.final_url or page.url)
+                origin = f"{parsed_page.scheme.lower()}://{parsed_page.netloc.lower()}"
+                has_fav = origin in origins_with_root_favicon
 
             if not has_fav:
                 findings.append(

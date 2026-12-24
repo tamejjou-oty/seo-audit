@@ -6,6 +6,7 @@ and detected diagnostic issues for an audit run into an AuditReportData containe
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -13,6 +14,11 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlparse
 
 from engine.analyzer.models import IssueCategory
+from engine.analyzer.rules._helpers import (
+    has_http_or_network_error,
+    is_redirecting_page,
+    is_robots_blocked,
+)
 from engine.storage.repositories import (
     AuditRunRepository,
     IssueRepository,
@@ -20,6 +26,7 @@ from engine.storage.repositories import (
     PageRepository,
     PageSeoMetadataRepository,
     ProjectRepository,
+    SiteArtifactRepository,
 )
 
 if TYPE_CHECKING:
@@ -31,7 +38,264 @@ if TYPE_CHECKING:
         PageRecord,
         PageSeoMetadata,
         Project,
+        SiteArtifactRecord,
     )
+
+
+def classify_page_status(page: PageRecord) -> str:
+    """Classify a crawled page into one mutually exclusive report bucket.
+
+    Returns one of: ``'blocked'``, ``'error'``, ``'redirect'``, ``'success'``.
+    """
+    if is_robots_blocked(page):
+        return "blocked"
+    if has_http_or_network_error(page):
+        return "error"
+    if is_redirecting_page(page):
+        return "redirect"
+    if page.success:
+        return "success"
+    return "error"
+
+
+def compute_health_score(
+    critical_count: int,
+    warning_count: int,
+    total_pages: int,
+) -> float | int | None:
+    """Compute the deterministic 0-100 Health Score from critical and warning counts.
+
+    INFO findings are intentionally excluded from the score penalty.
+    Formula: clamp(100 - (((crit * 5.0) + (warn * 1.5)) / max(1, pages)) * 10.0, 0, 100)
+    """
+    if total_pages <= 0:
+        return None
+    penalty = (critical_count * 5.0) + (warning_count * 1.5)
+    deduction = (penalty / max(1, total_pages)) * 10.0
+    raw_score = 100.0 - deduction
+    clamped = max(0.0, min(100.0, raw_score))
+    rounded = round(clamped, 1)
+    return int(rounded) if rounded.is_integer() else rounded
+
+
+_OVERLAP_PENALTY_GROUPS: dict[str, str] = {
+    # Prevent double-penalizing the exact same underlying element on a page
+    "insecure_image": "mixed_content_passive",
+    "product_schema_missing_offers": "schema_missing_required",
+}
+
+_NOTICE_LEVEL_RULES: frozenset[str] = frozenset(
+    {
+        "title_too_long",
+        "title_too_short",
+        "meta_description_too_long",
+        "meta_description_too_short",
+        "h1_duplicate",
+        "internal_link_nofollow",
+        "canonical_missing",
+        "noindex_directive",
+        "low_text_ratio",
+    }
+)
+
+
+def _norm_canonical_key(url: str) -> str:
+    return url.strip().rstrip("/").lower()
+
+
+def compute_template_adjusted_score(
+    issues: list[IssueRecord],
+    total_pages: int,
+    canonical_by_page_id: dict[int, str] | None = None,
+) -> float | int | None:
+    """Compute a fair, linear, de-duplicated 0-100 diagnostic score.
+
+    Every deduction is directly proportional to the real fraction of crawled
+    pages affected (no sqrt amplification of 1-page bugs):
+      - critical group: 24.0 pts * (unique_affected_pages / total_pages)
+      - warning group:   8.0 pts * (unique_affected_pages / total_pages)
+      - info / notice / optional / ai_search: 0.0 pts
+
+    Overlapping secondary rules covering the same underlying element
+    (e.g. insecure_image + mixed_content_passive) are grouped so they are
+    never penalized twice.
+    """
+    if total_pages <= 0:
+        return None
+    if not issues:
+        return 100
+
+    group_sev: dict[str, str] = {}
+    group_pages: dict[str, set[object]] = defaultdict(set)
+    group_hits: dict[str, int] = defaultdict(int)
+    canon_map = canonical_by_page_id or {}
+    for iss in issues:
+        sev = (iss.severity or "").lower().strip()
+        code = (iss.code or "").strip()
+        if sev not in ("critical", "warning") or not code or code in _NOTICE_LEVEL_RULES:
+            continue
+        grp = _OVERLAP_PENALTY_GROUPS.get(code, code)
+        if group_sev.get(grp) != "critical":
+            group_sev[grp] = sev
+        if iss.page_id is not None:
+            # Deduplicate parameterized URL variants sharing the same canonical page
+            canon_url = canon_map.get(iss.page_id)
+            key: object = _norm_canonical_key(canon_url) if canon_url else iss.page_id
+            group_pages[grp].add(key)
+        group_hits[grp] += 1
+
+    total_deduction = 0.0
+    for grp, sev in group_sev.items():
+        affected = len(group_pages[grp]) if group_pages[grp] else min(group_hits[grp], total_pages)
+        ratio = min(1.0, max(0.0, affected / max(1, total_pages)))
+        weight = 24.0 if sev == "critical" else 8.0
+        total_deduction += weight * ratio
+
+    clamped = max(0.0, min(100.0, 100.0 - total_deduction))
+    rounded = round(clamped, 1)
+    return int(rounded) if rounded.is_integer() else rounded
+
+
+def score_to_grade(score: float | int | None) -> str:
+    """Convert a 0-100 score to an executive letter grade."""
+    if score is None:
+        return "N/A"
+    s = float(score)
+    if s >= 90.0:
+        return "A"
+    if s >= 80.0:
+        return "B"
+    if s >= 70.0:
+        return "C"
+    if s >= 60.0:
+        return "D"
+    return "F"
+
+
+def compute_benchmark_scorecard(
+    issues: list[IssueRecord],
+    total_pages: int,
+    canonical_by_page_id: dict[int, str] | None = None,
+) -> dict[str, object]:
+    """Compute a MyToolStudio-style check-based scorecard across all active rules.
+
+    Reports:
+    - total_checks, passed_checks, error_checks, warning_checks, notice_checks
+    - overall benchmark_score (0-100) and benchmark_grade (A-F)
+    - module_scores dict mapping display module names to 0-100 scores
+    """
+    from engine.analyzer.rules import ALL_RULES
+
+    total_checks = len(ALL_RULES)
+    if total_pages <= 0:
+        return {
+            "total_checks": total_checks,
+            "passed_checks": 0,
+            "error_checks": 0,
+            "warning_checks": 0,
+            "notice_checks": 0,
+            "benchmark_score": None,
+            "benchmark_grade": "N/A",
+            "module_scores": {},
+        }
+
+    # Map sub-codes emitted by composite rules back to canonical rule category
+    cat_by_code = {r.code: r.category.value for r in ALL_RULES}
+    cat_by_code.update(
+        {
+            "title_too_long": "content",
+            "title_too_short": "content",
+            "meta_description_too_long": "content",
+            "meta_description_too_short": "content",
+            "mixed_content_active": "security",
+            "mixed_content_passive": "security",
+        }
+    )
+
+    findings_by_code: dict[str, list[IssueRecord]] = defaultdict(list)
+    for iss in issues:
+        findings_by_code[iss.code].append(iss)
+
+    err_rules: set[str] = set()
+    warn_rules: set[str] = set()
+    info_rules: set[str] = set()
+    for code, items in findings_by_code.items():
+        sevs = {(i.severity or "").lower().strip() for i in items}
+        if "critical" in sevs:
+            err_rules.add(code)
+        elif "warning" in sevs:
+            warn_rules.add(code)
+        elif "info" in sevs:
+            info_rules.add(code)
+
+    failed_or_noted_active = {r.code for r in ALL_RULES if r.code in findings_by_code}
+    passed_checks = max(0, total_checks - len(failed_or_noted_active))
+
+    # Ratio-based scoring per category: average check health (1.0 pass, minus weighted ratio)
+    module_names = {
+        "indexability": "Crawl & Indexability",
+        "content": "Content, Titles & Headings",
+        "links": "Internal Links",
+        "http": "HTTP & Response",
+        "performance": "Speed & Delivery",
+        "images": "Images & Assets",
+        "security": "Security & HTTPS",
+        "social": "Social Metadata",
+        "structured_data": "Structured Data",
+        "international": "International & Hreflang",
+        "cms_ecommerce": "CMS & E-Commerce",
+        "ai_search": "AI Search / GEO",
+        "accessibility": "Accessibility",
+    }
+
+    rules_by_cat: dict[str, list[str]] = defaultdict(list)
+    for r in ALL_RULES:
+        rules_by_cat[r.category.value].append(r.code)
+
+    module_scores: dict[str, float] = {}
+    for cat_key, cat_rules in rules_by_cat.items():
+        if cat_key == "ai_search":
+            # Optional AI/GEO checks never penalize
+            module_scores[module_names.get(cat_key, cat_key)] = 100.0
+            continue
+        mod_deduction = 0.0
+        seen_grps: set[str] = set()
+        for r_code in cat_rules:
+            if r_code in _NOTICE_LEVEL_RULES:
+                continue
+            items = findings_by_code.get(r_code, [])
+            if not items:
+                continue
+            grp = _OVERLAP_PENALTY_GROUPS.get(r_code, r_code)
+            if grp in seen_grps:
+                continue
+            seen_grps.add(grp)
+            sevs = {(i.severity or "").lower().strip() for i in items}
+            if "critical" in sevs:
+                max_pts = 24.0
+            elif "warning" in sevs:
+                max_pts = 8.0
+            else:
+                continue
+            unique_pages = {i.page_id for i in items if i.page_id is not None}
+            affected = len(unique_pages) if unique_pages else 1
+            ratio = min(1.0, affected / max(1, total_pages))
+            mod_deduction += max_pts * ratio
+        module_scores[module_names.get(cat_key, cat_key)] = round(max(0.0, 100.0 - mod_deduction), 1)
+
+    overall_score = compute_template_adjusted_score(issues, total_pages, canonical_by_page_id)
+    overall_clean = overall_score if overall_score is not None else 100
+
+    return {
+        "total_checks": total_checks,
+        "passed_checks": passed_checks,
+        "error_checks": len(err_rules),
+        "warning_checks": len(warn_rules),
+        "notice_checks": len(info_rules),
+        "benchmark_score": overall_clean,
+        "benchmark_grade": score_to_grade(overall_clean),
+        "module_scores": module_scores,
+    }
 
 
 @dataclass
@@ -47,6 +311,7 @@ class AuditReportData:
     metadata: dict[int, PageSeoMetadata] = field(default_factory=dict)
     links: list[LinkRecord] = field(default_factory=list)
     issues: list[IssueRecord] = field(default_factory=list)
+    site_artifacts: list[SiteArtifactRecord] = field(default_factory=list)
 
     # Pre-indexed lookups
     pages_by_id: dict[int, PageRecord] = field(default_factory=dict)
@@ -60,12 +325,21 @@ class AuditReportData:
     successful_pages_count: int = 0
     error_pages_count: int = 0
     redirect_pages_count: int = 0
+    blocked_pages_count: int = 0
     pages_with_issues_count: int = 0
     total_issues_count: int = 0
     critical_issues_count: int = 0
     warning_issues_count: int = 0
     info_issues_count: int = 0
     health_score: float | int | None = None
+    template_adjusted_score: float | int | None = None
+    unique_warning_rules_count: int = 0
+    unique_critical_rules_count: int = 0
+    passed_checks_count: int = 0
+    total_checks_count: int = 0
+    benchmark_score: float | int | None = None
+    benchmark_grade: str = "N/A"
+    module_scores: dict[str, float] = field(default_factory=dict)
 
 
 class ReportDataLoader:
@@ -116,6 +390,11 @@ class ReportDataLoader:
         metadata_map = {m.page_id: m for m in metadata_list}
         links = link_repo.get_links_for_audit(audit_run_id)
         issues = issue_repo.list_issues_for_audit(audit_run_id)
+        site_artifacts: list[SiteArtifactRecord] = []
+        try:
+            site_artifacts = SiteArtifactRepository(db).list_artifacts(audit_run_id)
+        except Exception:
+            site_artifacts = []
 
         pages_by_id = {p.id: p for p in pages if p.id is not None}
         pages_by_url = {p.url: p for p in pages}
@@ -145,15 +424,20 @@ class ReportDataLoader:
                 pages_with_issues.add(iss.page_id)
 
         total_pages = len(pages)
-        success_pages = sum(1 for p in pages if p.success)
-        error_pages = sum(
-            1 for p in pages
-            if not p.success or (p.status_code is not None and p.status_code >= 400)
-        )
-        redirect_pages = sum(
-            1 for p in pages
-            if p.is_redirect or (p.status_code is not None and 300 <= p.status_code < 400)
-        )
+        success_pages = 0
+        error_pages = 0
+        redirect_pages = 0
+        blocked_pages = 0
+        for page in pages:
+            bucket = classify_page_status(page)
+            if bucket == "blocked":
+                blocked_pages += 1
+            elif bucket == "error":
+                error_pages += 1
+            elif bucket == "redirect":
+                redirect_pages += 1
+            else:
+                success_pages += 1
 
         crit_count = len(by_sev.get("critical", []))
         warn_count = len(by_sev.get("warning", []))
@@ -161,16 +445,21 @@ class ReportDataLoader:
         total_issues = len(issues)
 
         # Health score calculation (0 - 100, or None if total_pages == 0)
-        if total_pages == 0:
-            health_score: float | int | None = None
-        else:
-            # Formula: clamp(100 - (((crit * 5.0) + (warn * 1.5)) / max(1, pages)) * 10.0, 0, 100)
-            penalty = (crit_count * 5.0) + (warn_count * 1.5)
-            deduction = (penalty / max(1, total_pages)) * 10.0
-            raw_score = 100.0 - deduction
-            clamped = max(0.0, min(100.0, raw_score))
-            rounded = round(clamped, 1)
-            health_score = int(rounded) if rounded.is_integer() else rounded
+        canon_by_pid = {
+            pid: m.canonical_url
+            for pid, m in metadata_map.items()
+            if m.canonical_url and str(m.canonical_url).strip()
+        }
+        health_score = compute_health_score(crit_count, warn_count, total_pages)
+        template_adjusted_score = compute_template_adjusted_score(
+            issues, total_pages, canon_by_pid
+        )
+        # Use the fair, linear, de-duplicated score as the primary Health Score
+        # shown consistently across UI, Client PDF, Developer PDF, and XLSX.
+        primary_health_score = template_adjusted_score if template_adjusted_score is not None else health_score
+        unique_crit_rules = len({i.code for i in by_sev.get("critical", [])})
+        unique_warn_rules = len({i.code for i in by_sev.get("warning", [])})
+        scorecard = compute_benchmark_scorecard(issues, total_pages, canon_by_pid)
 
         return AuditReportData(
             audit_run=audit_run,
@@ -182,6 +471,7 @@ class ReportDataLoader:
             metadata=metadata_map,
             links=links,
             issues=issues,
+            site_artifacts=site_artifacts,
             pages_by_id=pages_by_id,
             pages_by_url=pages_by_url,
             issues_by_category=dict(by_cat),
@@ -191,10 +481,19 @@ class ReportDataLoader:
             successful_pages_count=success_pages,
             error_pages_count=error_pages,
             redirect_pages_count=redirect_pages,
+            blocked_pages_count=blocked_pages,
             pages_with_issues_count=len(pages_with_issues),
             total_issues_count=total_issues,
             critical_issues_count=crit_count,
             warning_issues_count=warn_count,
             info_issues_count=info_count,
-            health_score=health_score,
+            health_score=primary_health_score,
+            template_adjusted_score=template_adjusted_score,
+            unique_warning_rules_count=unique_warn_rules,
+            unique_critical_rules_count=unique_crit_rules,
+            passed_checks_count=int(scorecard["passed_checks"]),  # type: ignore[arg-type]
+            total_checks_count=int(scorecard["total_checks"]),  # type: ignore[arg-type]
+            benchmark_score=scorecard["benchmark_score"],  # type: ignore[arg-type]
+            benchmark_grade=str(scorecard["benchmark_grade"]),
+            module_scores=dict(scorecard["module_scores"]),  # type: ignore[arg-type]
         )

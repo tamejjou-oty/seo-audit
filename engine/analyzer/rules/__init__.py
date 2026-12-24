@@ -8,6 +8,24 @@ from __future__ import annotations
 from typing import Final
 
 from engine.analyzer.base import BaseRule
+from engine.analyzer.rules.accessibility import (
+    AriaReferenceMissingIdRule,
+    BrokenImageRule,
+    FormFieldWithoutLabelRule,
+    LinkWithoutAccessibleNameRule,
+)
+from engine.analyzer.rules.ai_search import (
+    AiCrawlersBlockedRule,
+    JsRenderingDependentRule,
+    LlmsTxtFormatRule,
+    LlmsTxtMissingRule,
+)
+from engine.analyzer.rules.benchmark_parity import (
+    CanonicalPointsToNoindexRule,
+    OgUrlDiffersCanonicalRule,
+    PinchZoomDisabledRule,
+    SitemapMissingIndexablePageRule,
+)
 from engine.analyzer.rules.cms_ecommerce import (
     CategoryCanonicalRule,
     CmsDetectionRule,
@@ -83,9 +101,21 @@ from engine.analyzer.rules.links_http import (
     RedirectChainRule,
     TemporaryRedirectRule,
 )
+from engine.analyzer.rules.performance import (
+    ExcessiveScriptsRule,
+    ExcessiveStylesheetsRule,
+    MissingCacheControlRule,
+    ResponseUncompressedRule,
+)
 from engine.analyzer.rules.security import (
     MixedContentRule,
     SecurityHeadersRule,
+)
+from engine.analyzer.rules.sitemap_hreflang_extra import (
+    HreflangMissingSelfReferenceRule,
+    SitemapContainsNoindexRule,
+    SitemapContainsNon200Rule,
+    SitemapMissingRule,
 )
 from engine.analyzer.rules.social import (
     OpenGraphMissingRule,
@@ -107,7 +137,9 @@ ALL_RULES: Final[tuple[BaseRule, ...]] = (
     CanonicalMissingRule(),
     CanonicalMultipleRule(),
     CanonicalInvalidRule(),
-    CanonicalConflictingRule(),
+    # CanonicalConflictingRule is retained as a compatibility export but
+    # intentionally unregistered: CanonicalPointsToRedirectRule and
+    # CanonicalPointsToErrorRule now own those findings exclusively.
     CanonicalRelativeRule(),
     CanonicalPointsToRedirectRule(),
     CanonicalPointsToErrorRule(),
@@ -179,11 +211,39 @@ ALL_RULES: Final[tuple[BaseRule, ...]] = (
     CategoryCanonicalRule(),
     ProductOutOfStockRule(),
     FacetedNavigationRule(),
+    # Performance & Delivery
+    ResponseUncompressedRule(),
+    MissingCacheControlRule(),
+    ExcessiveScriptsRule(),
+    ExcessiveStylesheetsRule(),
+    # Sitemap & Hreflang Coverage
+    SitemapMissingRule(),
+    SitemapContainsNoindexRule(),
+    SitemapContainsNon200Rule(),
+    HreflangMissingSelfReferenceRule(),
+    # GEO / AI Search Readiness (Informational Only)
+    LlmsTxtMissingRule(),
+    LlmsTxtFormatRule(),
+    AiCrawlersBlockedRule(),
+    JsRenderingDependentRule(),
+    # Benchmark Parity Checks
+    OgUrlDiffersCanonicalRule(),
+    SitemapMissingIndexablePageRule(),
+    PinchZoomDisabledRule(),
+    CanonicalPointsToNoindexRule(),
+    # Accessibility & Broken Image Verification
+    FormFieldWithoutLabelRule(),
+    AriaReferenceMissingIdRule(),
+    LinkWithoutAccessibleNameRule(),
+    BrokenImageRule(),
 )
 
 __all__ = [
     "ALL_RULES",
+    "AiCrawlersBlockedRule",
+    "AriaReferenceMissingIdRule",
     "BaseRule",
+    "BrokenImageRule",
     "BrokenInternalLinkRule",
     "CanonicalConflictingRule",
     "CanonicalInvalidRule",
@@ -191,6 +251,7 @@ __all__ = [
     "CanonicalMultipleRule",
     "CanonicalPointsToErrorRule",
     "CanonicalPointsToHomepageRule",
+    "CanonicalPointsToNoindexRule",
     "CanonicalPointsToRedirectRule",
     "CanonicalRelativeRule",
     "CategoryCanonicalRule",
@@ -200,13 +261,17 @@ __all__ = [
     "DuplicateH1Rule",
     "EmptyAnchorTextRule",
     "EmptyHeadingRule",
+    "ExcessiveScriptsRule",
+    "ExcessiveStylesheetsRule",
     "FacetedNavigationRule",
+    "FormFieldWithoutLabelRule",
     "GenericAnchorTextRule",
     "H1MissingRule",
     "H1MultipleRule",
     "H2MissingRule",
     "HeadingHierarchyRule",
     "HreflangInvalidRule",
+    "HreflangMissingSelfReferenceRule",
     "HreflangMissingXDefaultRule",
     "HreflangNonReciprocalRule",
     "HreflangTargetNonIndexableRule",
@@ -219,25 +284,37 @@ __all__ = [
     "InsecureInternalLinkRule",
     "InternalLinkRedirectRule",
     "JsonLdSyntaxErrorRule",
+    "JsRenderingDependentRule",
     "LanguageMissingRule",
+    "LinkWithoutAccessibleNameRule",
+    "LlmsTxtFormatRule",
+    "LlmsTxtMissingRule",
     "LowTextRatioRule",
     "MetaDescriptionDuplicateRule",
     "MetaDescriptionLengthRule",
     "MetaDescriptionMissingRule",
+    "MissingCacheControlRule",
     "MissingFaviconRule",
     "MissingWebManifestRule",
     "MixedContentRule",
     "NofollowInternalLinkRule",
     "NoindexDirectiveRule",
+    "OgUrlDiffersCanonicalRule",
     "OpenGraphMissingRule",
     "OrphanPageRule",
     "OversizedHtmlRule",
+    "PinchZoomDisabledRule",
     "ProductOutOfStockRule",
     "ProductSchemaValidationRule",
     "RedirectChainRule",
+    "ResponseUncompressedRule",
     "SchemaDuplicateEntitiesRule",
     "SchemaMissingRequiredRule",
     "SecurityHeadersRule",
+    "SitemapContainsNoindexRule",
+    "SitemapContainsNon200Rule",
+    "SitemapMissingIndexablePageRule",
+    "SitemapMissingRule",
     "SlowResponseRule",
     "Soft404Rule",
     "StructuredDataMissingRule",

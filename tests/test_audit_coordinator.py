@@ -203,6 +203,47 @@ def test_run_audit_end_to_end_success(db: DatabaseManager, project_id: str) -> N
     assert ext_link.is_internal is False
 
 
+def test_run_audit_strips_seed_tracking_but_preserves_submitted_metadata(
+    db: DatabaseManager, project_id: str
+) -> None:
+    """The crawl uses a tracking-free seed while stored audit metadata keeps the submission."""
+    submitted_seed = "https://example.com/?utm_source=chatgpt.com"
+    cleaned_seed = "https://example.com/"
+    responses = {
+        cleaned_seed: (
+            200,
+            {"content-type": "text/html"},
+            b"<html><head><title>Home</title></head><body><h1>Home</h1></body></html>",
+        )
+    }
+    config = CrawlConfig(
+        seed_url=submitted_seed,
+        strip_tracking=True,
+        respect_robots_txt=False,
+        max_pages=10,
+    )
+
+    audit_id, result = run_audit(
+        db,
+        project_id=project_id,
+        config=config,
+        http_client=_make_mock_client(responses),
+    )
+
+    assert result.status == CrawlStatus.COMPLETED
+    assert result.config.seed_url == cleaned_seed
+    assert result.stats.pages_crawled == 1
+
+    page_repo = PageRepository(db)
+    pages = page_repo.list_pages(audit_id)
+    assert [page.url for page in pages] == [cleaned_seed]
+
+    stored_run = AuditRunRepository(db).get_audit_run_by_id(audit_id)
+    assert stored_run is not None
+    assert stored_run.seed_url == submitted_seed
+    assert stored_run.config.seed_url == submitted_seed
+
+
 # =============================================================================
 # 2. Status Mapping Tests (MAX_PAGES_REACHED, CANCELLED, FAILED)
 # =============================================================================

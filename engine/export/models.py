@@ -13,6 +13,7 @@ class DatasetType(str, Enum):
     PAGES = "pages"
     LINKS = "links"
     ISSUES = "issues"
+    WORKBOOK = "workbook"
 
 
 class ExportFormat(str, Enum):

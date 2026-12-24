@@ -333,7 +333,7 @@ def test_migration_runner_applies_v1_schema() -> None:
     try:
         runner = MigrationRunner(db)
         applied = runner.migrate()
-        assert applied == [1, 2, 3]
+        assert applied == [1, 2, 3, 4]
 
         # Verify schema_migrations record
         with db.get_connection() as conn:

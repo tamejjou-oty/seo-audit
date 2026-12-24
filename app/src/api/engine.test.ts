@@ -1238,7 +1238,7 @@ describe('Engine API Client — Read Query Commands', () => {
     test('rejects without invoking Tauri when datasetType is invalid', async () => {
       await assert.rejects(
         async () => exportData({ auditRunId: 'run-1', datasetType: 'invalid' as unknown as 'pages' }),
-        /INVALID_PARAMETER: datasetType must be 'pages', 'links', or 'issues'/
+        /INVALID_PARAMETER: datasetType must be 'pages', 'links', 'issues', or 'workbook'/
       );
       assert.strictEqual(lastInvokeCall, null);
     });

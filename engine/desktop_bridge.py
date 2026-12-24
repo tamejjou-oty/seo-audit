@@ -29,7 +29,10 @@ from engine.audit.coordinator import run_audit
 from engine.common.url_utils import sanitize_seed_url
 from engine.crawler.crawler import CancellationToken, CrawlConfig, CrawlStats
 from engine.export import DatasetType, ExportFormat, export_dataset
-from engine.reports.data_loader import ReportDataLoader
+from engine.reports.data_loader import (
+    ReportDataLoader,
+    compute_template_adjusted_score,
+)
 from engine.reports.models import ReportType
 from engine.reports.service import generate_client_report, generate_developer_report
 from engine.storage.database import DatabaseManager
@@ -42,6 +45,7 @@ from engine.storage.repositories import (
     PageRepository,
     PageSeoMetadataRepository,
     ProjectRepository,
+    SiteArtifactRepository,
 )
 
 PROTOCOL_VERSION = "1.0"
@@ -295,6 +299,18 @@ class DesktopBridge:
                 logger.warning("Could not read completed audits count for status: %s", exc)
                 status_data["completed_audits_count"] = None
 
+        try:
+            from engine.crawler.js_renderer import detect_renderer_capabilities
+
+            caps = detect_renderer_capabilities()
+            status_data["js_renderer"] = {
+                "available": caps.is_available,
+                "backend": caps.backend_name,
+                "playwright_available": caps.playwright_available,
+            }
+        except Exception:
+            status_data["js_renderer"] = {"available": False, "backend": "unavailable"}
+
         self.emit_ack(request_id, "get_system_status", "ok", data=status_data)
 
     def _handle_list_projects(self, request_id: str, cmd: dict[str, Any]) -> None:
@@ -545,6 +561,35 @@ class DesktopBridge:
                 ).fetchall()
                 by_category = {str(r[0]): int(r[1]) for r in cat_rows}
 
+            try:
+                all_issues = issue_repo.list_issues_for_audit(audit_run_id)
+                meta_repo = PageSeoMetadataRepository(self.db)
+                canon_by_pid = {
+                    m.page_id: m.canonical_url
+                    for m in meta_repo.list_metadata_for_audit(audit_run_id)
+                    if m.canonical_url and str(m.canonical_url).strip()
+                }
+                health_score = compute_template_adjusted_score(all_issues, pages_count, canon_by_pid)
+            except Exception:
+                health_score = None
+
+            site_artifacts_summary: list[dict[str, Any]] = []
+            try:
+                artifacts = SiteArtifactRepository(self.db).list_artifacts(audit_run_id)
+                for art in artifacts:
+                    site_artifacts_summary.append(
+                        {
+                            "artifact_type": art.artifact_type,
+                            "url": art.url,
+                            "status_code": art.status_code,
+                            "content_type": art.content_type,
+                            "parsed": art.parsed,
+                            "fetched_at": art.fetched_at,
+                        }
+                    )
+            except Exception:
+                site_artifacts_summary = []
+
             details_data: dict[str, Any] = {
                 "audit_run": {
                     "id": audit_run.id,
@@ -561,6 +606,7 @@ class DesktopBridge:
                 },
                 "project": project_data,
                 "pages_count": pages_count,
+                "health_score": health_score,
                 "links_count": {
                     "total": total_links,
                     "internal": internal_links,
@@ -575,6 +621,7 @@ class DesktopBridge:
                     },
                     "by_category": by_category,
                 },
+                "site_artifacts": site_artifacts_summary,
             }
 
             self.emit_ack(
@@ -1368,6 +1415,8 @@ class DesktopBridge:
                 max_retries=int(raw_config.get("max_retries", 2)),
                 strip_tracking=bool(raw_config.get("strip_tracking", True)),
                 avoid_url_traps=bool(raw_config.get("avoid_url_traps", True)),
+                render_js=bool(raw_config.get("render_js", False)),
+                max_js_renders=max(0, int(raw_config.get("max_js_renders", 25))),
             )
         except Exception as cfg_err:
             self._clear_preflight_state(cancellation_token, request_id)
@@ -1489,12 +1538,17 @@ class DesktopBridge:
                 assert self.db is not None
                 engine = AnalysisEngine(self.db)
                 issues = engine.run_analysis(audit_run_id, rule_codes=rule_codes, persist=True)
+                rule_errors = dict(engine.last_rule_errors)
                 self.emit_ack(
                     request_id,
                     "run_analysis",
                     "completed",
                     audit_run_id=audit_run_id,
-                    data={"issues_count": len(issues)},
+                    data={
+                        "issues_count": len(issues),
+                        "rule_errors": rule_errors,
+                        "rule_errors_count": len(rule_errors),
+                    },
                 )
             except Exception as exc:
                 logger.exception("Analysis failed for audit %s: %s", audit_run_id, exc)
@@ -1586,11 +1640,11 @@ class DesktopBridge:
             )
             return
         clean_dataset_type = dataset_type.strip().lower()
-        if clean_dataset_type not in ("pages", "links", "issues"):
+        if clean_dataset_type not in ("pages", "links", "issues", "workbook"):
             self.emit_error(
                 request_id,
                 "INVALID_PARAMETER",
-                f"Unsupported dataset_type '{dataset_type}'. Must be 'pages', 'links', or 'issues'.",
+                f"Unsupported dataset_type '{dataset_type}'. Must be 'pages', 'links', 'issues', or 'workbook'.",
                 audit_run_id=audit_run_id,
             )
             return
@@ -1820,15 +1874,19 @@ class DesktopBridge:
 
             # 2. Run analysis automatically if crawl completed or hit max pages
             health_score: float | None = None
+            analysis_error: str | None = None
+            rule_errors: dict[str, str] = {}
             if not token.is_cancelled and crawl_result.stats.pages_crawled > 0:
                 try:
                     engine = AnalysisEngine(self.db)
                     engine.run_analysis(audit_run_id, persist=True)
+                    rule_errors = dict(engine.last_rule_errors)
                     # Compute Health Score using DataLoader
                     report_data = ReportDataLoader.load(self.db, audit_run_id)
                     health_score = report_data.health_score
                 except Exception as an_err:
-                    logger.warning(
+                    analysis_error = str(an_err)
+                    logger.exception(
                         "Automated analysis failed after crawl %s: %s",
                         audit_run_id,
                         an_err,
@@ -1847,6 +1905,14 @@ class DesktopBridge:
             })
 
             final_status = "cancelled" if token.is_cancelled else crawl_result.status.value
+            all_errors = list(crawl_result.errors)
+            if analysis_error:
+                all_errors.append(f"Automated analysis failed: {analysis_error}")
+            elif rule_errors:
+                failed_codes = ", ".join(sorted(rule_errors.keys()))
+                all_errors.append(
+                    f"Analysis completed with {len(rule_errors)} rule error(s): {failed_codes}"
+                )
 
             # 4. Emit finished event
             self.emit_event({
@@ -1857,10 +1923,14 @@ class DesktopBridge:
                 "status": final_status,
                 "pages_crawled": crawl_result.stats.pages_crawled,
                 "discovered_count": len(crawl_result.discovered_urls),
-                "errors_count": len(crawl_result.errors),
-                "errors": list(crawl_result.errors),
-                "error_message": crawl_result.errors[0] if crawl_result.errors else None,
+                "errors_count": len(all_errors),
+                "errors": all_errors,
+                "error_message": all_errors[0] if all_errors else None,
                 "health_score": health_score,
+                "analysis_failed": bool(analysis_error),
+                "analysis_error": analysis_error,
+                "rule_errors": rule_errors,
+                "rule_errors_count": len(rule_errors),
             })
 
         except Exception as exc:

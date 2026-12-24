@@ -31,6 +31,7 @@ from engine.storage.models import (
     PageRecord,
     PageSeoMetadata,
     Project,
+    SiteArtifactRecord,
     SubresourceRecord,
     is_eligible_subresource_url,
 )
@@ -42,11 +43,13 @@ from engine.storage.repositories import (
     PageRepository,
     PageSeoMetadataRepository,
     ProjectRepository,
+    SiteArtifactRepository,
     SubresourceRepository,
 )
 from engine.storage.schema_v1 import ALL_MIGRATIONS, MIGRATION_V1
 from engine.storage.schema_v2 import MIGRATION_V2
 from engine.storage.schema_v3 import MIGRATION_V3
+from engine.storage.schema_v4 import MIGRATION_V4
 
 __all__ = [
     "ALL_MIGRATIONS",
@@ -67,6 +70,7 @@ __all__ = [
     "MIGRATION_V1",
     "MIGRATION_V2",
     "MIGRATION_V3",
+    "MIGRATION_V4",
     "Migration",
     "MigrationError",
     "MigrationIntegrityError",
@@ -79,6 +83,8 @@ __all__ = [
     "Project",
     "ProjectRepository",
     "SQLiteFeatureError",
+    "SiteArtifactRecord",
+    "SiteArtifactRepository",
     "StoragePersistenceError",
     "SubresourceRecord",
     "SubresourceRepository",

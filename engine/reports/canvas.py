@@ -41,6 +41,7 @@ class ReportNumberedCanvas(canvas.Canvas):
             self._draw_decorations(num_pages)
             super().showPage()
 
+        self.total_page_count = num_pages
         super().save()
 
     def _draw_decorations(self, total_pages: int) -> None:

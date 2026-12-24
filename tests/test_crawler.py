@@ -132,6 +132,51 @@ class TestCrawlerSinglePage:
         assert result.stats.pages_success == 1
         assert result.stats.pages_failed == 0
 
+    def test_seed_tracking_parameters_are_stripped(self) -> None:
+        cleaned_seed = "https://example.com/"
+        tracking_seed = f"{cleaned_seed}?utm_source=chatgpt.com"
+        responses = {
+            cleaned_seed: (
+                200,
+                {"Content-Type": "text/html"},
+                html_page("Home", ["/"]),
+            ),
+            "https://example.com/robots.txt": (404, {}, b"Not found"),
+        }
+        client = make_mock_client(responses)
+        config = CrawlConfig(
+            seed_url=tracking_seed,
+            strip_tracking=True,
+            concurrency=1,
+        )
+        crawler = Crawler(config, http_client=client)
+
+        result = crawler.run()
+
+        assert result.status == CrawlStatus.COMPLETED
+        assert [p.url for p in result.pages] == [cleaned_seed]
+        assert result.discovered_urls == {cleaned_seed}
+        assert result.stats.pages_crawled == 1
+        assert result.stats.pages_success == 1
+        assert result.stats.pages_failed == 0
+        assert result.config.seed_url == cleaned_seed
+
+    def test_seed_preserves_non_tracking_query_parameters(self) -> None:
+        seed = "https://example.com/?page=2"
+        responses = {
+            seed: (200, {"Content-Type": "text/html"}, html_page("Page 2")),
+            "https://example.com/robots.txt": (404, {}, b"Not found"),
+        }
+        client = make_mock_client(responses)
+        config = CrawlConfig(seed_url=seed, strip_tracking=True, concurrency=1)
+        crawler = Crawler(config, http_client=client)
+
+        result = crawler.run()
+
+        assert result.status == CrawlStatus.COMPLETED
+        assert [p.url for p in result.pages] == [seed]
+        assert result.stats.pages_crawled == 1
+
     def test_invalid_seed_url_fails_gracefully(self) -> None:
         config = CrawlConfig(seed_url="invalid-not-a-url")
         crawler = Crawler(config, http_client=make_mock_client())
@@ -809,6 +854,9 @@ class TestCrawlerRobotsTxt:
         assert len(admin_pages) == 1
         assert admin_pages[0].success is False
         assert admin_pages[0].error_type == "RobotsDisallowed"
+        assert result.stats.pages_skipped == 1
+        assert result.stats.pages_failed == 0
+        assert result.errors == []
 
     def test_robots_txt_ignored_when_disabled(self) -> None:
         seed = "https://example.com/"

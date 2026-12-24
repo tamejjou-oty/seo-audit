@@ -12,12 +12,14 @@ from xml.sax.saxutils import escape
 
 from reportlab.platypus import KeepTogether, PageBreak, Paragraph, Spacer, Table, TableStyle
 
+from engine.analyzer.rules._helpers import has_http_or_network_error
 from engine.reports.components import (
     create_badge,
     create_header_banner,
     create_kpi_summary_grid,
     format_url_paragraph,
 )
+from engine.reports.data_loader import classify_page_status
 from engine.reports.knowledge_base import (
     extract_evidence,
     get_issue_knowledge,
@@ -46,7 +48,7 @@ class DeveloperReportGenerator:
         """Assemble all flowables for the Technical Developer Report."""
         flowables: list[object] = []
 
-        # 1. Header Banner
+        # 1. Header Banner & Audit Identification Card
         flowables.extend(
             create_header_banner(
                 report_title="SEO TECHNICAL AUDIT & DEVELOPER REPORT",
@@ -55,19 +57,33 @@ class DeveloperReportGenerator:
                 project_name=self.data.project.name if self.data.project else "Default Project",
             )
         )
-        flowables.append(Spacer(1, 14))
+        flowables.append(self._build_audit_identification_table())
+        flowables.append(Spacer(1, 8))
+        flowables.append(self._build_table_of_contents())
+        flowables.append(Spacer(1, 10))
 
         # 2. Executive Metrics & Crawl Execution Matrix
         flowables.append(Paragraph("<b>1. Audit Metrics & Crawl Matrix</b>", self.styles.h1))
         flowables.append(create_kpi_summary_grid(self.data))
-        flowables.append(Spacer(1, 10))
+        flowables.append(Spacer(1, 8))
 
         flowables.append(self._build_crawl_matrix_table())
-        flowables.append(Spacer(1, 14))
+        flowables.append(Spacer(1, 8))
+        flowables.append(self._build_health_score_methodology())
+        flowables.append(Spacer(1, 10))
 
-        # 3. Diagnostic Issue Inventory
+        # Category Scorecard
+        if self.data.module_scores:
+            flowables.append(self._build_category_scorecard_table())
+            flowables.append(Spacer(1, 10))
+
+        # 3. Diagnostic Issue Inventory (with P0-P3 Priority & Canonical URL Groups)
         flowables.append(Paragraph("<b>2. Diagnostic Issue Inventory</b>", self.styles.h1))
         flowables.append(self._build_issue_inventory_table())
+        flowables.append(Spacer(1, 10))
+
+        # Prioritized Developer Action Plan
+        flowables.append(self._build_developer_action_plan_table())
         flowables.append(Spacer(1, 14))
 
         # 4. Detailed Technical Findings with Repair Guidance
@@ -92,8 +108,53 @@ class DeveloperReportGenerator:
         flowables.append(PageBreak())
         flowables.append(Paragraph("<b>4. Technical Appendices</b>", self.styles.h1))
         flowables.extend(self._build_technical_appendices())
+        flowables.append(Spacer(1, 14))
+
+        # 6. Validation, Manual Verification & Audit Limitations
+        flowables.append(
+            Paragraph("<b>5. Validation, Manual Verification & Limitations</b>", self.styles.h1)
+        )
+        flowables.append(
+            Paragraph(
+                "<b>Validation & Retesting:</b> After applying fixes, re-run an audit against "
+                "the same seed URL and compare the Developer Report status matrix, issue codes, "
+                "and Health Score against this baseline. Verify fixed 3xx/4xx/5xx responses "
+                "directly with HTTP headers (e.g., <code>curl -IL</code>) and confirm canonical "
+                "targets return direct 200 OK responses without intermediate hops.<br/>"
+                "<b>Manual Verification Required:</b> This crawler evaluates raw HTTP responses "
+                "and static HTML without executing client-side JavaScript. Manually review "
+                "JS-rendered content, robots-blocked URLs (if intentionally excluded), and "
+                "business appropriateness of optional recommendations (structured data, web "
+                "manifest, and security headers).<br/>"
+                "<b>Audit Limitations:</b> Findings reflect observable conditions at crawl time. "
+                "Core Web Vitals (LCP, INP, CLS) and real-user metrics are not measured by this "
+                "local crawler.",
+                self.styles.body,
+            )
+        )
 
         return flowables
+
+    def _build_health_score_methodology(self) -> Paragraph:
+        """Document the exact deterministic Health Score formula used in reports and UI."""
+        d = self.data
+        if d.total_pages_crawled == 0:
+            return Paragraph(
+                "<b>Health Score Methodology:</b> N/A (0 pages crawled).",
+                self.styles.body_muted,
+            )
+        return Paragraph(
+            "<b>Health Score Methodology:</b> "
+            "Linear, de-duplicated coverage formula: "
+            "<code>clamp(100 - sum(weight * (unique_canonical_pages / max(1, total_pages))), 0, 100)</code> "
+            "where <b>critical = 24.0</b>, <b>warning = 8.0</b>, and <b>info / notice / ai_search = 0.0</b>. "
+            f"Current inputs: <b>{d.critical_issues_count}</b> critical ({d.unique_critical_rules_count} rule(s)), "
+            f"<b>{d.warning_issues_count}</b> warning ({d.unique_warning_rules_count} rule(s)), "
+            f"<b>{d.info_issues_count}</b> info (weight 0.0 — informational notices do not "
+            f"reduce the score), across <b>{d.total_pages_crawled}</b> crawled page(s). "
+            "Primary Health Score matches the Dashboard, Client PDF, and XLSX workbook exactly.",
+            self.styles.body_muted,
+        )
 
     def _build_crawl_matrix_table(self) -> Table:
         """Construct table detailing crawl execution parameters and response counts."""
@@ -130,16 +191,25 @@ class DeveloperReportGenerator:
                 Paragraph(str(d.total_pages_crawled), self.styles.table_cell),
             ],
             [
-                Paragraph("<b>HTTP 200 Success:</b>", self.styles.table_cell_bold),
+                Paragraph(
+                    "<b>Successful Pages (2xx, no redirect):</b>",
+                    self.styles.table_cell_bold,
+                ),
                 Paragraph(str(d.successful_pages_count), self.styles.table_cell),
-                Paragraph("<b>HTTP 3xx Redirects:</b>", self.styles.table_cell_bold),
+                Paragraph("<b>Redirected Pages:</b>", self.styles.table_cell_bold),
                 Paragraph(str(d.redirect_pages_count), self.styles.table_cell),
             ],
             [
-                Paragraph("<b>HTTP 4xx/5xx Errors:</b>", self.styles.table_cell_bold),
+                Paragraph("<b>HTTP / Network Errors:</b>", self.styles.table_cell_bold),
                 Paragraph(str(d.error_pages_count), self.styles.table_cell),
+                Paragraph("<b>Robots.txt Blocked:</b>", self.styles.table_cell_bold),
+                Paragraph(str(d.blocked_pages_count), self.styles.table_cell),
+            ],
+            [
                 Paragraph("<b>Discovered Hyperlinks:</b>", self.styles.table_cell_bold),
                 Paragraph(str(len(d.links)), self.styles.table_cell),
+                Paragraph("", self.styles.table_cell),
+                Paragraph("", self.styles.table_cell),
             ],
         ]
 
@@ -300,6 +370,35 @@ class DeveloperReportGenerator:
                     ]
                 ]
 
+                # Aggregate repetitive site-wide INFO findings to keep the PDF readable
+                # while keeping total counts, sample URLs, and full export traceability.
+                if sev.lower() == "info" and len(iss_list) >= 10:
+                    unique_urls: list[str] = []
+                    seen_urls: set[str] = set()
+                    for iss in iss_list:
+                        u = getattr(iss, "details", {}).get("url") or ""
+                        if not u and getattr(iss, "page_id", None) is not None:
+                            p_rec = self.data.pages_by_id.get(iss.page_id)
+                            if p_rec:
+                                u = p_rec.url
+                        if u and u not in seen_urls:
+                            seen_urls.add(u)
+                            unique_urls.append(u)
+                    sample_urls = ", ".join(unique_urls[:5])
+                    summary_text = (
+                        f"<b>Site-wide informational finding:</b> Affects "
+                        f"<b>{len(iss_list)}</b> page(s)"
+                        + (f" ({len(unique_urls)} unique URL(s))" if unique_urls else "")
+                        + ". Full URL list is preserved in the audit database and "
+                        "CSV/TSV/JSON/HTML/XLSX exports."
+                    )
+                    if sample_urls:
+                        summary_text += f"<br/><b>Sample affected URLs:</b> {escape(sample_urls)}"
+                    section.append(Paragraph(summary_text, self.styles.body_muted))
+                    section.append(Spacer(1, 10))
+                    flowables.append(KeepTogether(section))
+                    continue
+
                 # Show up to 25 affected instances per issue to keep PDF bounded
                 for iss in iss_list[:25]:
                     url_str = getattr(iss, "details", {}).get("url") or "-"
@@ -363,20 +462,21 @@ class DeveloperReportGenerator:
         flowables: list[object] = []
         d = self.data
 
-        # Appendix A: Non-200 HTTP Responses
+        # Appendix A: Non-200 HTTP Responses & Robots-Blocked URLs
         flowables.append(
             Paragraph("<b>Appendix A: HTTP Response Status Matrix</b>", self.styles.h2)
         )
-        err_pages = [
+        matrix_pages = [
             p
             for p in d.pages
-            if not p.success or (p.status_code is not None and p.status_code >= 400)
+            if classify_page_status(p) in ("error", "blocked")
         ]
 
-        if not err_pages:
+        if not matrix_pages:
             flowables.append(
                 Paragraph(
-                    "No HTTP 4xx/5xx or network errors recorded.", self.styles.body_muted
+                    "No HTTP 4xx/5xx, network errors, or robots.txt blocked URLs recorded.",
+                    self.styles.body_muted,
                 )
             )
         else:
@@ -388,19 +488,26 @@ class DeveloperReportGenerator:
                     Paragraph("<b>Recorded Error / Message</b>", self.styles.table_header),
                 ]
             ]
-            for p in err_pages[:30]:
+            for p in matrix_pages[:30]:
+                bucket = classify_page_status(p)
+                if bucket == "blocked":
+                    status_label = "ROBOTS BLOCKED"
+                    detail_msg = p.error or "Skipped: disallowed by robots.txt"
+                elif p.status_code:
+                    status_label = f"HTTP {p.status_code}"
+                    detail_msg = p.error or "Failed"
+                else:
+                    status_label = "ERR"
+                    detail_msg = p.error or "Failed"
                 app_a_rows.append(
                     [
-                        Paragraph(
-                            f"HTTP {p.status_code}" if p.status_code else "ERR",
-                            self.styles.table_cell_bold,
-                        ),
+                        Paragraph(status_label, self.styles.table_cell_bold),
                         format_url_paragraph(p.url),
                         Paragraph(f"{p.response_time_ms:.1f} ms", self.styles.table_cell),
-                        Paragraph(escape(p.error or "Failed"), self.styles.table_cell),
+                        Paragraph(escape(detail_msg), self.styles.table_cell),
                     ]
                 )
-            t_a = Table(app_a_rows, colWidths=[65.0, 225.0, 75.0, 175.0])
+            t_a = Table(app_a_rows, colWidths=[85.0, 210.0, 70.0, 175.0])
             t_a.setStyle(self._default_table_style())
             flowables.append(t_a)
 
@@ -446,18 +553,17 @@ class DeveloperReportGenerator:
         flowables.append(
             Paragraph("<b>Appendix C: Internal Hyperlink Integrity</b>", self.styles.h2)
         )
+        def _is_broken_target(link: object) -> bool:
+            target_id = getattr(link, "target_page_id", None)
+            if target_id is not None and target_id in d.pages_by_id:
+                return has_http_or_network_error(d.pages_by_id[target_id])
+            target_url = getattr(link, "url", None)
+            if target_url in d.pages_by_url:
+                return has_http_or_network_error(d.pages_by_url[target_url])
+            return False
+
         broken_links = [
-            lk
-            for lk in d.links
-            if lk.is_internal
-            and (
-                (
-                    lk.target_page_id is not None
-                    and lk.target_page_id in d.pages_by_id
-                    and not d.pages_by_id[lk.target_page_id].success
-                )
-                or (lk.url in d.pages_by_url and not d.pages_by_url[lk.url].success)
-            )
+            lk for lk in d.links if lk.is_internal and _is_broken_target(lk)
         ]
 
         if not broken_links:
@@ -489,7 +595,321 @@ class DeveloperReportGenerator:
             t_c.setStyle(self._default_table_style())
             flowables.append(t_c)
 
+        flowables.append(Spacer(1, 10))
+        flowables.extend(self._build_extended_appendices())
+
         return flowables
+
+    @staticmethod
+    def _classify_priority(code: str, severity: str) -> str:
+        sev = (severity or "").lower().strip()
+        if code in (
+            "missing_favicon",
+            "missing_manifest",
+            "security_headers_missing",
+            "missing_cache_control",
+            "excessive_scripts",
+            "excessive_stylesheets",
+            "canonical_missing",
+            "noindex_directive",
+            "low_text_ratio",
+            "title_too_long",
+            "title_too_short",
+            "meta_description_too_long",
+            "meta_description_too_short",
+            "h1_duplicate",
+            "internal_link_nofollow",
+            "llms_txt_missing",
+            "llms_txt_format_note",
+            "ai_crawlers_blocked_robots",
+            "js_rendering_dependent",
+            "cms_detected",
+        ):
+            return "INFO" if sev == "info" else "P3"
+        if sev == "critical":
+            return "P0"
+        if sev == "warning":
+            if code in (
+                "broken_internal_link",
+                "canonical_points_to_error",
+                "canonical_points_to_redirect",
+                "sitemap_contains_noindex",
+                "sitemap_contains_non_200",
+                "hreflang_target_non_indexable",
+                "hreflang_non_reciprocal",
+                "aria_reference_missing_id",
+                "link_without_accessible_name",
+                "mixed_content_active",
+            ):
+                return "P1"
+            return "P2"
+        return "INFO"
+
+    @staticmethod
+    def _owner_role(category: str, code: str) -> str:
+        if category in ("content", "social") or code in (
+            "title_duplicate",
+            "meta_description_duplicate",
+            "thin_content",
+            "h1_missing",
+        ):
+            return "Content / SEO"
+        if category in ("indexability", "international", "structured_data"):
+            return "Developer / SEO"
+        return "Developer"
+
+    def _build_audit_identification_table(self) -> Table:
+        ar = self.data.audit_run
+        cfg = ar.config
+        if isinstance(cfg, dict):
+            max_pages_val = cfg.get("max_pages", "—")
+            max_depth_val = cfg.get("max_depth", "—")
+        else:
+            max_pages_val = getattr(cfg, "max_pages", "—") if cfg is not None else "—"
+            max_depth_val = getattr(cfg, "max_depth", "—") if cfg is not None else "—"
+        render_art = next((a for a in self.data.site_artifacts if a.artifact_type == "rendering_info"), None)
+        js_mode = (
+            f"JS Rendering ON ({render_art.parsed.get('backend', 'local')})"
+            if render_art and render_art.parsed.get("enabled")
+            else "Static HTTP (JS rendering off)"
+        )
+        rows = [
+            [
+                Paragraph("<b>Audit Run ID</b>", self.styles.table_cell_bold),
+                Paragraph(escape(str(ar.id)), self.styles.table_cell_code),
+                Paragraph("<b>Status</b>", self.styles.table_cell_bold),
+                Paragraph(escape(str(ar.status.value if hasattr(ar.status, "value") else ar.status)), self.styles.table_cell),
+            ],
+            [
+                Paragraph("<b>Seed URL</b>", self.styles.table_cell_bold),
+                format_url_paragraph(str(self.data.seed_url)),
+                Paragraph("<b>Crawl Mode</b>", self.styles.table_cell_bold),
+                Paragraph(escape(js_mode), self.styles.table_cell),
+            ],
+            [
+                Paragraph("<b>Started / Completed</b>", self.styles.table_cell_bold),
+                Paragraph(
+                    escape(f"{str(ar.started_at)[:19]} / {str(ar.completed_at or '—')[:19]}"),
+                    self.styles.table_cell,
+                ),
+                Paragraph("<b>Max Pages / Depth</b>", self.styles.table_cell_bold),
+                Paragraph(
+                    escape(f"{max_pages_val} / {max_depth_val}"),
+                    self.styles.table_cell,
+                ),
+            ],
+        ]
+        t = Table(rows, colWidths=[95.0, 215.0, 95.0, 135.0])
+        t.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (0, -1), COLOR_BG_CARD),
+                    ("BACKGROUND", (2, 0), (2, -1), COLOR_BG_CARD),
+                    ("GRID", (0, 0), (-1, -1), 0.5, COLOR_BORDER),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 3),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                ]
+            )
+        )
+        return t
+
+    def _build_table_of_contents(self) -> Paragraph:
+        return Paragraph(
+            "<b>Contents:</b>  1. Audit Metrics &amp; Crawl Matrix  ·  "
+            "2. Diagnostic Issue Inventory &amp; Developer Action Plan  ·  "
+            "3. Detailed Technical Findings &amp; Repair Guidance  ·  "
+            "4. Technical Appendices (A–M)  ·  "
+            "5. Validation, Manual Verification &amp; Limitations",
+            self.styles.body_muted,
+        )
+
+    def _build_category_scorecard_table(self) -> Table:
+        from engine.reports.data_loader import score_to_grade
+
+        rows = [
+            [
+                Paragraph("<b>Category / Module</b>", self.styles.table_header),
+                Paragraph("<b>Score</b>", self.styles.table_header),
+                Paragraph("<b>Grade</b>", self.styles.table_header),
+                Paragraph("<b>Measurement Status</b>", self.styles.table_header),
+            ]
+        ]
+        for mod_name, sc in sorted(self.data.module_scores.items()):
+            note = (
+                "Optional informational only (no score penalty)"
+                if mod_name == "AI Search / GEO"
+                else "Measured from local crawl evidence"
+            )
+            rows.append(
+                [
+                    Paragraph(f"<b>{escape(mod_name)}</b>", self.styles.table_cell),
+                    Paragraph(f"{sc:.1f}%", self.styles.table_cell),
+                    Paragraph(f"<b>{score_to_grade(sc)}</b>", self.styles.table_cell),
+                    Paragraph(note, self.styles.table_cell),
+                ]
+            )
+        rows.append(
+            [
+                Paragraph("<b>Core Web Vitals (Field CrUX / Lighthouse)</b>", self.styles.table_cell),
+                Paragraph("N/A", self.styles.table_cell),
+                Paragraph("—", self.styles.table_cell),
+                Paragraph("Not measured (no paid/cloud PSI API; static HTTP metrics used)", self.styles.table_cell),
+            ]
+        )
+        rows.append(
+            [
+                Paragraph("<b>Computed-Style WCAG Color Contrast</b>", self.styles.table_cell),
+                Paragraph("N/A", self.styles.table_cell),
+                Paragraph("—", self.styles.table_cell),
+                Paragraph("Not measured (requires full browser layout paint styles)", self.styles.table_cell),
+            ]
+        )
+        t = Table(rows, colWidths=[195.0, 55.0, 45.0, 245.0], repeatRows=1)
+        t.setStyle(self._default_table_style())
+        return t
+
+    def _build_developer_action_plan_table(self) -> object:
+        rows = [
+            [
+                Paragraph("<b>Priority</b>", self.styles.table_header),
+                Paragraph("<b>Rule ID</b>", self.styles.table_header),
+                Paragraph("<b>Owner</b>", self.styles.table_header),
+                Paragraph("<b>Pages</b>", self.styles.table_header),
+                Paragraph("<b>Verification Method</b>", self.styles.table_header),
+            ]
+        ]
+        entries: list[tuple[int, str, str, str, int, str]] = []
+        prio_order = {"P0": 0, "P1": 1, "P2": 2, "P3": 3, "INFO": 4}
+        for code, iss_list in self.data.issues_by_code.items():
+            first = iss_list[0]
+            prio = self._classify_priority(code, getattr(first, "severity", "info"))
+            if prio == "INFO":
+                continue
+            unique_pages = {i.page_id for i in iss_list if i.page_id is not None}
+            owner = self._owner_role(getattr(first, "category", ""), code)
+            verify = "Re-run audit and verify 0 occurrences" if prio in ("P0", "P1") else "Confirm on next scheduled audit"
+            entries.append((prio_order.get(prio, 4), prio, code, owner, len(unique_pages) or len(iss_list), verify))
+        entries.sort(key=lambda x: (x[0], -x[4], x[2]))
+        if not entries:
+            return Paragraph("<i>No P0–P3 developer actions required from this audit.</i>", self.styles.body_muted)
+        for _, prio, code, owner, cnt, verify in entries[:25]:
+            rows.append(
+                [
+                    Paragraph(f"<b>{prio}</b>", self.styles.table_cell),
+                    Paragraph(escape(code), self.styles.table_cell_code),
+                    Paragraph(escape(owner), self.styles.table_cell),
+                    Paragraph(str(cnt), self.styles.table_cell),
+                    Paragraph(escape(verify), self.styles.table_cell),
+                ]
+            )
+        t = Table(rows, colWidths=[50.0, 155.0, 95.0, 45.0, 195.0], repeatRows=1)
+        t.setStyle(self._default_table_style())
+        return KeepTogether(
+            [
+                Paragraph("<b>Developer Action Plan (P0–P3 Prioritized)</b>", self.styles.h2),
+                Spacer(1, 3),
+                t,
+            ]
+        )
+
+    def _build_extended_appendices(self) -> list[object]:
+        """Appendices F, G, K, L, and M grounded strictly in stored crawl artifacts."""
+        out: list[object] = []
+        render_art = next((a for a in self.data.site_artifacts if a.artifact_type == "rendering_info"), None)
+        render_parsed = render_art.parsed if render_art and isinstance(render_art.parsed, dict) else {}
+
+        # Appendix F: Broken Image Verification
+        out.append(Paragraph("<b>Appendix F: Broken Image Verification</b>", self.styles.h2))
+        broken_imgs = render_parsed.get("broken_images") or []
+        if not broken_imgs:
+            out.append(Paragraph("No verified broken image URLs (HTTP 4xx/5xx) detected in probed images.", self.styles.body_muted))
+        else:
+            rows = [[Paragraph("<b>HTTP</b>", self.styles.table_header), Paragraph("<b>Image URL</b>", self.styles.table_header), Paragraph("<b>Source Page</b>", self.styles.table_header)]]
+            for item in broken_imgs[:50]:
+                rows.append([
+                    Paragraph(str(item.get("status_code", "ERR")), self.styles.table_cell_bold),
+                    format_url_paragraph(str(item.get("image_url", ""))),
+                    format_url_paragraph(str(item.get("source_url", ""))),
+                ])
+            tf = Table(rows, colWidths=[55.0, 250.0, 235.0], repeatRows=1)
+            tf.setStyle(self._default_table_style())
+            out.append(tf)
+        out.append(Spacer(1, 8))
+
+        # Appendix G: Robots.txt, Sitemap & llms.txt Summary
+        out.append(Paragraph("<b>Appendix G: Robots.txt, Sitemap &amp; Optional llms.txt</b>", self.styles.h2))
+        site_arts = [a for a in self.data.site_artifacts if a.artifact_type in ("robots_txt", "sitemap", "llms_txt")]
+        if not site_arts:
+            out.append(Paragraph("No site-level artifacts recorded for this audit.", self.styles.body_muted))
+        else:
+            rows = [[Paragraph("<b>Artifact</b>", self.styles.table_header), Paragraph("<b>URL</b>", self.styles.table_header), Paragraph("<b>Status</b>", self.styles.table_header), Paragraph("<b>Summary</b>", self.styles.table_header)]]
+            for a in site_arts:
+                p = a.parsed or {}
+                if a.artifact_type == "sitemap":
+                    summ = f"{len(p.get('sitemaps_found', []))} file(s), {p.get('discovered_url_count', 0)} URL(s)"
+                elif a.artifact_type == "llms_txt":
+                    summ = "Present" if p.get("exists") else "Not found (optional)"
+                else:
+                    summ = f"Exists={p.get('exists')}, sitemaps={len(p.get('sitemaps', []))}"
+                rows.append([
+                    Paragraph(escape(a.artifact_type), self.styles.table_cell_bold),
+                    format_url_paragraph(a.url),
+                    Paragraph(str(a.status_code or "—"), self.styles.table_cell),
+                    Paragraph(escape(summ), self.styles.table_cell),
+                ])
+            tg = Table(rows, colWidths=[80.0, 230.0, 50.0, 180.0], repeatRows=1)
+            tg.setStyle(self._default_table_style())
+            out.append(tg)
+        out.append(Spacer(1, 8))
+
+        # Appendix K: Accessibility Measurements
+        out.append(Paragraph("<b>Appendix K: Structural Accessibility Findings</b>", self.styles.h2))
+        a11y_issues = self.data.issues_by_category.get("accessibility", [])
+        if not a11y_issues:
+            out.append(Paragraph("No structural HTML accessibility defects detected (static scan does not claim full WCAG compliance).", self.styles.body_muted))
+        else:
+            rows = [[Paragraph("<b>Rule</b>", self.styles.table_header), Paragraph("<b>Page URL</b>", self.styles.table_header), Paragraph("<b>Finding</b>", self.styles.table_header)]]
+            for iss in a11y_issues[:40]:
+                url = str((iss.details or {}).get("url") or (self.data.pages_by_id[iss.page_id].url if iss.page_id in self.data.pages_by_id else "—"))
+                rows.append([
+                    Paragraph(escape(iss.code), self.styles.table_cell_code),
+                    format_url_paragraph(url),
+                    Paragraph(escape(iss.message), self.styles.table_cell),
+                ])
+            tk = Table(rows, colWidths=[135.0, 225.0, 180.0], repeatRows=1)
+            tk.setStyle(self._default_table_style())
+            out.append(tk)
+        out.append(Spacer(1, 8))
+
+        # Appendix L: JavaScript Rendering Telemetry
+        out.append(Paragraph("<b>Appendix L: JavaScript Rendering Coverage</b>", self.styles.h2))
+        if not render_parsed.get("enabled"):
+            out.append(Paragraph("JavaScript rendering was disabled for this audit (standard static HTTP crawl).", self.styles.body_muted))
+        else:
+            out.append(
+                Paragraph(
+                    f"Backend: <b>{escape(str(render_parsed.get('backend', '—')))}</b> · "
+                    f"Rendered pages: <b>{render_parsed.get('rendered_pages', 0)}</b> · "
+                    f"Static fallbacks: <b>{render_parsed.get('fallback_pages', 0)}</b> · "
+                    f"Skipped (cap {render_parsed.get('max_js_renders', '—')}): <b>{render_parsed.get('skipped_cap_pages', 0)}</b>.",
+                    self.styles.body,
+                )
+            )
+        out.append(Spacer(1, 8))
+
+        # Appendix M: Measurement Limitations
+        out.append(Paragraph("<b>Appendix M: Measurement Limitations &amp; Unverified Checks</b>", self.styles.h2))
+        out.append(
+            Paragraph(
+                "Not measured by this local audit engine (requires external or full-paint tools): "
+                "real-user Core Web Vitals (CrUX / Field LCP, INP, CLS), Lighthouse lab throttling "
+                "traces (unused JS/CSS byte savings), computed-style WCAG color contrast (4.5:1), "
+                "multilingual spelling/grammar checks, and external backlink authority.",
+                self.styles.body_muted,
+            )
+        )
+        return out
 
     def _default_table_style(self) -> TableStyle:
         return TableStyle(

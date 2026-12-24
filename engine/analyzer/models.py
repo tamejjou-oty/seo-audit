@@ -18,6 +18,7 @@ from engine.storage.models import (
     LinkRecord,
     PageRecord,
     PageSeoMetadata,
+    SiteArtifactRecord,
     SubresourceRecord,
 )
 
@@ -43,6 +44,9 @@ class IssueCategory(StrEnum):
     STRUCTURED_DATA = "structured_data"
     INTERNATIONAL = "international"
     CMS_ECOMMERCE = "cms_ecommerce"
+    PERFORMANCE = "performance"
+    AI_SEARCH = "ai_search"
+    ACCESSIBILITY = "accessibility"
 
 
 @dataclass(slots=True)
@@ -115,6 +119,7 @@ class AuditAnalysisContext:
     metadata_by_page_id: dict[int, PageSeoMetadata] = field(default_factory=dict)
     links: list[LinkRecord] = field(default_factory=list)
     subresources: list[SubresourceRecord] = field(default_factory=list)
+    site_artifacts: list[SiteArtifactRecord] = field(default_factory=list)
 
     @cached_property
     def pages_by_id(self) -> dict[int, PageRecord]:
@@ -166,3 +171,24 @@ class AuditAnalysisContext:
     def passive_subresources(self) -> list[SubresourceRecord]:
         """All subresources classified as passive mixed content."""
         return [sub for sub in self.subresources if sub.content_class == "passive"]
+
+    @cached_property
+    def robots_txt_artifact(self) -> SiteArtifactRecord | None:
+        """Return the primary robots.txt artifact for the audit, if recorded."""
+        for art in self.site_artifacts:
+            if art.artifact_type == "robots_txt":
+                return art
+        return None
+
+    @cached_property
+    def llms_txt_artifact(self) -> SiteArtifactRecord | None:
+        """Return the /llms.txt artifact for the audit, if recorded."""
+        for art in self.site_artifacts:
+            if art.artifact_type == "llms_txt":
+                return art
+        return None
+
+    @cached_property
+    def sitemap_artifacts(self) -> list[SiteArtifactRecord]:
+        """Return all sitemap summary artifacts for the audit."""
+        return [art for art in self.site_artifacts if art.artifact_type == "sitemap"]

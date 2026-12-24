@@ -198,6 +198,10 @@ class ExportService:
             headers, sql, params, formatter = self._build_links_query(audit_run_id, filters)
         elif dataset_type == DatasetType.ISSUES:
             headers, sql, params, formatter = self._build_issues_query(audit_run_id, filters)
+        elif dataset_type == DatasetType.WORKBOOK:
+            if file_format != ExportFormat.XLSX:
+                raise ValueError("Dataset 'workbook' supports only 'xlsx' export format.")
+            return self._stream_xlsx_workbook(db, audit_run_id, target_path, domain)
         else:
             raise ValueError(f"Unknown dataset type: {dataset_type}")
 
@@ -529,6 +533,248 @@ function filterTable() {{
 
         return row_count
 
+    @staticmethod
+    def _xlsx_safe_text(val: Any) -> str:
+        """Strip illegal XML 1.0 control characters and escape XML entities."""
+        text = str(val)
+        cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
+        return xml.sax.saxutils.escape(cleaned[:32_000])
+
+    @classmethod
+    def _write_xlsx_sheet(
+        cls,
+        zf: zipfile.ZipFile,
+        entry_path: str,
+        headers: list[str],
+        rows_iter: Any,
+        formatter: Any = None,
+    ) -> int:
+        """Write a styled, auto-filtered, frozen-header OpenXML worksheet."""
+        last_col = _col_letter(max(1, len(headers)))
+        count = 0
+        with zf.open(entry_path, "w") as sheet_file:
+            sheet_file.write(
+                b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+                b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">\n'
+                b'<sheetViews><sheetView workbookViewId="0">'
+                b'<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>'
+                b'</sheetView></sheetViews>\n'
+                b'<sheetData>\n'
+            )
+            header_parts = [b'<row r="1">']
+            for col_idx, h in enumerate(headers, 1):
+                ref = f"{_col_letter(col_idx)}1"
+                header_parts.append(
+                    f'<c r="{ref}" s="1" t="inlineStr"><is><t>{cls._xlsx_safe_text(h)}</t></is></c>'.encode("utf-8")
+                )
+            header_parts.append(b"</row>\n")
+            sheet_file.write(b"".join(header_parts))
+
+            for raw_row in rows_iter:
+                count += 1
+                r_idx = count + 1
+                row_vals = formatter(raw_row) if formatter is not None else raw_row
+                row_parts = [f'<row r="{r_idx}">'.encode("utf-8")]
+                for col_idx, cell in enumerate(row_vals, 1):
+                    if cell is None:
+                        continue
+                    ref = f"{_col_letter(col_idx)}{r_idx}"
+                    if isinstance(cell, bool):
+                        row_parts.append(
+                            f'<c r="{ref}" t="b"><v>{1 if cell else 0}</v></c>'.encode("utf-8")
+                        )
+                    elif isinstance(cell, (int, float)):
+                        row_parts.append(
+                            f'<c r="{ref}"><v>{cell}</v></c>'.encode("utf-8")
+                        )
+                    else:
+                        row_parts.append(
+                            f'<c r="{ref}" t="inlineStr"><is><t>{cls._xlsx_safe_text(cell)}</t></is></c>'.encode("utf-8")
+                        )
+                row_parts.append(b"</row>\n")
+                sheet_file.write(b"".join(row_parts))
+
+            last_row = max(1, count + 1)
+            sheet_file.write(
+                f'</sheetData>\n<autoFilter ref="A1:{last_col}{last_row}"/>\n</worksheet>'.encode("utf-8")
+            )
+        return count
+
+    def _stream_xlsx_workbook(
+        self,
+        db: DatabaseManager,
+        audit_run_id: str,
+        target_path: Path,
+        domain: str = "",
+    ) -> int:
+        """Export a complete multi-sheet styled Excel Audit Workbook (.xlsx)."""
+        from engine.reports.data_loader import ReportDataLoader
+
+        report_data = ReportDataLoader.load(db, audit_run_id)
+        sheet_names = [
+            "Summary",
+            "Category_Scorecard",
+            "Issues",
+            "Pages",
+            "Links",
+            "Site_Artifacts",
+        ]
+
+        overrides = "\n".join(
+            f'  <Override PartName="/xl/worksheets/sheet{i}.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            for i in range(1, len(sheet_names) + 1)
+        )
+        content_types_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\n'
+            '  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\n'
+            '  <Default Extension="xml" ContentType="application/xml"/>\n'
+            '  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>\n'
+            '  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>\n'
+            f"{overrides}\n"
+            '</Types>'
+        )
+        root_rels_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'
+            '  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>\n'
+            '</Relationships>'
+        )
+        wb_rels = "\n".join(
+            f'  <Relationship Id="rId{i}" '
+            'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+            f'Target="worksheets/sheet{i}.xml"/>'
+            for i in range(1, len(sheet_names) + 1)
+        )
+        style_rid = len(sheet_names) + 1
+        workbook_rels_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n'
+            f"{wb_rels}\n"
+            f'  <Relationship Id="rId{style_rid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>\n'
+            '</Relationships>'
+        )
+        sheets_xml = "\n".join(
+            f'    <sheet name="{name}" sheetId="{i}" r:id="rId{i}"/>'
+            for i, name in enumerate(sheet_names, 1)
+        )
+        workbook_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+            'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">\n'
+            f'  <sheets>\n{sheets_xml}\n  </sheets>\n'
+            '</workbook>'
+        )
+        styles_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">\n'
+            '  <fonts count="2">'
+            '<font><sz val="11"/><name val="Calibri"/></font>'
+            '<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>'
+            '</fonts>\n'
+            '  <fills count="3">'
+            '<fill><patternFill patternType="none"/></fill>'
+            '<fill><patternFill patternType="gray125"/></fill>'
+            '<fill><patternFill patternType="solid"><fgColor rgb="FF0F172A"/><bgColor indexed="64"/></patternFill></fill>'
+            '</fills>\n'
+            '  <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>\n'
+            '  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>\n'
+            '  <cellXfs count="2">'
+            '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+            '<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>'
+            '</cellXfs>\n'
+            '</styleSheet>'
+        )
+
+        summary_rows = [
+            ["Domain", domain or report_data.domain],
+            ["Seed URL", report_data.seed_url],
+            ["Audit Run ID", audit_run_id],
+            ["Audit Date", report_data.audit_date],
+            ["Health Score (0-100)", report_data.health_score if report_data.health_score is not None else "N/A"],
+            ["Total Pages Crawled", report_data.total_pages_crawled],
+            ["Successful Pages", report_data.successful_pages_count],
+            ["Redirect Pages", report_data.redirect_pages_count],
+            ["Error Pages", report_data.error_pages_count],
+            ["Robots Blocked Pages", report_data.blocked_pages_count],
+            ["Pages With Issues", report_data.pages_with_issues_count],
+            ["Total Issues", report_data.total_issues_count],
+            ["Critical Issues", report_data.critical_issues_count],
+            ["Warning Issues", report_data.warning_issues_count],
+            ["Info / Advisory Notes", report_data.info_issues_count],
+            ["Total Links", len(report_data.links)],
+        ]
+
+        scorecard_rows = []
+        for cat, items in sorted(report_data.issues_by_category.items()):
+            crit = sum(1 for i in items if i.severity == "critical")
+            warn = sum(1 for i in items if i.severity == "warning")
+            info = sum(1 for i in items if i.severity == "info")
+            scorecard_rows.append([cat, len(items), crit, warn, info])
+
+        pages_headers, pages_sql, pages_params, pages_fmt = self._build_pages_query(audit_run_id, {})
+        links_headers, links_sql, links_params, links_fmt = self._build_links_query(audit_run_id, {})
+        issues_headers, issues_sql, issues_params, issues_fmt = self._build_issues_query(audit_run_id, {})
+
+        artifact_rows = [
+            [
+                a.artifact_type,
+                a.url,
+                a.status_code if a.status_code is not None else "",
+                a.content_type,
+                json.dumps(a.parsed, ensure_ascii=False),
+                a.fetched_at,
+            ]
+            for a in report_data.site_artifacts
+        ]
+
+        total_rows = 0
+        with zipfile.ZipFile(target_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("[Content_Types].xml", content_types_xml)
+            zf.writestr("_rels/.rels", root_rels_xml)
+            zf.writestr("xl/_rels/workbook.xml.rels", workbook_rels_xml)
+            zf.writestr("xl/workbook.xml", workbook_xml)
+            zf.writestr("xl/styles.xml", styles_xml)
+
+            total_rows += self._write_xlsx_sheet(zf, "xl/worksheets/sheet1.xml", ["Metric", "Value"], summary_rows)
+            total_rows += self._write_xlsx_sheet(
+                zf,
+                "xl/worksheets/sheet2.xml",
+                ["Category", "Total Findings", "Critical", "Warning", "Info"],
+                scorecard_rows,
+            )
+            with db.get_connection() as conn:
+                total_rows += self._write_xlsx_sheet(
+                    zf,
+                    "xl/worksheets/sheet3.xml",
+                    issues_headers,
+                    conn.execute(issues_sql, issues_params),
+                    issues_fmt,
+                )
+                total_rows += self._write_xlsx_sheet(
+                    zf,
+                    "xl/worksheets/sheet4.xml",
+                    pages_headers,
+                    conn.execute(pages_sql, pages_params),
+                    pages_fmt,
+                )
+                total_rows += self._write_xlsx_sheet(
+                    zf,
+                    "xl/worksheets/sheet5.xml",
+                    links_headers,
+                    conn.execute(links_sql, links_params),
+                    links_fmt,
+                )
+            total_rows += self._write_xlsx_sheet(
+                zf,
+                "xl/worksheets/sheet6.xml",
+                ["Artifact Type", "URL", "Status Code", "Content Type", "Parsed Summary JSON", "Fetched At"],
+                artifact_rows,
+            )
+
+        return total_rows
+
     # -------------------------------------------------------------------------
     # Dataset Query Builders
     # -------------------------------------------------------------------------
@@ -559,6 +805,8 @@ function filterTable() {{
             "Images Missing Alt",
             "Error",
             "Crawled At",
+            "Error Type",
+            "Crawl Status",
         ]
 
         conditions = ["p.audit_run_id = ?"]
@@ -605,7 +853,17 @@ function filterTable() {{
                 COALESCE(m.images_count, 0),
                 COALESCE(m.images_missing_alt_count, 0),
                 COALESCE(p.error, ''),
-                p.crawled_at
+                p.crawled_at,
+                COALESCE(p.error_type, ''),
+                CASE
+                    WHEN COALESCE(p.error_type, '') = 'RobotsDisallowed' THEN 'blocked'
+                    WHEN (p.status_code IS NOT NULL AND p.status_code >= 400)
+                         OR (p.success = 0 AND COALESCE(p.error_type, '') != 'Cancelled') THEN 'error'
+                    WHEN p.is_redirect = 1
+                         OR (p.status_code IS NOT NULL AND p.status_code >= 300 AND p.status_code < 400) THEN 'redirect'
+                    WHEN p.success = 1 THEN 'success'
+                    ELSE 'error'
+                END AS crawl_status
             FROM pages p
             LEFT JOIN page_seo_metadata m
                 ON m.audit_run_id = p.audit_run_id AND m.page_id = p.id
@@ -637,6 +895,8 @@ function filterTable() {{
                 r[19],  # Images Missing Alt
                 r[20] or "",  # Error
                 r[21] or "",  # Crawled At
+                r[22] or "",  # Error Type
+                r[23] or "",  # Crawl Status
             ]
 
         return headers, sql, tuple(params), formatter

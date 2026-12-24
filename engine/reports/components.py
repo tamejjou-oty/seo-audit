@@ -6,12 +6,13 @@ formatted URL cells, and callout boxes designed for ReportLab flowable layouts.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 from xml.sax.saxutils import escape
 
 from reportlab.graphics.shapes import Drawing, Rect, String
 from reportlab.lib.colors import HexColor
-from reportlab.platypus import HRFlowable, Paragraph, Spacer, Table, TableStyle
+from reportlab.platypus import HRFlowable, Image, Paragraph, Spacer, Table, TableStyle
 
 from engine.reports.styles import (
     COLOR_BG_CARD,
@@ -38,36 +39,57 @@ if TYPE_CHECKING:
     from engine.reports.data_loader import AuditReportData
 
 
+_BRAND_ICON_PATH = Path(__file__).resolve().parents[2] / "app" / "src" / "assets" / "seo-top-audit-icon.png"
+
+
 def create_header_banner(
     report_title: str,
     domain: str,
     audit_date: str,
     project_name: str | None = None,
 ) -> list[object]:
-    """Generate the branded top banner for the first page."""
+    """Generate the branded top banner for the first page with official icon."""
     styles = ReportStyles.get_instance()
     flowables: list[object] = []
 
-    # Brand tag
-    brand_p = Paragraph(
-        "<font color='#2563eb'><b>SEO TOP AUDIT</b></font>  |  Executive Diagnostic Report",
-        styles.doc_subtitle,
-    )
-    flowables.append(brand_p)
-
-    # Main Document Title
-    flowables.append(Paragraph(escape(report_title), styles.doc_title))
-
-    # Target info line
     proj_info = f"  |  Project: {escape(project_name)}" if project_name else ""
-    meta_p = Paragraph(
-        f"<b>Target Domain:</b> <font color='#2563eb'><b>{escape(domain)}</b></font>  |  "
-        f"<b>Audit Date:</b> {escape(audit_date)}{proj_info}",
-        styles.body_muted,
-    )
-    flowables.append(meta_p)
+    text_block = [
+        Paragraph(
+            "<font color='#2563eb'><b>SEO TOP AUDIT</b></font>  |  CRAWL · ANALYZE · OPTIMIZE",
+            styles.body_muted,
+        ),
+        Paragraph(escape(report_title), styles.doc_title),
+        Paragraph(
+            f"<b>Target Domain:</b> <font color='#2563eb'><b>{escape(domain)}</b></font>  |  "
+            f"<b>Audit Date:</b> {escape(audit_date)}{proj_info}",
+            styles.body_muted,
+        ),
+    ]
+
+    if _BRAND_ICON_PATH.is_file():
+        try:
+            logo_img = Image(str(_BRAND_ICON_PATH), width=42, height=42)
+            banner_tbl = Table([[logo_img, text_block]], colWidths=[52.0, 488.0])
+            banner_tbl.setStyle(
+                TableStyle(
+                    [
+                        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                        ("LEFTPADDING", (0, 0), (0, 0), 0),
+                        ("RIGHTPADDING", (0, 0), (0, 0), 8),
+                        ("LEFTPADDING", (1, 0), (1, 0), 2),
+                        ("TOPPADDING", (0, 0), (-1, -1), 0),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+                    ]
+                )
+            )
+            flowables.append(banner_tbl)
+        except Exception:
+            flowables.extend(text_block)
+    else:
+        flowables.extend(text_block)
+
     flowables.append(Spacer(1, 8))
-    flowables.append(HRFlowable(width="100%", thickness=1.5, color=COLOR_PRIMARY, spaceAfter=14))
+    flowables.append(HRFlowable(width="100%", thickness=1.5, color=COLOR_PRIMARY, spaceAfter=12))
 
     return flowables
 

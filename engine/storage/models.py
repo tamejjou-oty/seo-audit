@@ -975,3 +975,63 @@ class CrawlQueueRecord:
             retry_count=int(data.get("retry_count", 0)),
         )
 
+
+@dataclass(slots=True)
+class SiteArtifactRecord:
+    """Represents a site-level artifact fetched during an audit (robots.txt, llms.txt, sitemap)."""
+
+    audit_run_id: str
+    artifact_type: str
+    url: str
+    status_code: int | None = None
+    content_type: str = ""
+    content: str = ""
+    parsed: dict[str, Any] = field(default_factory=dict)
+    fetched_at: str = ""
+    id: int | None = None
+
+    def __post_init__(self) -> None:
+        if not self.fetched_at:
+            self.fetched_at = datetime.now(timezone.utc).isoformat()
+        if self.parsed is None:
+            self.parsed = {}
+
+    def to_dict(self) -> dict[str, Any]:
+        """Convert artifact record to a serializable dictionary."""
+        return {
+            "id": self.id,
+            "audit_run_id": self.audit_run_id,
+            "artifact_type": self.artifact_type,
+            "url": self.url,
+            "status_code": self.status_code,
+            "content_type": self.content_type,
+            "content": self.content,
+            "parsed": self.parsed,
+            "fetched_at": self.fetched_at,
+        }
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row | dict[str, Any]) -> SiteArtifactRecord:
+        """Construct SiteArtifactRecord from a database row."""
+        data = dict(row) if isinstance(row, sqlite3.Row) else row
+        parsed_raw = data.get("parsed_json")
+        parsed_dict: dict[str, Any] = {}
+        if isinstance(parsed_raw, str) and parsed_raw.strip():
+            try:
+                loaded = json.loads(parsed_raw)
+                if isinstance(loaded, dict):
+                    parsed_dict = loaded
+            except json.JSONDecodeError:
+                parsed_dict = {}
+        return cls(
+            id=int(data["id"]) if data.get("id") is not None else None,
+            audit_run_id=str(data["audit_run_id"]),
+            artifact_type=str(data["artifact_type"]),
+            url=str(data["url"]),
+            status_code=int(data["status_code"]) if data.get("status_code") is not None else None,
+            content_type=str(data.get("content_type") or ""),
+            content=str(data.get("content") or ""),
+            parsed=parsed_dict,
+            fetched_at=str(data["fetched_at"]),
+        )
+

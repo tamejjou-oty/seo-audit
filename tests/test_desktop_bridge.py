@@ -1532,6 +1532,7 @@ def test_get_audit_details_success(
     assert data["project"]["domain"] == "details.com"
 
     assert data["pages_count"] == 1
+    assert data["health_score"] == 35
 
     assert data["links_count"]["total"] == 2
     assert data["links_count"]["internal"] == 1

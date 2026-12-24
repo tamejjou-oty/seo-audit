@@ -1,0 +1,3762 @@
+﻿SEO TOP AUDIT - RULES REVIEW
+
+
+========== engine\analyzer\engine.py ==========
+"""Central SEO Analysis Engine runner.
+
+Loads stored crawl datasets into an AuditAnalysisContext, executes registered
+or selected technical SEO rules, deduplicates findings, and persists structured
+IssueRecord instances via IssueRepository.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING, Sequence
+
+from engine.analyzer.models import AuditAnalysisContext, Finding
+from engine.analyzer.registry import RuleRegistry, create_default_registry
+from engine.storage.repositories import (
+    AuditRunRepository,
+    IssueRepository,
+    LinkRepository,
+    PageRepository,
+    PageSeoMetadataRepository,
+    SubresourceRepository,
+)
+
+if TYPE_CHECKING:
+    from engine.analyzer.base import BaseRule
+    from engine.storage.database import DatabaseManager
+    from engine.storage.models import IssueRecord
+
+logger = logging.getLogger(__name__)
+
+
+class AnalysisEngine:
+    """Central runner for evaluating technical SEO rules against stored crawl data.
+
+    Decouples rule evaluation logic from SQL queries and database writes.
+    """
+
+    def __init__(
+        self,
+        db: DatabaseManager,
+        registry: RuleRegistry | None = None,
+    ) -> None:
+        self.db = db
+        self.registry = registry if registry is not None else create_default_registry()
+
+    def load_context(self, audit_run_id: str) -> AuditAnalysisContext:
+        """Load and index all stored pages, metadata, and links for an audit run.
+
+        Raises:
+            ValueError: If audit_run_id does not exist.
+        """
+        audit_repo = AuditRunRepository(self.db)
+        audit_run = audit_repo.get_audit_run_by_id(audit_run_id)
+        if audit_run is None:
+            raise ValueError(f"Audit run '{audit_run_id}' not found")
+
+        page_repo = PageRepository(self.db)
+        meta_repo = PageSeoMetadataRepository(self.db)
+        link_repo = LinkRepository(self.db)
+        subresource_repo = SubresourceRepository(self.db)
+
+        pages = page_repo.list_pages(audit_run_id)
+        metadata_list = meta_repo.list_metadata_for_audit(audit_run_id)
+        metadata_map = {m.page_id: m for m in metadata_list}
+        links = link_repo.get_links_for_audit(audit_run_id)
+        subresources = subresource_repo.get_subresources_for_audit(audit_run_id)
+
+        return AuditAnalysisContext(
+            audit_run_id=audit_run_id,
+            pages=pages,
+            metadata_by_page_id=metadata_map,
+            links=links,
+            subresources=subresources,
+        )
+
+    def run_analysis(
+        self,
+        audit_run_id: str,
+        rule_codes: Sequence[str] | None = None,
+        *,
+        persist: bool = True,
+    ) -> list[IssueRecord]:
+        """Execute SEO analysis rules against stored crawl data.
+
+        Args:
+            audit_run_id: The audit run ID to analyze.
+            rule_codes: Optional subset of rule codes to run (None = all enabled rules).
+            persist: Whether to insert generated findings into the issues table.
+
+        Returns:
+            List of generated IssueRecord instances.
+        """
+        context = self.load_context(audit_run_id)
+        rules: list[BaseRule] = self.registry.select_rules(rule_codes)
+
+        logger.info(
+            "Running %d SEO analysis rule(s) for audit run '%s'",
+            len(rules),
+            audit_run_id,
+        )
+
+        raw_findings: list[Finding] = []
+        for rule in rules:
+            try:
+                results = rule.analyze(context)
+                raw_findings.extend(results)
+            except Exception as exc:
+                logger.error(
+                    "Rule '%s' raised an unexpected exception during audit %s: %s",
+                    rule.code,
+                    audit_run_id,
+                    exc,
+                    exc_info=True,
+                )
+
+        # Deduplicate findings to prevent repeated reports for same page and rule
+        deduped_findings: list[Finding] = []
+        seen_keys: set[tuple[object, ...]] = set()
+
+        for f in raw_findings:
+            dedup_key = (
+                f.page_id,
+                f.code,
+                f.details.get("target_url") or f.affected_url or "",
+                f.message if f.page_id is None else "",
+            )
+            if dedup_key not in seen_keys:
+                seen_keys.add(dedup_key)
+                deduped_findings.append(f)
+
+        issues = [f.to_issue_record(audit_run_id) for f in deduped_findings]
+
+        if persist and issues:
+            issue_repo = IssueRepository(self.db)
+            persisted = issue_repo.create_issues_bulk(issues)
+            logger.info("Persisted %d issues for audit run '%s'", len(persisted), audit_run_id)
+            return persisted
+
+        return issues
+
+
+========== engine\analyzer\registry.py ==========
+"""Registry for technical SEO analysis rules.
+
+Manages registration, discovery, selective lookup, and categorization
+of analysis rules across the engine.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import TYPE_CHECKING, Sequence
+
+from engine.analyzer.models import IssueCategory
+
+if TYPE_CHECKING:
+    from engine.analyzer.base import BaseRule
+
+logger = logging.getLogger(__name__)
+
+
+class RuleRegistry:
+    """Registry managing available technical SEO rules."""
+
+    def __init__(self, rules: Sequence[BaseRule] | None = None) -> None:
+        self._rules: dict[str, BaseRule] = {}
+        if rules:
+            for rule in rules:
+                self.register(rule)
+
+    def register(self, rule: BaseRule) -> None:
+        """Register a new rule instance by its unique code."""
+        code = rule.code.strip()
+        if not code:
+            raise ValueError(f"Rule {rule} has an empty code")
+        if code in self._rules:
+            logger.debug("Overwriting existing rule registration for '%s'", code)
+        self._rules[code] = rule
+
+    def unregister(self, code: str) -> bool:
+        """Remove a rule from the registry by its code."""
+        return self._rules.pop(code, None) is not None
+
+    def get_rule(self, code: str) -> BaseRule | None:
+        """Look up a registered rule by its unique code."""
+        return self._rules.get(code)
+
+    def list_rules(self) -> list[BaseRule]:
+        """Return all registered rules in insertion order."""
+        return list(self._rules.values())
+
+    def get_rules_by_category(self, category: str | IssueCategory) -> list[BaseRule]:
+        """Filter registered rules by category."""
+        target_cat = category.value if isinstance(category, IssueCategory) else str(category)
+        def _cat(r: BaseRule) -> str:
+            return r.category.value if isinstance(r.category, IssueCategory) else str(r.category)
+
+        return [r for r in self._rules.values() if _cat(r) == target_cat]
+
+    def select_rules(self, codes: Sequence[str] | None = None) -> list[BaseRule]:
+        """Return rules matching the specified codes, or all enabled rules if codes is None."""
+        if codes is None:
+            return [r for r in self._rules.values() if r.enabled]
+
+        selected: list[BaseRule] = []
+        for c in codes:
+            rule = self.get_rule(c)
+            if rule is not None:
+                selected.append(rule)
+            else:
+                logger.warning("Requested rule code '%s' is not registered", c)
+        return selected
+
+    def __len__(self) -> int:
+        return len(self._rules)
+
+    def __contains__(self, code: str) -> bool:
+        return code in self._rules
+
+
+def create_default_registry() -> RuleRegistry:
+    """Create and return a new RuleRegistry populated with all standard built-in rules."""
+    from engine.analyzer.rules import ALL_RULES
+
+    return RuleRegistry(ALL_RULES)
+
+
+========== engine\analyzer\base.py ==========
+"""Base rule abstraction for technical SEO analyzer.
+
+All analyzer rules inherit from BaseRule, defining a unique code,
+category, default severity, and the analyze() evaluation logic.
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from engine.analyzer.models import AuditAnalysisContext, Finding, IssueCategory, IssueSeverity
+
+
+class BaseRule(ABC):
+    """Abstract base class for all SEO analysis rules.
+
+    Rules evaluate the stored crawl data in an AuditAnalysisContext
+    and return structured Finding instances. Rules are stateless and
+    have no direct coupling to database queries or writes.
+    """
+
+    code: str
+    name: str
+    category: str | IssueCategory
+    default_severity: str | IssueSeverity
+    description: str = ""
+    enabled: bool = True
+
+    @abstractmethod
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        """Evaluate the rule against the audit context and return findings.
+
+        Args:
+            context: AuditAnalysisContext containing loaded crawl data.
+
+        Returns:
+            List of generated Finding instances.
+        """
+        raise NotImplementedError
+
+
+========== engine\analyzer\rules\indexability.py ==========
+"""Indexability SEO analysis rules.
+
+Evaluates title tags, meta descriptions, noindex directives,
+and canonical link configurations.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from engine.analyzer.base import BaseRule
+from engine.analyzer.models import Finding, IssueCategory, IssueSeverity
+from engine.common.url_utils import is_valid_url
+
+if TYPE_CHECKING:
+    from engine.analyzer.models import AuditAnalysisContext
+
+
+class TitleMissingRule(BaseRule):
+    """Flags HTML pages that lack a <title> element."""
+
+    code = "title_missing"
+    name = "Missing Title Tag"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.CRITICAL
+    description = "Page is missing a <title> tag, which is essential for indexing."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or meta.title is None or len(meta.titles) == 0:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page is missing a <title> tag",
+                        page_id=page.id,
+                        affected_url=page.url,
+                    )
+                )
+        return findings
+
+
+class MetaDescriptionMissingRule(BaseRule):
+    """Flags HTML pages that lack a meta description tag."""
+
+    code = "meta_description_missing"
+    name = "Missing Meta Description"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = "Page is missing a meta description used for search snippets."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            is_missing = (
+                meta is None
+                or meta.meta_description is None
+                or not meta.meta_descriptions
+                or not meta.meta_description.strip()
+            )
+            if is_missing:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page is missing a meta description",
+                        page_id=page.id,
+                        affected_url=page.url,
+                    )
+                )
+        return findings
+
+
+class NoindexDirectiveRule(BaseRule):
+    """Flags pages containing a 'noindex' robots directive."""
+
+    code = "noindex_directive"
+    name = "Noindex Directive Detected"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = "Page defines a 'noindex' directive instructing crawlers not to index it."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None:
+                directs = {d.strip().lower() for d in meta.robots_directives}
+                if "noindex" in directs:
+                    msg = "Page specifies a 'noindex' directive preventing search engine indexing"
+                    findings.append(
+                        Finding(
+                            code=self.code,
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=msg,
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={
+                                "directives": meta.robots_directives,
+                                "meta_robots": meta.meta_robots,
+                            },
+                        )
+                    )
+        return findings
+
+
+class XRobotsTagNoindexRule(BaseRule):
+    """Flags pages or resources whose HTTP X-Robots-Tag response header specifies noindex or none."""
+
+    code = "x_robots_noindex"
+    name = "X-Robots-Tag Noindex Header Detected"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "HTTP X-Robots-Tag response header contains a noindex or none directive, "
+        "which can prevent search engines from indexing the resource."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.pages:
+            if not page.headers:
+                continue
+
+            # Case-insensitive header lookup
+            raw_header = None
+            for k, v in page.headers.items():
+                if k.lower() == "x-robots-tag":
+                    raw_header = v
+                    break
+
+            if not raw_header:
+                continue
+
+            matched_directives: list[str] = []
+            matched_uas: list[str] = []
+
+            lines = raw_header if isinstance(raw_header, (list, tuple)) else [str(raw_header)]
+            for line in lines:
+                for chunk in line.split(","):
+                    chunk = chunk.strip()
+                    if not chunk:
+                        continue
+                    if ":" in chunk:
+                        ua_part, dir_part = chunk.split(":", 1)
+                        ua = ua_part.strip()
+                        directive = dir_part.strip().lower()
+                    else:
+                        ua = None
+                        directive = chunk.lower()
+
+                    if directive in ("noindex", "none"):
+                        matched_directives.append(chunk)
+                        if ua and ua not in matched_uas:
+                            matched_uas.append(ua)
+
+            if matched_directives:
+                serialized_header = (
+                    ", ".join(str(item) for item in raw_header)
+                    if isinstance(raw_header, (list, tuple))
+                    else str(raw_header)
+                )
+                details: dict[str, Any] = {
+                    "x_robots_tag": serialized_header,
+                    "matched_directives": matched_directives,
+                    "header_source": "HTTP Response Header",
+                    "user_agents": matched_uas,
+                }
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="HTTP X-Robots-Tag header contains a noindex directive.",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details=details,
+                    )
+                )
+        return findings
+
+
+class CanonicalMissingRule(BaseRule):
+    """Flags HTML pages that do not declare a canonical URL tag."""
+
+    code = "canonical_missing"
+    name = "Missing Canonical Tag"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = "Page is missing a rel='canonical' tag to define preferred URL."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.canonical_urls or meta.canonical_url is None:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page is missing a canonical URL tag",
+                        page_id=page.id,
+                        affected_url=page.url,
+                    )
+                )
+        return findings
+
+
+class CanonicalMultipleRule(BaseRule):
+    """Flags HTML pages with more than one canonical link tag."""
+
+    code = "canonical_multiple"
+    name = "Multiple Canonical Tags"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.CRITICAL
+    description = "Page specifies multiple canonical tags, causing search engines to ignore them."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None and len(meta.canonical_urls) > 1:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page specifies {len(meta.canonical_urls)} conflicting canonicals",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "canonical_urls": meta.canonical_urls,
+                            "count": len(meta.canonical_urls),
+                        },
+                    )
+                )
+        return findings
+
+
+class CanonicalInvalidRule(BaseRule):
+    """Flags canonical URLs that are malformed or use invalid schemes."""
+
+    code = "canonical_invalid"
+    name = "Invalid Canonical URL"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.CRITICAL
+    description = "Canonical tag contains an invalid URL scheme, bad syntax, or cannot be resolved."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None and meta.canonical_url is not None:
+                c_url = meta.canonical_url.strip()
+                is_http = c_url.startswith("http://") or c_url.startswith("https://")
+                if not is_valid_url(c_url) or not is_http:
+                    findings.append(
+                        Finding(
+                            code=self.code,
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=f"Canonical URL is malformed or invalid: '{c_url}'",
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={"canonical_url": c_url},
+                        )
+                    )
+        return findings
+
+
+class CanonicalConflictingRule(BaseRule):
+    """Flags canonical tags pointing to error pages or redirecting URLs."""
+
+    code = "canonical_conflicting"
+    name = "Conflicting Canonical Target"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = "Canonical URL points to a target page that returns an error code or redirect."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None and meta.canonical_url is not None:
+                c_url = meta.canonical_url.strip()
+                target_page = (
+                    context.pages_by_url.get(c_url) or context.pages_by_final_url.get(c_url)
+                )
+                if target_page is not None:
+                    err_status = (
+                        target_page.status_code is not None and target_page.status_code >= 400
+                    )
+                    if err_status or not target_page.success:
+                        msg = f"Canonical points to an error page (HTTP {target_page.status_code})"
+                        findings.append(
+                            Finding(
+                                code=self.code,
+                                category=self.category,
+                                severity=self.default_severity,
+                                message=msg,
+                                page_id=page.id,
+                                affected_url=page.url,
+                                details={
+                                    "canonical_url": c_url,
+                                    "target_status": target_page.status_code,
+                                },
+                            )
+                        )
+                    elif target_page.is_redirect or (
+                        target_page.status_code is not None
+                        and 300 <= target_page.status_code < 400
+                    ):
+                        msg = f"Canonical points to a redirect (HTTP {target_page.status_code})"
+                        findings.append(
+                            Finding(
+                                code=self.code,
+                                category=self.category,
+                                severity=self.default_severity,
+                                message=msg,
+                                page_id=page.id,
+                                affected_url=page.url,
+                                details={
+                                    "canonical_url": c_url,
+                                    "target_status": target_page.status_code,
+                                    "final_url": target_page.final_url,
+                                },
+                            )
+                        )
+        return findings
+
+
+class UrlTooLongRule(BaseRule):
+    """Flags crawled URLs exceeding recommended length bounds (> 115 characters)."""
+
+    code = "url_too_long"
+    name = "URL Too Long"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "URL exceeds 115 characters in length. Excessively long URLs are harder to share, "
+        "can be truncated in SERPs, and may cause crawling friction."
+    )
+
+    def __init__(self, max_length: int = 115) -> None:
+        self.max_length = max_length
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.pages:
+            url_len = len(page.url)
+            if url_len > self.max_length:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"URL is too long ({url_len} characters; recommended max is {self.max_length})",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "url_length": url_len,
+                            "max_length": self.max_length,
+                        },
+                    )
+                )
+        return findings
+
+
+class UrlContainsUppercaseRule(BaseRule):
+    """Flags URLs that contain uppercase characters in their path or query string."""
+
+    code = "url_uppercase"
+    name = "Uppercase Characters in URL"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.INFO
+    description = (
+        "URL path or query string contains uppercase letters. On case-sensitive Unix/Linux servers, "
+        "mixed-case URLs can create duplicate content issues unless properly 301-redirected."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        from urllib.parse import urlparse
+
+        for page in context.pages:
+            parsed = urlparse(page.url)
+            path_query = (parsed.path or "") + (f"?{parsed.query}" if parsed.query else "")
+            if any(c.isupper() for c in path_query):
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="URL contains uppercase characters in path or query",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "path_query": path_query,
+                        },
+                    )
+                )
+        return findings
+
+
+class UrlContainsUnderscoresRule(BaseRule):
+    """Flags URLs that use underscores instead of hyphens in their path."""
+
+    code = "url_underscores"
+    name = "Underscores in URL"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.INFO
+    description = (
+        "URL path contains underscores ('_'). Search engines recommend using hyphens ('-') "
+        "as word separators in URL paths."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        from urllib.parse import urlparse
+
+        for page in context.pages:
+            parsed = urlparse(page.url)
+            path = parsed.path or ""
+            if "_" in path:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="URL path contains underscores ('_') instead of hyphens ('-')",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "path": path,
+                        },
+                    )
+                )
+        return findings
+
+
+class CanonicalRelativeRule(BaseRule):
+    """Flags canonical URL tags that specify a relative URL instead of an absolute URL."""
+
+    code = "canonical_relative"
+    name = "Relative Canonical URL"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Canonical link tag uses a relative URL path (e.g. href='/about') instead of a fully qualified "
+        "absolute URL with scheme and host (e.g. href='https://example.com/about')."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.raw_canonical_urls:
+                continue
+
+            relative_canonicals = [
+                u for u in meta.raw_canonical_urls
+                if not (u.startswith("http://") or u.startswith("https://") or u.startswith("//"))
+            ]
+            if relative_canonicals:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Canonical tag uses a relative URL instead of an absolute URL",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={"relative_canonical_urls": relative_canonicals},
+                    )
+                )
+        return findings
+
+
+class CanonicalPointsToRedirectRule(BaseRule):
+    """Flags canonical URLs pointing to target URLs that redirect (3xx)."""
+
+    code = "canonical_points_to_redirect"
+    name = "Canonical Points to Redirect"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Canonical tag points to a target URL that responds with an HTTP 3xx redirect. "
+        "Canonical tags should always point directly to the final 200 OK indexable destination."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.canonical_url:
+                continue
+
+            c_url = meta.canonical_url.strip()
+            target_page = context.pages_by_url.get(c_url) or context.pages_by_final_url.get(c_url)
+            if target_page is not None:
+                if target_page.is_redirect or (target_page.status_code is not None and 300 <= target_page.status_code < 400):
+                    findings.append(
+                        Finding(
+                            code=self.code,
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=f"Canonical URL points to a redirect (HTTP {target_page.status_code})",
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={
+                                "canonical_url": c_url,
+                                "target_status": target_page.status_code,
+                                "final_url": target_page.final_url,
+                            },
+                        )
+                    )
+        return findings
+
+
+class CanonicalPointsToErrorRule(BaseRule):
+    """Flags canonical URLs pointing to target URLs returning HTTP 4xx or 5xx errors."""
+
+    code = "canonical_points_to_error"
+    name = "Canonical Points to Error"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.CRITICAL
+    description = (
+        "Canonical tag points to a target URL that returns an HTTP client error (4xx) or server error (5xx)."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.canonical_url:
+                continue
+
+            c_url = meta.canonical_url.strip()
+            target_page = context.pages_by_url.get(c_url) or context.pages_by_final_url.get(c_url)
+            if target_page is not None:
+                if (target_page.status_code is not None and target_page.status_code >= 400) or not target_page.success:
+                    findings.append(
+                        Finding(
+                            code=self.code,
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=f"Canonical URL points to an error page (HTTP {target_page.status_code})",
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={
+                                "canonical_url": c_url,
+                                "target_status": target_page.status_code,
+                            },
+                        )
+                    )
+        return findings
+
+
+class CanonicalPointsToHomepageRule(BaseRule):
+    """Flags deep pages whose canonical tag erroneously points to the homepage root."""
+
+    code = "canonical_points_to_homepage"
+    name = "Canonical Points to Homepage"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "A deep or interior page specifies a canonical tag pointing to the website root/homepage. "
+        "This is usually a CMS misconfiguration that prevents search engines from indexing the interior page."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        from urllib.parse import urlparse
+
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.canonical_url:
+                continue
+
+            page_parsed = urlparse(page.url)
+            page_path = (page_parsed.path or "").strip()
+            # If the page itself is the homepage, self-canonical to homepage is expected
+            if page_path in ("", "/"):
+                continue
+
+            canon_parsed = urlparse(meta.canonical_url)
+            canon_path = (canon_parsed.path or "").strip()
+            if canon_path in ("", "/"):
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Interior page specifies canonical pointing to homepage: '{meta.canonical_url}'",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "page_path": page_path,
+                            "canonical_url": meta.canonical_url,
+                        },
+                    )
+                )
+        return findings
+
+
+class Soft404Rule(BaseRule):
+    """Flags pages returning HTTP 200 OK but whose content indicates a missing or deleted page."""
+
+    code = "soft_404"
+    name = "Soft 404 Detected"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.CRITICAL
+    description = (
+        "Page returns an HTTP 200 OK status code, but page title, heading, or content contains "
+        "'404', 'Page Not Found', or 'Not Found'. These should return a true 404 Not Found HTTP status."
+    )
+
+    INDICATORS = (
+        "404 not found",
+        "page not found",
+        "page introuvable",
+        "seite nicht gefunden",
+        "pagina non trovata",
+        "error 404",
+        "not found",
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            if page.status_code != 200 or page.is_redirect:
+                continue
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None:
+                continue
+
+            title_lower = (meta.title or "").lower()
+            h1s_lower = " ".join(meta.headings[i]["text"] for i in range(len(meta.headings)) if meta.headings[i].get("level") == 1).lower()
+
+            matched = False
+            for ind in self.INDICATORS:
+                if ind in title_lower or ind in h1s_lower:
+                    matched = True
+                    break
+
+            # Also check very thin body (< 30 words) containing 404
+            if not matched and meta.word_count < 30:
+                body_lower = meta.text_content.lower()
+                if "404" in body_lower and "not found" in body_lower:
+                    matched = True
+
+            if matched:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page returns HTTP 200 OK but displays a 'Page Not Found' (Soft 404) message",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "title": meta.title,
+                            "word_count": meta.word_count,
+                        },
+                    )
+                )
+        return findings
+
+
+class TrailingSlashInconsistentRule(BaseRule):
+    """Flags internal URLs differing only by trailing slash without canonical disambiguation."""
+
+    code = "trailing_slash_inconsistent"
+    name = "Inconsistent Trailing Slash"
+    category = IssueCategory.INDEXABILITY
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Internal URLs were crawled or linked with inconsistent trailing slashes (e.g. /path and /path/), "
+        "which can cause duplicate content unless resolved by a 301 redirect or self-canonical."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        from urllib.parse import urlparse
+
+        # Map normalized url path (without trailing slash) to pages crawled
+        pages_by_norm_path: dict[str, list[tuple[str, int | None]]] = {}
+        for page in context.pages:
+            if not page.is_html or not page.success:
+                continue
+            parsed = urlparse(page.url)
+            path = parsed.path or ""
+            if path in ("", "/"):
+                continue
+            norm = f"{parsed.scheme}://{parsed.netloc}{path.rstrip('/')}"
+            if norm not in pages_by_norm_path:
+                pages_by_norm_path[norm] = []
+            pages_by_norm_path[norm].append((page.url, page.id))
+
+        for norm_url, variants in pages_by_norm_path.items():
+            if len(variants) > 1:
+                urls = [v[0] for v in variants]
+                # Check if they have distinct trailing slash states
+                has_slash = any(u.endswith("/") for u in urls)
+                no_slash = any(not u.endswith("/") for u in urls)
+                if has_slash and no_slash:
+                    for v_url, v_id in variants:
+                        findings.append(
+                            Finding(
+                                code=self.code,
+                                category=self.category,
+                                severity=self.default_severity,
+                                message=f"URL has duplicate trailing slash variant: {', '.join(urls)}",
+                                page_id=v_id,
+                                affected_url=v_url,
+                                details={"conflicting_urls": urls},
+                            )
+                        )
+        return findings
+
+
+========== engine\analyzer\rules\international.py ==========
+"""International SEO and Hreflang analysis rules.
+
+Evaluates hreflang configuration, ISO 639-1 / 3166-1 format validity,
+reciprocal return links, missing x-default fallbacks, and non-indexable hreflang targets.
+"""
+
+from __future__ import annotations
+
+import re
+from typing import TYPE_CHECKING, Any
+
+from engine.analyzer.base import BaseRule
+from engine.analyzer.models import Finding, IssueCategory, IssueSeverity
+
+if TYPE_CHECKING:
+    from engine.analyzer.models import AuditAnalysisContext
+
+# Standard BCP 47 pattern: e.g. 'en', 'en-us', 'zh-hans', 'pt-br', or 'x-default'
+_VALID_HREFLANG_REGEX = re.compile(
+    r"^(x-default|[a-z]{2,3}(-[a-z]{4})?(-[a-z]{2}|-[0-9]{3})?)$", re.IGNORECASE
+)
+
+
+class HreflangInvalidRule(BaseRule):
+    """Flags hreflang annotations with invalid language or region code syntax."""
+
+    code = "hreflang_invalid"
+    name = "Invalid Hreflang Language Code"
+    category = IssueCategory.INTERNATIONAL
+    default_severity = IssueSeverity.CRITICAL
+    description = (
+        "Hreflang tag contains an invalid language or region code syntax (e.g. using underscores "
+        "like 'en_US' instead of 'en-US', or invalid ISO codes)."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.hreflangs:
+                continue
+
+            invalid_tags: list[str] = []
+            for h in meta.hreflangs:
+                lang = (h.get("lang") or "").strip()
+                if not lang or not _VALID_HREFLANG_REGEX.match(lang) or "_" in lang:
+                    invalid_tags.append(lang)
+
+            if invalid_tags:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page specifies {len(invalid_tags)} invalid hreflang code(s): {', '.join(invalid_tags)}",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={"invalid_codes": invalid_tags},
+                    )
+                )
+        return findings
+
+
+class HreflangMissingXDefaultRule(BaseRule):
+    """Flags multilingual pages with 2+ alternate languages lacking an x-default fallback."""
+
+    code = "hreflang_missing_x_default"
+    name = "Missing Hreflang X-Default"
+    category = IssueCategory.INTERNATIONAL
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Page defines multiple hreflang alternate language versions but is missing an "
+        "'x-default' fallback for users whose language preference is not matched."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or len(meta.hreflangs) < 2:
+                continue
+
+            langs = {(h.get("lang") or "").strip().lower() for h in meta.hreflangs}
+            if "x-default" not in langs:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Multilingual page has multiple hreflangs but lacks an 'x-default' fallback",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={"present_languages": sorted(list(langs))},
+                    )
+                )
+        return findings
+
+
+class HreflangNonReciprocalRule(BaseRule):
+    """Flags hreflang alternate targets that do not return a reciprocal hreflang link."""
+
+    code = "hreflang_non_reciprocal"
+    name = "Non-Reciprocal Hreflang Return Tag"
+    category = IssueCategory.INTERNATIONAL
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Page specifies an hreflang alternate targeting another URL, but the target page "
+        "does not link back to this page with an hreflang annotation. Search engines ignore non-reciprocal hreflangs."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.hreflangs:
+                continue
+
+            page_urls = {page.url, page.final_url}
+            missing_reciprocal: list[str] = []
+
+            for h in meta.hreflangs:
+                target_url = (h.get("href") or "").strip()
+                if not target_url or target_url in page_urls:
+                    continue
+
+                target_page = context.pages_by_url.get(target_url) or context.pages_by_final_url.get(target_url)
+                if target_page is None or target_page.id is None:
+                    # Target not crawled in this run, cannot verify reciprocity
+                    continue
+
+                target_meta = context.metadata_by_page_id.get(target_page.id)
+                if target_meta is None or not target_meta.hreflangs:
+                    missing_reciprocal.append(target_url)
+                    continue
+
+                target_hreflang_hrefs = {
+                    (th.get("href") or "").strip() for th in target_meta.hreflangs
+                }
+                if not (target_hreflang_hrefs & page_urls):
+                    missing_reciprocal.append(target_url)
+
+            if missing_reciprocal:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page has {len(missing_reciprocal)} non-reciprocal hreflang return link(s)",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={"non_reciprocal_targets": missing_reciprocal},
+                    )
+                )
+        return findings
+
+
+class HreflangTargetNonIndexableRule(BaseRule):
+    """Flags hreflang alternates that point to error pages, redirects, or noindexed URLs."""
+
+    code = "hreflang_target_non_indexable"
+    name = "Hreflang Target Non-Indexable"
+    category = IssueCategory.INTERNATIONAL
+    default_severity = IssueSeverity.CRITICAL
+    description = (
+        "Hreflang alternate points to a target URL that returns an HTTP error code (4xx/5xx), "
+        "redirects (3xx), or specifies a 'noindex' directive. Hreflang targets must be indexable 200 OK pages."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.hreflangs:
+                continue
+
+            problematic_targets: list[dict[str, Any]] = []
+            for h in meta.hreflangs:
+                target_url = (h.get("href") or "").strip()
+                if not target_url:
+                    continue
+
+                target_page = context.pages_by_url.get(target_url) or context.pages_by_final_url.get(target_url)
+                if target_page is None:
+                    continue
+
+                reason = None
+                if target_page.status_code is not None and target_page.status_code >= 400:
+                    reason = f"HTTP {target_page.status_code} Error"
+                elif target_page.is_redirect or (target_page.status_code is not None and 300 <= target_page.status_code < 400):
+                    reason = f"HTTP {target_page.status_code} Redirect"
+                elif target_page.id is not None:
+                    target_meta = context.metadata_by_page_id.get(target_page.id)
+                    if target_meta is not None:
+                        directs = {d.strip().lower() for d in target_meta.robots_directives}
+                        if "noindex" in directs:
+                            reason = "Target specifies noindex"
+
+                if reason:
+                    problematic_targets.append({
+                        "url": target_url,
+                        "lang": h.get("lang"),
+                        "reason": reason,
+                    })
+
+            if problematic_targets:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page specifies {len(problematic_targets)} non-indexable hreflang alternate target(s)",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={"targets": problematic_targets},
+                    )
+                )
+        return findings
+
+
+========== engine\analyzer\rules\structured_data.py ==========
+"""Structured Data (Schema.org / JSON-LD / Microdata) SEO analysis rules.
+
+Evaluates JSON-LD syntax, schema presence on key pages, required Schema.org
+properties (Product, Organization, Article, BreadcrumbList), and conflicting duplicate entities.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from engine.analyzer.base import BaseRule
+from engine.analyzer.models import Finding, IssueCategory, IssueSeverity
+
+if TYPE_CHECKING:
+    from engine.analyzer.models import AuditAnalysisContext
+
+
+def _extract_all_entities(data: Any) -> list[dict[str, Any]]:
+    """Flatten structured data objects, handling @graph, top-level lists, and nested items."""
+    entities: list[dict[str, Any]] = []
+    if isinstance(data, dict):
+        if "@graph" in data and isinstance(data["@graph"], list):
+            for sub in data["@graph"]:
+                entities.extend(_extract_all_entities(sub))
+        else:
+            entities.append(data)
+    elif isinstance(data, list):
+        for item in data:
+            entities.extend(_extract_all_entities(item))
+    return entities
+
+
+class JsonLdSyntaxErrorRule(BaseRule):
+    """Flags pages containing malformed or unparseable JSON-LD syntax."""
+
+    code = "json_ld_syntax_error"
+    name = "JSON-LD Syntax Error"
+    category = IssueCategory.STRUCTURED_DATA
+    default_severity = IssueSeverity.CRITICAL
+    description = (
+        "Page contains a <script type='application/ld+json'> block with invalid JSON syntax. "
+        "Search engines cannot parse or index structured data containing syntax errors."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None and meta.structured_data_errors:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page has {len(meta.structured_data_errors)} JSON-LD syntax error(s)",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "errors": meta.structured_data_errors,
+                            "error_count": len(meta.structured_data_errors),
+                        },
+                    )
+                )
+        return findings
+
+
+class StructuredDataMissingRule(BaseRule):
+    """Flags indexable key pages (homepage / top-level) lacking structured data."""
+
+    code = "structured_data_missing"
+    name = "Missing Structured Data"
+    category = IssueCategory.STRUCTURED_DATA
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Key landing page lacks structured data markup (JSON-LD or Microdata). "
+        "Implementing Schema.org markup enhances rich snippets in search results."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            if page.depth > 1 or not page.success or page.is_redirect or page.status_code != 200:
+                continue
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None:
+                continue
+
+            # Skip intentionally non-indexable pages
+            if "noindex" in {d.strip().lower() for d in meta.robots_directives}:
+                continue
+            x_robots = page.headers.get("x-robots-tag", "").lower()
+            if "noindex" in x_robots or "none" in x_robots:
+                continue
+
+            has_sd = bool(meta.structured_data or meta.microdata_types)
+            if not has_sd:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Key page has no Schema.org structured data (JSON-LD or Microdata)",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={"depth": page.depth},
+                    )
+                )
+        return findings
+
+
+class SchemaMissingRequiredRule(BaseRule):
+    """Flags common Schema.org entities that lack essential required properties."""
+
+    code = "schema_missing_required"
+    name = "Schema Missing Required Properties"
+    category = IssueCategory.STRUCTURED_DATA
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Structured data entity is missing recommended or required Schema.org properties "
+        "(e.g. Product missing name or offers, Organization missing name, Article missing headline)."
+    )
+
+    REQUIRED_BY_TYPE = {
+        "Product": ("name", ("offers", "price")),
+        "Organization": ("name",),
+        "LocalBusiness": ("name",),
+        "Article": ("headline", "datepublished"),
+        "BlogPosting": ("headline", "datepublished"),
+        "NewsArticle": ("headline", "datepublished"),
+        "BreadcrumbList": ("itemlistelement",),
+    }
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.structured_data:
+                continue
+
+            all_entities = _extract_all_entities(meta.structured_data)
+            page_missing: list[dict[str, Any]] = []
+
+            for entity in all_entities:
+                raw_type = entity.get("@type")
+                if not raw_type:
+                    continue
+                type_names = raw_type if isinstance(raw_type, list) else [raw_type]
+                lower_keys = {k.lower(): k for k in entity.keys()}
+
+                for t_name in type_names:
+                    clean_type = str(t_name).split("/")[-1].strip()
+                    if clean_type in self.REQUIRED_BY_TYPE:
+                        requirements = self.REQUIRED_BY_TYPE[clean_type]
+                        missing_props: list[str] = []
+                        for req in requirements:
+                            if isinstance(req, tuple):
+                                # At least one of the alternatives must exist
+                                if not any(alt.lower() in lower_keys for alt in req):
+                                    missing_props.append(f"{'/'.join(req)}")
+                            else:
+                                if req.lower() not in lower_keys:
+                                    missing_props.append(req)
+
+                        if missing_props:
+                            page_missing.append({
+                                "entity_type": clean_type,
+                                "missing_properties": missing_props,
+                            })
+
+            if page_missing:
+                descriptions = [
+                    f"{m['entity_type']} missing {', '.join(m['missing_properties'])}"
+                    for m in page_missing
+                ]
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Structured data entity has missing properties: {'; '.join(descriptions)}",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={"issues": page_missing},
+                    )
+                )
+        return findings
+
+
+class SchemaDuplicateEntitiesRule(BaseRule):
+    """Flags conflicting duplicate top-level entities of the same type on a single page."""
+
+    code = "schema_duplicate_entities"
+    name = "Duplicate Schema Entities"
+    category = IssueCategory.STRUCTURED_DATA
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Page specifies multiple conflicting top-level entities of the same type "
+        "(e.g., multiple Organization objects with conflicting names)."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.structured_data:
+                continue
+
+            all_entities = _extract_all_entities(meta.structured_data)
+            org_names: set[str] = set()
+
+            for entity in all_entities:
+                raw_type = entity.get("@type")
+                if not raw_type:
+                    continue
+                type_names = raw_type if isinstance(raw_type, list) else [raw_type]
+                for t_name in type_names:
+                    clean_type = str(t_name).split("/")[-1].strip()
+                    if clean_type == "Organization":
+                        name_val = entity.get("name")
+                        if name_val and isinstance(name_val, str):
+                            org_names.add(name_val.strip().lower())
+
+            if len(org_names) > 1:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page declares {len(org_names)} conflicting Organization schemas with different names",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={"conflicting_organizations": sorted(list(org_names))},
+                    )
+                )
+        return findings
+
+
+========== engine\analyzer\rules\links_http.py ==========
+"""Hyperlink and HTTP response status analysis rules.
+
+Evaluates broken internal links, internal links pointing to redirects,
+redirect chains (>1 hop), and pages returning HTTP error codes.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from engine.analyzer.base import BaseRule
+from engine.analyzer.models import Finding, IssueCategory, IssueSeverity
+
+if TYPE_CHECKING:
+    from engine.analyzer.models import AuditAnalysisContext
+
+
+class BrokenInternalLinkRule(BaseRule):
+    """Flags internal links pointing to pages that return HTTP 4xx/5xx or network errors."""
+
+    code = "broken_internal_link"
+    name = "Broken Internal Link"
+    category = IssueCategory.LINKS
+    default_severity = IssueSeverity.CRITICAL
+    description = "An internal link points to a target URL that returned an error or failed."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        seen: set[tuple[int, str]] = set()
+
+        for link in context.internal_links:
+            # Resolve target page by target_page_id or URL
+            target_page = None
+            if link.target_page_id is not None:
+                target_page = context.pages_by_id.get(link.target_page_id)
+            if target_page is None:
+                target_page = (
+                    context.pages_by_url.get(link.url)
+                    or context.pages_by_final_url.get(link.url)
+                )
+
+            if target_page is not None:
+                is_broken = not target_page.success or (
+                    target_page.status_code is not None and target_page.status_code >= 400
+                )
+                if is_broken:
+                    dedup_key = (link.source_page_id, link.url)
+                    if dedup_key not in seen:
+                        seen.add(dedup_key)
+                        source_page = context.pages_by_id.get(link.source_page_id)
+                        source_url = source_page.url if source_page else link.url
+                        status_str = (
+                            f"HTTP {target_page.status_code}"
+                            if target_page.status_code
+                            else "Connection error"
+                        )
+                        msg = f"Broken internal link to '{link.url}' ({status_str})"
+                        findings.append(
+                            Finding(
+                                code=self.code,
+                                category=self.category,
+                                severity=self.default_severity,
+                                message=msg,
+                                page_id=link.source_page_id,
+                                affected_url=source_url,
+                                details={
+                                    "target_url": link.url,
+                                    "target_status": target_page.status_code,
+                                    "target_error": target_page.error,
+                                    "anchor_text": link.anchor_text,
+                                    "raw_href": link.raw_href,
+                                },
+                            )
+                        )
+        return findings
+
+
+class InternalLinkRedirectRule(BaseRule):
+    """Flags internal links pointing to pages that return HTTP 3xx redirects."""
+
+    code = "internal_link_to_redirect"
+    name = "Internal Link Points to Redirect"
+    category = IssueCategory.LINKS
+    default_severity = IssueSeverity.WARNING
+    description = "Internal link points to a redirected URL instead of its direct final URL."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        seen: set[tuple[int, str]] = set()
+
+        for link in context.internal_links:
+            target_page = None
+            if link.target_page_id is not None:
+                target_page = context.pages_by_id.get(link.target_page_id)
+            if target_page is None:
+                target_page = context.pages_by_url.get(link.url)
+
+            if target_page is not None:
+                is_redir = target_page.is_redirect or (
+                    target_page.status_code is not None and 300 <= target_page.status_code < 400
+                )
+                if is_redir:
+                    dedup_key = (link.source_page_id, link.url)
+                    if dedup_key not in seen:
+                        seen.add(dedup_key)
+                        source_page = context.pages_by_id.get(link.source_page_id)
+                        source_url = source_page.url if source_page else link.url
+                        msg = (
+                            f"Internal link points to redirect "
+                            f"(HTTP {target_page.status_code}): '{link.url}'"
+                        )
+                        findings.append(
+                            Finding(
+                                code=self.code,
+                                category=self.category,
+                                severity=self.default_severity,
+                                message=msg,
+                                page_id=link.source_page_id,
+                                affected_url=source_url,
+                                details={
+                                    "target_url": link.url,
+                                    "redirect_status": target_page.status_code,
+                                    "final_url": target_page.final_url,
+                                    "anchor_text": link.anchor_text,
+                                    "raw_href": link.raw_href,
+                                },
+                            )
+                        )
+        return findings
+
+
+class InsecureInternalLinkRule(BaseRule):
+    """Flags internal hyperlinks on HTTPS pages that point to unencrypted HTTP targets."""
+
+    code = "insecure_internal_link"
+    name = "Insecure Internal Link"
+    category = IssueCategory.LINKS
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Internal link on an HTTPS page points to an unencrypted HTTP URL instead of HTTPS."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        seen: set[tuple[int, str]] = set()
+
+        for link in context.internal_links:
+            source_page = context.pages_by_id.get(link.source_page_id)
+            if source_page is None:
+                continue
+
+            source_effective_url = source_page.final_url or source_page.url
+            if not source_effective_url.lower().startswith("https://"):
+                continue
+
+            target_url_lower = link.url.lower()
+            if not target_url_lower.startswith("http://"):
+                continue
+
+            dedup_key = (link.source_page_id, link.url)
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+
+            target_page = None
+            if link.target_page_id is not None:
+                target_page = context.pages_by_id.get(link.target_page_id)
+            if target_page is None:
+                target_page = (
+                    context.pages_by_url.get(link.url)
+                    or context.pages_by_final_url.get(link.url)
+                )
+
+            details: dict[str, Any] = {
+                "target_url": link.url,
+                "raw_href": link.raw_href,
+                "anchor_text": link.anchor_text,
+                "source_url": source_page.url,
+            }
+            if target_page is not None:
+                details["target_status"] = target_page.status_code
+                if target_page.final_url:
+                    details["target_final_url"] = target_page.final_url
+
+            msg = f"Insecure internal link to '{link.url}' on HTTPS page"
+            findings.append(
+                Finding(
+                    code=self.code,
+                    category=self.category,
+                    severity=self.default_severity,
+                    message=msg,
+                    page_id=link.source_page_id,
+                    affected_url=source_page.url,
+                    details=details,
+                )
+            )
+
+        return findings
+
+
+class RedirectChainRule(BaseRule):
+    """Flags pages that went through more than one redirect hop."""
+
+    code = "redirect_chain"
+    name = "Redirect Chain Detected"
+    category = IssueCategory.HTTP
+    default_severity = IssueSeverity.WARNING
+    description = "URL redirects through 2+ hops, causing latency and crawl budget waste."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.pages:
+            hops = len(page.redirect_history)
+            if hops > 1 or page.redirect_count > 1:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page redirected through {hops} hops to '{page.final_url}'",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "hops_count": hops,
+                            "final_url": page.final_url,
+                            "redirect_history": page.redirect_history,
+                        },
+                    )
+                )
+        return findings
+
+
+class HttpErrorStatusRule(BaseRule):
+    """Flags any crawled page that returned an HTTP 4xx/5xx or network failure."""
+
+    code = "http_error_status"
+    name = "HTTP Error Status"
+    category = IssueCategory.HTTP
+    default_severity = IssueSeverity.CRITICAL
+    description = "Page returned client error (4xx), server error (5xx), or connection failure."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.pages:
+            has_error = not page.success or (
+                page.status_code is not None and page.status_code >= 400
+            )
+            if has_error:
+                status_str = (
+                    f"HTTP {page.status_code}" if page.status_code else "Connection failure"
+                )
+                err_msg = page.error or "Page request failed"
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page returned {status_str}: {err_msg}",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "status_code": page.status_code,
+                            "error": page.error,
+                            "error_type": page.error_type,
+                        },
+                    )
+                )
+        return findings
+
+
+class NofollowInternalLinkRule(BaseRule):
+    """Flags internal hyperlinks that specify nofollow or sponsored attributes."""
+
+    code = "internal_link_nofollow"
+    name = "Nofollow Internal Link"
+    category = IssueCategory.LINKS
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Internal hyperlink uses rel='nofollow' or rel='sponsored', which restricts internal "
+        "PageRank flow and signals search engines not to associate with the target internal page."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        seen: set[tuple[int, str]] = set()
+
+        for link in context.internal_links:
+            rel_str = (link.rel or "").lower()
+            is_restricted = (
+                link.is_nofollow
+                or link.is_sponsored
+                or "nofollow" in rel_str
+                or "sponsored" in rel_str
+            )
+            if not is_restricted:
+                continue
+
+            dedup_key = (link.source_page_id, link.url)
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+
+            source_page = context.pages_by_id.get(link.source_page_id)
+            source_url = source_page.url if source_page else link.url
+
+            findings.append(
+                Finding(
+                    code=self.code,
+                    category=self.category,
+                    severity=self.default_severity,
+                    message=f"Internal link to '{link.url}' contains restrictive rel attribute ('{link.rel}')",
+                    page_id=link.source_page_id,
+                    affected_url=source_url,
+                    details={
+                        "target_url": link.url,
+                        "rel": link.rel,
+                        "anchor_text": link.anchor_text,
+                        "raw_href": link.raw_href,
+                    },
+                )
+            )
+        return findings
+
+
+class OrphanPageRule(BaseRule):
+    """Flags internal crawled HTML pages that have no internal inlinks pointing to them."""
+
+    code = "orphan_page"
+    name = "Orphan Page"
+    category = IssueCategory.LINKS
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Internal HTML page has 0 internal inlinks pointing to it from other crawled pages, "
+        "relying solely on external links, redirects, or sitemaps for discovery."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        if not context.pages:
+            return findings
+
+        target_page_ids: set[int] = {
+            lk.target_page_id
+            for lk in context.internal_links
+            if lk.target_page_id is not None
+        }
+        target_urls: set[str] = {
+            lk.url.rstrip("/").lower()
+            for lk in context.internal_links
+            if lk.url
+        }
+
+        for page in context.html_pages:
+            if page.depth == 0:
+                continue
+
+            if not (page.success and page.status_code == 200 and not page.is_redirect):
+                continue
+
+            is_targeted = False
+            if page.id is not None and page.id in target_page_ids:
+                is_targeted = True
+            elif page.url.rstrip("/").lower() in target_urls:
+                is_targeted = True
+            elif page.final_url and page.final_url.rstrip("/").lower() in target_urls:
+                is_targeted = True
+
+            if not is_targeted:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page is an orphan with 0 internal inlinks discovered during crawl",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "depth": page.depth,
+                            "inlinks_count": 0,
+                            "status_code": page.status_code,
+                        },
+                    )
+                )
+        return findings
+
+
+class EmptyAnchorTextRule(BaseRule):
+    """Flags internal hyperlinks that have no anchor text or fallback image alt text."""
+
+    code = "empty_anchor_text"
+    name = "Empty Anchor Text"
+    category = IssueCategory.LINKS
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Internal hyperlink contains no descriptive anchor text or image alt text, "
+        "preventing search engines and assistive technologies from understanding the target page context."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        seen: set[tuple[int, str]] = set()
+
+        for link in context.internal_links:
+            anchor = (link.anchor_text or "").strip()
+            if anchor:
+                continue
+
+            dedup_key = (link.source_page_id, link.url)
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+
+            source_page = context.pages_by_id.get(link.source_page_id)
+            source_url = source_page.url if source_page else link.url
+
+            findings.append(
+                Finding(
+                    code=self.code,
+                    category=self.category,
+                    severity=self.default_severity,
+                    message=f"Internal link to '{link.url}' has empty or whitespace-only anchor text",
+                    page_id=link.source_page_id,
+                    affected_url=source_url,
+                    details={
+                        "target_url": link.url,
+                        "raw_href": link.raw_href,
+                        "rel": link.rel,
+                    },
+                )
+            )
+        return findings
+
+
+class TemporaryRedirectRule(BaseRule):
+    """Flags internal crawled pages that return HTTP 302 or 307 temporary redirects."""
+
+    code = "temporary_redirect"
+    name = "Temporary Redirect (302/307)"
+    category = IssueCategory.HTTP
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Page returns a temporary redirect (302 or 307) instead of a permanent 301 redirect. "
+        "Search engines do not transfer link equity or update indexed canonical URLs on temporary redirects."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.pages:
+            if page.status_code in (302, 307):
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page returns HTTP {page.status_code} temporary redirect to '{page.final_url}'",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "status_code": page.status_code,
+                            "final_url": page.final_url,
+                            "redirect_count": page.redirect_count,
+                        },
+                    )
+                )
+        return findings
+
+
+class GenericAnchorTextRule(BaseRule):
+    """Flags internal links using non-descriptive generic anchor text."""
+
+    code = "generic_anchor_text"
+    name = "Generic Anchor Text"
+    category = IssueCategory.LINKS
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Internal hyperlink uses non-descriptive anchor text (such as 'click here', 'read more', 'learn more'). "
+        "Descriptive anchor text provides topical relevance signals to search engines."
+    )
+
+    GENERIC_WORDS = frozenset({
+        "click here",
+        "read more",
+        "learn more",
+        "here",
+        "link",
+        "more",
+        "details",
+        "this link",
+        "view more",
+        "see more",
+        "continue",
+        "en savoir plus",
+        "cliquez ici",
+        "lire la suite",
+    })
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        seen: set[tuple[int, str]] = set()
+
+        for link in context.internal_links:
+            anchor = " ".join((link.anchor_text or "").split()).lower()
+            if not anchor or anchor not in self.GENERIC_WORDS:
+                continue
+
+            dedup_key = (link.source_page_id, link.url)
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+
+            source_page = context.pages_by_id.get(link.source_page_id)
+            source_url = source_page.url if source_page else link.url
+
+            findings.append(
+                Finding(
+                    code=self.code,
+                    category=self.category,
+                    severity=self.default_severity,
+                    message=f"Internal link to '{link.url}' uses generic anchor text '{link.anchor_text.strip()}'",
+                    page_id=link.source_page_id,
+                    affected_url=source_url,
+                    details={
+                        "target_url": link.url,
+                        "anchor_text": link.anchor_text.strip(),
+                        "raw_href": link.raw_href,
+                    },
+                )
+            )
+        return findings
+
+
+class DeepClickDepthRule(BaseRule):
+    """Flags indexable pages that require more than 4 clicks from the homepage to reach."""
+
+    code = "deep_click_depth"
+    name = "Deep Click Depth (> 4)"
+    category = IssueCategory.LINKS
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Page has a click depth greater than 4 hops from the crawl seed. "
+        "Pages buried deep in website hierarchy receive less crawl budget and page authority."
+    )
+
+    def __init__(self, max_depth: int = 4) -> None:
+        self.max_depth = max_depth
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            if not (page.success and page.status_code == 200 and not page.is_redirect):
+                continue
+            if page.depth > self.max_depth:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page is {page.depth} clicks away from homepage (recommended max is {self.max_depth})",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "depth": page.depth,
+                            "max_recommended_depth": self.max_depth,
+                        },
+                    )
+                )
+        return findings
+
+
+========== engine\analyzer\rules\http.py ==========
+"""HTTP performance and response latency SEO analysis rules.
+
+Evaluates response latency (headers receipt elapsed time) for crawled HTML pages.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from engine.analyzer.base import BaseRule
+from engine.analyzer.models import Finding, IssueCategory, IssueSeverity
+
+if TYPE_CHECKING:
+    from engine.analyzer.models import AuditAnalysisContext
+
+
+class SlowResponseRule(BaseRule):
+    """Flags successfully crawled HTML pages whose response latency exceeds the threshold."""
+
+    code = "slow_response"
+    name = "Slow HTTP Response Latency"
+    category = IssueCategory.HTTP
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "HTML response latency exceeds recommended threshold, which can "
+        "delay initial document processing and slow user experience."
+    )
+
+    def __init__(self, threshold_ms: float = 2000.0) -> None:
+        self.threshold_ms = float(threshold_ms)
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.pages:
+            if not (page.is_html and page.success and page.status_code == 200):
+                continue
+            if page.response_time_ms is None or page.response_time_ms < 0:
+                continue
+            if page.response_time_ms > self.threshold_ms:
+                details: dict[str, Any] = {
+                    "response_time_ms": page.response_time_ms,
+                    "threshold_ms": self.threshold_ms,
+                    "measurement": "response_latency",
+                    "note": (
+                        "Measurement reflects time to receive HTTP response headers "
+                        "and excludes response body download."
+                    ),
+                }
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="HTML response latency exceeds the recommended threshold.",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details=details,
+                    )
+                )
+        return findings
+
+
+========== engine\analyzer\rules\content.py ==========
+"""Content and heading SEO analysis rules.
+
+Evaluates H1 headings, empty/duplicate titles, duplicate meta descriptions,
+title/description length thresholds, page language declarations, heading hierarchy,
+thin content, character encodings, and viewport meta tags.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from typing import TYPE_CHECKING, Any
+
+from engine.analyzer.base import BaseRule
+from engine.analyzer.models import Finding, IssueCategory, IssueSeverity
+
+if TYPE_CHECKING:
+    from engine.analyzer.models import AuditAnalysisContext
+
+
+class H1MissingRule(BaseRule):
+    """Flags HTML pages that lack an <h1> heading."""
+
+    code = "h1_missing"
+    name = "Missing H1 Heading"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = "Page does not contain an <h1> heading, which establishes topic relevance."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None and meta.h1_count == 0:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page is missing an <h1> heading",
+                        page_id=page.id,
+                        affected_url=page.url,
+                    )
+                )
+        return findings
+
+
+class H1MultipleRule(BaseRule):
+    """Flags HTML pages with more than one <h1> heading."""
+
+    code = "h1_multiple"
+    name = "Multiple H1 Headings"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = "Page contains multiple <h1> headings; standard practice recommends exactly one."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None and meta.h1_count > 1:
+                h1_texts = [h.get("text", "") for h in meta.headings if h.get("level") == 1]
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page contains {meta.h1_count} <h1> headings (only 1 recommended)",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "h1_count": meta.h1_count,
+                            "h1_texts": h1_texts,
+                        },
+                    )
+                )
+        return findings
+
+
+class TitleEmptyRule(BaseRule):
+    """Flags HTML pages where <title> exists but contains only whitespace."""
+
+    code = "title_empty"
+    name = "Empty Title Tag"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.CRITICAL
+    description = "Page defines a <title> tag but its text content is completely empty."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None and meta.title is not None and not meta.title.strip():
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page title tag is present but empty",
+                        page_id=page.id,
+                        affected_url=page.url,
+                    )
+                )
+        return findings
+
+
+class TitleDuplicateRule(BaseRule):
+    """Flags pages sharing duplicate title tags across the site."""
+
+    code = "title_duplicate"
+    name = "Duplicate Title Tag"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = "Two or more pages have identical title tags, causing keyword cannibalization."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        title_groups: dict[str, list[tuple[int, str, str]]] = defaultdict(list)
+
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None and meta.title and meta.title.strip() and page.id is not None:
+                norm_title = " ".join(meta.title.strip().split()).lower()
+                title_groups[norm_title].append((page.id, page.url, meta.title.strip()))
+
+        for norm_title, group in title_groups.items():
+            if len(group) > 1:
+                all_urls = [u for _, u, _ in group]
+                raw_title = group[0][2]
+                for p_id, p_url, _ in group:
+                    other_urls = [u for u in all_urls if u != p_url]
+                    msg = (
+                        f"Duplicate title shared with {len(other_urls)} other page(s): "
+                        f"'{raw_title}'"
+                    )
+                    findings.append(
+                        Finding(
+                            code=self.code,
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=msg,
+                            page_id=p_id,
+                            affected_url=p_url,
+                            details={
+                                "title": raw_title,
+                                "duplicate_count": len(group),
+                                "duplicate_urls": other_urls,
+                            },
+                        )
+                    )
+        return findings
+
+
+class MetaDescriptionDuplicateRule(BaseRule):
+    """Flags pages sharing duplicate meta descriptions across the site."""
+
+    code = "meta_description_duplicate"
+    name = "Duplicate Meta Description"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = "Two or more pages share identical meta descriptions across the site."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        desc_groups: dict[str, list[tuple[int, str, str]]] = defaultdict(list)
+
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            has_desc = meta is not None and meta.meta_description and meta.meta_description.strip()
+            if has_desc and meta is not None and page.id is not None:
+                assert meta.meta_description is not None
+                norm_desc = " ".join(meta.meta_description.strip().split()).lower()
+                desc_groups[norm_desc].append((page.id, page.url, meta.meta_description.strip()))
+
+        for norm_desc, group in desc_groups.items():
+            if len(group) > 1:
+                all_urls = [u for _, u, _ in group]
+                raw_desc = group[0][2]
+                for p_id, p_url, _ in group:
+                    other_urls = [u for u in all_urls if u != p_url]
+                    msg = f"Duplicate meta description shared with {len(other_urls)} other page(s)"
+                    findings.append(
+                        Finding(
+                            code=self.code,
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=msg,
+                            page_id=p_id,
+                            affected_url=p_url,
+                            details={
+                                "meta_description": raw_desc,
+                                "duplicate_count": len(group),
+                                "duplicate_urls": other_urls,
+                            },
+                        )
+                    )
+        return findings
+
+
+class TitleLengthRule(BaseRule):
+    """Flags titles that are excessively short or long based on configurable thresholds."""
+
+    code = "title_length"
+    name = "Title Length Warning"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = "Title length falls outside recommended bounds (30 - 60 chars)."
+
+    def __init__(self, min_length: int = 30, max_length: int = 60) -> None:
+        self.min_length = min_length
+        self.max_length = max_length
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None and meta.title and meta.title.strip():
+                t = meta.title.strip()
+                t_len = len(t)
+                if t_len < self.min_length:
+                    msg = (
+                        f"Title is too short ({t_len} chars; "
+                        f"recommended minimum is {self.min_length})"
+                    )
+                    findings.append(
+                        Finding(
+                            code="title_too_short",
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=msg,
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={
+                                "title": t,
+                                "length": t_len,
+                                "min_length": self.min_length,
+                            },
+                        )
+                    )
+                elif t_len > self.max_length:
+                    msg = f"Title is too long ({t_len} chars; max recommended is {self.max_length})"
+                    findings.append(
+                        Finding(
+                            code="title_too_long",
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=msg,
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={
+                                "title": t,
+                                "length": t_len,
+                                "max_length": self.max_length,
+                            },
+                        )
+                    )
+        return findings
+
+
+class MetaDescriptionLengthRule(BaseRule):
+    """Flags meta descriptions that fall outside recommended bounds (70 - 160 chars)."""
+
+    code = "meta_description_length"
+    name = "Meta Description Length Warning"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = "Meta description length falls outside recommended bounds (70 - 160 chars)."
+
+    def __init__(self, min_length: int = 70, max_length: int = 160) -> None:
+        self.min_length = min_length
+        self.max_length = max_length
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None and meta.meta_description and meta.meta_description.strip():
+                d = meta.meta_description.strip()
+                d_len = len(d)
+                if d_len < self.min_length:
+                    msg = (
+                        f"Meta description is too short ({d_len} chars; "
+                        f"min recommended is {self.min_length})"
+                    )
+                    findings.append(
+                        Finding(
+                            code="meta_description_too_short",
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=msg,
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={
+                                "meta_description": d,
+                                "length": d_len,
+                                "min_length": self.min_length,
+                            },
+                        )
+                    )
+                elif d_len > self.max_length:
+                    msg = (
+                        f"Meta description is too long ({d_len} chars; "
+                        f"max recommended is {self.max_length})"
+                    )
+                    findings.append(
+                        Finding(
+                            code="meta_description_too_long",
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=msg,
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={
+                                "meta_description": d,
+                                "length": d_len,
+                                "max_length": self.max_length,
+                            },
+                        )
+                    )
+        return findings
+
+
+class LanguageMissingRule(BaseRule):
+    """Flags HTML pages that do not declare a 'lang' attribute on <html>."""
+
+    code = "language_missing"
+    name = "Missing HTML Language Attribute"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = "Page <html> element lacks a lang attribute, impairing accessibility."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None and (meta.lang is None or not meta.lang.strip()):
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page <html> element is missing a 'lang' attribute",
+                        page_id=page.id,
+                        affected_url=page.url,
+                    )
+                )
+        return findings
+
+
+class OversizedHtmlRule(BaseRule):
+    """Flags successfully crawled HTML pages whose uncompressed body exceeds the threshold."""
+
+    code = "oversized_html"
+    name = "Oversized HTML Document"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "HTML document exceeds recommended size threshold, which can "
+        "increase download, parsing, and rendering costs."
+    )
+
+    def __init__(self, max_size_bytes: int = 1_000_000) -> None:
+        self.max_size_bytes = max_size_bytes
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.pages:
+            if not (page.is_html and page.success and page.status_code == 200):
+                continue
+            if page.content_length > self.max_size_bytes:
+                content_length_kb = round(page.content_length / 1024.0, 1)
+                max_size_kb = round(self.max_size_bytes / 1024.0, 1)
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="HTML document exceeds the recommended size threshold.",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "content_length_bytes": page.content_length,
+                            "content_length_kb": content_length_kb,
+                            "max_size_bytes": self.max_size_bytes,
+                            "max_size_kb": max_size_kb,
+                        },
+                    )
+                )
+        return findings
+
+
+class HeadingHierarchyRule(BaseRule):
+    """Flags HTML pages that skip heading levels (e.g. H1 to H3 without an H2) or start with H2 before H1."""
+
+    code = "heading_hierarchy_skipped"
+    name = "Skipped Heading Level"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Page heading levels are not structured sequentially (e.g., jumping from H1 to H3 "
+        "or placing an H2 before any H1), which impairs semantic document accessibility and outline clarity."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.headings:
+                continue
+
+            hierarchy_issues: list[dict[str, Any]] = []
+            prev_level = 0
+            has_h1 = False
+
+            for h in meta.headings:
+                level = h.get("level")
+                if not isinstance(level, int) or level < 1 or level > 6:
+                    continue
+
+                if level == 1:
+                    has_h1 = True
+                elif not has_h1 and level > 1:
+                    hierarchy_issues.append({
+                        "issue_type": "heading_before_h1",
+                        "level": level,
+                        "text": h.get("text", ""),
+                    })
+
+                if prev_level > 0 and level > prev_level + 1:
+                    hierarchy_issues.append({
+                        "issue_type": "skipped_level",
+                        "from_level": prev_level,
+                        "to_level": level,
+                        "text": h.get("text", ""),
+                    })
+
+                prev_level = level
+
+            if hierarchy_issues:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page heading structure skips heading levels ({len(hierarchy_issues)} hierarchy anomaly detected)",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "issue_count": len(hierarchy_issues),
+                            "hierarchy_issues": hierarchy_issues[:10],
+                        },
+                    )
+                )
+        return findings
+
+
+class ThinContentRule(BaseRule):
+    """Flags indexable HTML pages with low body word count (< 200 words)."""
+
+    code = "thin_content"
+    name = "Thin Content"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Page contains low word count, which may signal thin or uninformative content "
+        "to search engines."
+    )
+
+    def __init__(self, min_word_count: int = 200) -> None:
+        self.min_word_count = min_word_count
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            if not (page.success and page.status_code == 200 and not page.is_redirect):
+                continue
+
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None:
+                continue
+
+            # False-positive guard: skip intentionally non-indexed pages
+            robots_set = {d.strip().lower() for d in meta.robots_directives}
+            if "noindex" in robots_set:
+                continue
+
+            x_robots = page.headers.get("x-robots-tag", "").lower()
+            if "noindex" in x_robots or "none" in x_robots:
+                continue
+
+            if meta.word_count < self.min_word_count:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page contains thin content ({meta.word_count} words; minimum recommended is {self.min_word_count})",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "word_count": meta.word_count,
+                            "min_word_count": self.min_word_count,
+                        },
+                    )
+                )
+        return findings
+
+
+class CharsetMissingRule(BaseRule):
+    """Flags HTML pages missing character encoding declaration in <meta charset> or HTTP headers."""
+
+    code = "charset_missing"
+    name = "Missing Character Encoding"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Page does not specify a character encoding in <meta charset> or the Content-Type HTTP header, "
+        "which can cause browser character rendering errors."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            if not (page.success and page.status_code == 200):
+                continue
+
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            has_charset = bool(meta and meta.charset and meta.charset.strip())
+
+            if not has_charset:
+                content_type = page.headers.get("content-type", "").lower()
+                if "charset=" in content_type:
+                    has_charset = True
+
+            if not has_charset:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page is missing character encoding declaration (charset)",
+                        page_id=page.id,
+                        affected_url=page.url,
+                    )
+                )
+        return findings
+
+
+class ViewportMissingRule(BaseRule):
+    """Flags HTML pages missing a responsive <meta name="viewport"> tag."""
+
+    code = "viewport_missing"
+    name = "Missing Viewport Tag"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Page lacks a <meta name=\"viewport\"> tag, preventing proper mobile viewport scaling "
+        "and mobile-friendly indexing."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            if not (page.success and page.status_code == 200):
+                continue
+
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            has_viewport = bool(meta and meta.viewport and meta.viewport.strip())
+
+            if not has_viewport:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page is missing responsive <meta name=\"viewport\"> tag",
+                        page_id=page.id,
+                        affected_url=page.url,
+                    )
+                )
+        return findings
+
+
+class TitleSameAsH1Rule(BaseRule):
+    """Flags HTML pages where <title> and <h1> are completely identical."""
+
+    code = "title_same_as_h1"
+    name = "Title Same as H1"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Page title and primary H1 heading are identical. Best practice recommends "
+        "tailoring the title for SERP CTR and branding, while keeping the H1 focused on on-page context."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.title or not meta.title.strip() or meta.h1_count != 1:
+                continue
+
+            h1_texts = [h.get("text", "").strip() for h in meta.headings if h.get("level") == 1]
+            if not h1_texts:
+                continue
+
+            clean_title = " ".join(meta.title.strip().split()).lower()
+            clean_h1 = " ".join(h1_texts[0].split()).lower()
+
+            if clean_title == clean_h1:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page title and <h1> heading are identical: '{h1_texts[0]}'",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "title": meta.title.strip(),
+                            "h1": h1_texts[0],
+                        },
+                    )
+                )
+        return findings
+
+
+class DuplicateH1Rule(BaseRule):
+    """Flags multiple pages that share the exact same H1 heading text."""
+
+    code = "h1_duplicate"
+    name = "Duplicate H1 Heading"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Two or more pages have identical <h1> headings, which may indicate duplicate content "
+        "or ambiguous page hierarchy across the site."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        h1_groups: dict[str, list[tuple[int, str, str]]] = defaultdict(list)
+
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or meta.h1_count == 0 or page.id is None:
+                continue
+
+            h1_texts = [
+                h.get("text", "").strip()
+                for h in meta.headings
+                if h.get("level") == 1 and h.get("text", "").strip()
+            ]
+            for raw_h1 in h1_texts:
+                norm_h1 = " ".join(raw_h1.split()).lower()
+                h1_groups[norm_h1].append((page.id, page.url, raw_h1))
+
+        for norm_h1, group in h1_groups.items():
+            if len(group) > 1:
+                all_urls = [u for _, u, _ in group]
+                raw_h1_text = group[0][2]
+                for p_id, p_url, _ in group:
+                    other_urls = [u for u in all_urls if u != p_url]
+                    findings.append(
+                        Finding(
+                            code=self.code,
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=f"Duplicate <h1> heading shared with {len(other_urls)} other page(s): '{raw_h1_text}'",
+                            page_id=p_id,
+                            affected_url=p_url,
+                            details={
+                                "h1": raw_h1_text,
+                                "duplicate_count": len(group),
+                                "duplicate_urls": other_urls,
+                            },
+                        )
+                    )
+        return findings
+
+
+class H2MissingRule(BaseRule):
+    """Flags long-form indexable content pages that have no <h2> subheadings."""
+
+    code = "h2_missing"
+    name = "Missing H2 Headings"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Indexable content page lacks <h2> subheadings, which help break up text "
+        "and establish topical hierarchy."
+    )
+
+    def __init__(self, min_word_count: int = 300) -> None:
+        self.min_word_count = min_word_count
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            if not (page.success and page.status_code == 200 and not page.is_redirect):
+                continue
+
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None:
+                continue
+
+            robots_set = {d.strip().lower() for d in meta.robots_directives}
+            if "noindex" in robots_set:
+                continue
+
+            if meta.word_count >= self.min_word_count and meta.h2_count == 0:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Content page ({meta.word_count} words) contains 0 <h2> subheadings",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "word_count": meta.word_count,
+                            "h2_count": 0,
+                        },
+                    )
+                )
+        return findings
+
+
+class EmptyHeadingRule(BaseRule):
+    """Flags pages containing empty heading elements (H1-H6) with no text."""
+
+    code = "empty_heading"
+    name = "Empty Heading Tag"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Page contains one or more heading tags (<h1> through <h6>) with no text content. "
+        "Empty headings create confusing document outline structures for accessibility and search engines."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.headings:
+                continue
+
+            empty_levels: list[int] = []
+            for h in meta.headings:
+                text = (h.get("text") or "").strip()
+                if not text:
+                    empty_levels.append(int(h.get("level", 1)))
+
+            if empty_levels:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page contains {len(empty_levels)} empty heading tag(s): {', '.join(f'H{lv}' for lv in empty_levels)}",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={"empty_heading_levels": empty_levels},
+                    )
+                )
+        return findings
+
+
+class LowTextRatioRule(BaseRule):
+    """Flags pages with a very low text-to-HTML ratio (< 10%) and thin word count."""
+
+    code = "low_text_ratio"
+    name = "Low Text to HTML Ratio"
+    category = IssueCategory.CONTENT
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Visible text constitutes less than 10% of total HTML page size and word count is under 100 words. "
+        "Low text-to-HTML ratio often indicates thin content, heavy inline scripts, or excessive template boilerplate."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            if not (page.success and page.status_code == 200 and not page.is_redirect):
+                continue
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None:
+                continue
+
+            html_size = meta.html_byte_size or page.content_length or 0
+            if html_size < 1000:
+                continue
+
+            text_size = len(meta.text_content.encode("utf-8", errors="replace")) if meta.text_content else 0
+            ratio = (text_size / html_size) * 100.0 if html_size > 0 else 0.0
+
+            if ratio < 10.0 and meta.word_count < 100:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Low text-to-HTML ratio ({ratio:.1f}%) with only {meta.word_count} words",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "ratio_percent": round(ratio, 2),
+                            "word_count": meta.word_count,
+                            "html_size_bytes": html_size,
+                            "text_size_bytes": text_size,
+                        },
+                    )
+                )
+        return findings
+
+
+========== engine\analyzer\rules\images.py ==========
+"""Image accessibility and SEO analysis rules.
+
+Evaluates image alt attributes, distinguishing completely missing alt tags
+(severity: warning) from empty alt tags (alt="", severity: info).
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from engine.analyzer.base import BaseRule
+from engine.analyzer.models import Finding, IssueCategory, IssueSeverity
+
+if TYPE_CHECKING:
+    from engine.analyzer.models import AuditAnalysisContext
+
+
+class ImageMissingAltRule(BaseRule):
+    """Flags pages containing images with no alt attribute declared."""
+
+    code = "image_missing_alt"
+    name = "Images Missing Alt Attribute"
+    category = IssueCategory.IMAGES
+    default_severity = IssueSeverity.WARNING
+    description = "Images lack an alt attribute entirely, degrading accessibility."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None and meta.images:
+                missing_images = [img for img in meta.images if img.get("alt") is None]
+                if missing_images:
+                    count = len(missing_images)
+                    sample_sources = [
+                        img.get("src") or img.get("raw_src") or "unknown"
+                        for img in missing_images[:10]
+                    ]
+                    findings.append(
+                        Finding(
+                            code=self.code,
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=f"Page contains {count} image(s) missing an 'alt' attribute",
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={
+                                "missing_alt_count": count,
+                                "total_images": len(meta.images),
+                                "sample_images": sample_sources,
+                            },
+                        )
+                    )
+        return findings
+
+
+class ImageEmptyAltRule(BaseRule):
+    """Flags pages containing images with empty alt attributes (alt='')."""
+
+    code = "image_empty_alt"
+    name = "Images With Empty Alt Attribute"
+    category = IssueCategory.IMAGES
+    default_severity = IssueSeverity.INFO
+    description = "Images have alt='' declared; for decorative images, but flags review."
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None and meta.images:
+                empty_images = [img for img in meta.images if img.get("alt") == ""]
+                if empty_images:
+                    count = len(empty_images)
+                    sample_sources = [
+                        img.get("src") or img.get("raw_src") or "unknown"
+                        for img in empty_images[:10]
+                    ]
+                    msg = f"Page contains {count} image(s) with an empty alt attribute (alt='')"
+                    findings.append(
+                        Finding(
+                            code=self.code,
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=msg,
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={
+                                "empty_alt_count": count,
+                                "total_images": len(meta.images),
+                                "sample_images": sample_sources,
+                            },
+                        )
+                    )
+        return findings
+
+
+class InsecureImageRule(BaseRule):
+    """Flags insecure image references loaded through the HTML src attribute on HTTPS pages."""
+
+    code = "insecure_image"
+    name = "Insecure Image"
+    category = IssueCategory.IMAGES
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "An image is referenced over an unencrypted HTTP URL on an HTTPS page."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        seen: set[tuple[int, str]] = set()
+
+        for page in context.html_pages:
+            if page.id is None:
+                continue
+
+            source_effective_url = page.final_url or page.url
+            if not source_effective_url.lower().startswith("https://"):
+                continue
+
+            meta = context.metadata_by_page_id.get(page.id)
+            if meta is None or not meta.images:
+                continue
+
+            for img in meta.images:
+                if img.get("source_attribute") != "src":
+                    continue
+
+                src_url = (img.get("src") or "").strip()
+                if not src_url.lower().startswith("http://"):
+                    continue
+
+                dedup_key = (page.id, src_url)
+                if dedup_key in seen:
+                    continue
+                seen.add(dedup_key)
+
+                details = {
+                    "image_url": src_url,
+                    "raw_src": img.get("raw_src", ""),
+                    "source_attribute": "src",
+                    "source_url": page.url,
+                }
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Insecure image referenced over HTTP on HTTPS page: '{src_url}'",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details=details,
+                    )
+                )
+
+        return findings
+
+
+class ImageMissingDimensionsRule(BaseRule):
+    """Flags pages containing images without explicit width and height attributes."""
+
+    code = "image_missing_dimensions"
+    name = "Images Missing Width or Height"
+    category = IssueCategory.IMAGES
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Images lack explicit 'width' and/or 'height' HTML attributes. Modern browsers require "
+        "dimensions to calculate aspect ratios and allocate layout space early, preventing Cumulative Layout Shift (CLS)."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is not None and meta.images:
+                missing_dim_images = [
+                    img for img in meta.images
+                    if not img.get("width") or not img.get("height")
+                ]
+                if missing_dim_images:
+                    count = len(missing_dim_images)
+                    sample_sources = [
+                        img.get("src") or img.get("raw_src") or "unknown"
+                        for img in missing_dim_images[:10]
+                    ]
+                    findings.append(
+                        Finding(
+                            code=self.code,
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=f"Page contains {count} image(s) missing width or height attributes (CLS risk)",
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={
+                                "missing_dimensions_count": count,
+                                "total_images": len(meta.images),
+                                "sample_images": sample_sources,
+                            },
+                        )
+                    )
+        return findings
+
+
+class ImageOversizedRule(BaseRule):
+    """Flags images with excessively large declared HTML dimensions (> 2560px)."""
+
+    code = "image_oversized"
+    name = "Oversized Image Dimensions"
+    category = IssueCategory.IMAGES
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Image specifies HTML width or height dimensions exceeding 2560px. Unnecessarily large images "
+        "waste user bandwidth and slow down page load times."
+    )
+
+    def __init__(self, max_dimension: int = 2560) -> None:
+        self.max_dimension = max_dimension
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.images:
+                continue
+
+            oversized: list[dict[str, str]] = []
+            for img in meta.images:
+                w_str = img.get("width")
+                h_str = img.get("height")
+                try:
+                    w = int(w_str) if w_str and w_str.isdigit() else 0
+                    h = int(h_str) if h_str and h_str.isdigit() else 0
+                    if w > self.max_dimension or h > self.max_dimension:
+                        oversized.append({
+                            "src": img.get("src") or img.get("raw_src") or "",
+                            "dimensions": f"{w}x{h}",
+                        })
+                except (ValueError, TypeError):
+                    continue
+
+            if oversized:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page references {len(oversized)} oversized image(s) exceeding {self.max_dimension}px",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={"oversized_images": oversized},
+                    )
+                )
+        return findings
+
+
+class MissingFaviconRule(BaseRule):
+    """Flags key landing pages that lack a favicon link tag."""
+
+    code = "missing_favicon"
+    name = "Missing Favicon"
+    category = IssueCategory.IMAGES
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Page does not declare a favicon link tag (<link rel='icon'>). "
+        "Favicons improve brand recognition in browser tabs, bookmarks, and mobile search snippets."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            if page.depth > 1 or not (page.success and page.status_code == 200 and not page.is_redirect):
+                continue
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None:
+                continue
+
+            # Check meta.favicon_url or subresources
+            has_fav = bool(meta.favicon_url)
+            if not has_fav and page.id is not None:
+                subresources = context.subresources_by_page_id.get(page.id, [])
+                has_fav = any(s.resource_type == "icon" for s in subresources)
+
+            if not has_fav:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page is missing a favicon declaration (<link rel='icon'>)",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={"depth": page.depth},
+                    )
+                )
+        return findings
+
+
+class MissingWebManifestRule(BaseRule):
+    """Flags key landing pages that lack a Web App Manifest tag."""
+
+    code = "missing_manifest"
+    name = "Missing Web App Manifest"
+    category = IssueCategory.IMAGES
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Page does not declare a Web App Manifest (<link rel='manifest'>). "
+        "A web manifest is recommended for modern web apps and progressive web app (PWA) readiness."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+        for page in context.html_pages:
+            if page.depth > 1 or not (page.success and page.status_code == 200 and not page.is_redirect):
+                continue
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None:
+                continue
+
+            # Check meta.manifest_url or subresources
+            has_manifest = bool(meta.manifest_url)
+            if not has_manifest and page.id is not None:
+                subresources = context.subresources_by_page_id.get(page.id, [])
+                has_manifest = any(s.resource_type == "manifest" for s in subresources)
+
+            if not has_manifest:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message="Page is missing a Web App Manifest declaration (<link rel='manifest'>)",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={"depth": page.depth},
+                    )
+                )
+        return findings
+
+
+========== engine\analyzer\rules\security.py ==========
+"""Security SEO analysis rules.
+
+Evaluates mixed content (active and passive insecure subresources on HTTPS pages)
+and missing HTTP security headers (HSTS, X-Content-Type-Options, X-Frame-Options).
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+
+from engine.analyzer.base import BaseRule
+from engine.analyzer.models import Finding, IssueCategory, IssueSeverity
+
+if TYPE_CHECKING:
+    from engine.analyzer.models import AuditAnalysisContext
+
+
+class MixedContentRule(BaseRule):
+    """Flags HTTPS pages that load unencrypted HTTP subresources."""
+
+    code = "mixed_content"
+    name = "Mixed Content"
+    category = IssueCategory.SECURITY
+    default_severity = IssueSeverity.CRITICAL
+    description = (
+        "HTTPS page loads subresources (scripts, stylesheets, images) over an unencrypted "
+        "HTTP connection, exposing users to tampering and eavesdropping."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+
+        for page in context.pages:
+            effective_url = page.final_url or page.url
+            if not effective_url.lower().startswith("https://"):
+                continue
+
+            page_subs = context.subresources_by_page_id.get(page.id, []) if page.id is not None else []
+            if not page_subs:
+                continue
+
+            for sub in page_subs:
+                sub_url = (sub.url or "").strip()
+                if not sub_url.lower().startswith("http://"):
+                    continue
+
+                is_active = (
+                    sub.content_class == "active"
+                    or sub.resource_type in ("script", "stylesheet", "iframe", "object", "xhr")
+                )
+
+                if is_active:
+                    findings.append(
+                        Finding(
+                            code="mixed_content_active",
+                            category=self.category,
+                            severity=IssueSeverity.CRITICAL,
+                            message=f"HTTPS page loads active insecure subresource: '{sub_url}'",
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={
+                                "subresource_url": sub_url,
+                                "resource_type": sub.resource_type,
+                                "content_class": "active",
+                                "tag": sub.tag,
+                                "attribute": sub.attribute,
+                            },
+                        )
+                    )
+                else:
+                    findings.append(
+                        Finding(
+                            code="mixed_content_passive",
+                            category=self.category,
+                            severity=IssueSeverity.WARNING,
+                            message=f"HTTPS page loads passive insecure subresource: '{sub_url}'",
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={
+                                "subresource_url": sub_url,
+                                "resource_type": sub.resource_type,
+                                "content_class": "passive",
+                                "tag": sub.tag,
+                                "attribute": sub.attribute,
+                            },
+                        )
+                    )
+
+        return findings
+
+
+class SecurityHeadersRule(BaseRule):
+    """Flags HTTPS HTML pages that miss recommended security headers."""
+
+    code = "security_headers_missing"
+    name = "Missing Security Headers"
+    category = IssueCategory.SECURITY
+    default_severity = IssueSeverity.INFO
+    description = (
+        "HTTPS page is missing recommended HTTP security headers (e.g., Strict-Transport-Security, "
+        "X-Content-Type-Options, X-Frame-Options)."
+    )
+
+    RECOMMENDED_HEADERS: tuple[str, ...] = (
+        "strict-transport-security",
+        "x-content-type-options",
+        "x-frame-options",
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+
+        for page in context.html_pages:
+            effective_url = page.final_url or page.url
+            if not effective_url.lower().startswith("https://"):
+                continue
+
+            if not (page.success and page.status_code == 200 and not page.is_redirect):
+                continue
+
+            lower_headers = {k.lower(): v for k, v in page.headers.items()}
+            missing = [h for h in self.RECOMMENDED_HEADERS if h not in lower_headers]
+
+            if missing:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Page is missing {len(missing)} recommended security header(s): {', '.join(missing)}",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "missing_headers": missing,
+                            "present_headers": list(lower_headers.keys()),
+                        },
+                    )
+                )
+
+        return findings
+
+
+========== engine\analyzer\rules\cms_ecommerce.py ==========
+"""CMS and E-commerce technical SEO diagnostic rules.
+
+Provides detection and validation for:
+- Popular CMS and E-commerce platforms (WordPress, WooCommerce, Shopify, Magento, PrestaShop, OpenCart)
+- E-commerce Product Schema (Product, Offers, Price, Availability)
+- Category & Collection canonicalization
+- Out-of-Stock product indexation
+- Faceted navigation & filtering indexability conflicts
+"""
+
+from __future__ import annotations
+
+import re
+import urllib.parse
+from typing import TYPE_CHECKING, Any
+
+from engine.analyzer.base import BaseRule
+from engine.analyzer.models import Finding, IssueCategory, IssueSeverity
+
+if TYPE_CHECKING:
+    from engine.analyzer.models import AuditAnalysisContext
+
+
+def _flatten_entities(data: Any) -> list[dict[str, Any]]:
+    """Flatten structured data objects, handling @graph, lists, and dicts."""
+    entities: list[dict[str, Any]] = []
+    if isinstance(data, dict):
+        if "@graph" in data and isinstance(data["@graph"], list):
+            for sub in data["@graph"]:
+                entities.extend(_flatten_entities(sub))
+        else:
+            entities.append(data)
+    elif isinstance(data, list):
+        for item in data:
+            entities.extend(_flatten_entities(item))
+    return entities
+
+
+_CATEGORY_PATH_PATTERN = re.compile(
+    r"/(?:category|categories|collection|collections|catalog|shop|c)/",
+    re.IGNORECASE,
+)
+
+_FACET_PARAM_PATTERN = re.compile(
+    r"^(?:filter[_-]|color|colour|size|sort|order|price[_-]|p_min|p_max|brand|attr[_-])",
+    re.IGNORECASE,
+)
+
+
+class CmsDetectionRule(BaseRule):
+    """Detects CMS and E-commerce platform footprints across crawled pages."""
+
+    code = "cms_detected"
+    name = "CMS Platform Detected"
+    category = IssueCategory.CMS_ECOMMERCE
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Identifies the content management and e-commerce platforms powering the website "
+        "to enable tailored SEO recommendations."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        detected_platforms: dict[str, set[str]] = {}
+
+        for page in context.html_pages:
+            # Check response headers
+            headers_lower = {k.lower(): v.lower() for k, v in page.headers.items()}
+            server = headers_lower.get("server", "")
+            powered = headers_lower.get("x-powered-by", "")
+
+            # Check subresources
+            subs = context.subresources_by_page_id.get(page.id, []) if page.id is not None else []
+            sub_urls = " ".join(s.url.lower() for s in subs)
+
+            # WordPress / WooCommerce
+            if "wp-content" in sub_urls or "wp-includes" in sub_urls or "wp-json" in sub_urls:
+                detected_platforms.setdefault("WordPress", set()).add(page.url)
+            if "woocommerce" in sub_urls or "wc-ajax" in sub_urls:
+                detected_platforms.setdefault("WooCommerce", set()).add(page.url)
+
+            # Shopify
+            if (
+                "cdn.shopify.com" in sub_urls
+                or "shopify" in server
+                or "x-shopify-stage" in headers_lower
+            ):
+                detected_platforms.setdefault("Shopify", set()).add(page.url)
+
+            # Magento
+            if "frontend/magento" in sub_urls or "mage/cookies.js" in sub_urls:
+                detected_platforms.setdefault("Magento", set()).add(page.url)
+
+            # PrestaShop
+            if "prestashop" in sub_urls or "modules/ps_" in sub_urls:
+                detected_platforms.setdefault("PrestaShop", set()).add(page.url)
+
+            # OpenCart
+            if "catalog/view/theme" in sub_urls or "index.php?route=" in page.url:
+                detected_platforms.setdefault("OpenCart", set()).add(page.url)
+
+        findings: list[Finding] = []
+        if detected_platforms:
+            for platform, sample_urls in detected_platforms.items():
+                first_url = next(iter(sample_urls))
+                sample_page = context.pages_by_url.get(first_url)
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Platform identified: {platform} (detected across {len(sample_urls)} crawled page(s))",
+                        page_id=sample_page.id if sample_page is not None else None,
+                        affected_url=first_url,
+                        details={
+                            "platform": platform,
+                            "matching_page_count": len(sample_urls),
+                            "sample_urls": sorted(list(sample_urls))[:5],
+                        },
+                    )
+                )
+
+        return findings
+
+
+class ProductSchemaValidationRule(BaseRule):
+    """Validates presence and required properties of Schema.org Product entities."""
+
+    code = "product_schema_missing_offers"
+    name = "Product Schema Missing Offer or Price"
+    category = IssueCategory.CMS_ECOMMERCE
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Page defines a Schema.org Product entity but is missing Offer, price, or priceCurrency. "
+        "Search engines require pricing and offer data to generate product rich snippets."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.structured_data:
+                continue
+
+            all_entities = _flatten_entities(meta.structured_data)
+            for entity in all_entities:
+                entity_type = entity.get("@type")
+                types = [entity_type] if isinstance(entity_type, str) else (entity_type or [])
+                if not any(t and str(t).lower() == "product" for t in types):
+                    continue
+
+                # Inspect offers
+                offers = entity.get("offers")
+                has_valid_offer = False
+                missing_fields: list[str] = []
+
+                if offers is None:
+                    missing_fields.append("offers")
+                else:
+                    offer_list = offers if isinstance(offers, list) else [offers]
+                    for off in offer_list:
+                        if isinstance(off, dict):
+                            price = off.get("price")
+                            curr = off.get("priceCurrency")
+                            if price is not None and curr:
+                                has_valid_offer = True
+                                break
+
+                    if not has_valid_offer:
+                        missing_fields.extend(["price", "priceCurrency"])
+
+                if not has_valid_offer:
+                    findings.append(
+                        Finding(
+                            code=self.code,
+                            category=self.category,
+                            severity=self.default_severity,
+                            message=(
+                                f"Product schema on {page.url} is missing required "
+                                f"pricing details: {', '.join(missing_fields)}"
+                            ),
+                            page_id=page.id,
+                            affected_url=page.url,
+                            details={
+                                "product_name": entity.get("name"),
+                                "missing_fields": missing_fields,
+                            },
+                        )
+                    )
+                    break
+
+        return findings
+
+
+class CategoryCanonicalRule(BaseRule):
+    """Flags e-commerce category or catalog pages with missing or self-conflicting canonical tags."""
+
+    code = "category_canonical_missing"
+    name = "Category Page Missing Canonical Tag"
+    category = IssueCategory.CMS_ECOMMERCE
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Category or collection landing page lacks a canonical URL. "
+        "Category pages are vulnerable to duplicate content from pagination, sorting, and faceted filters."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+
+        for page in context.html_pages:
+            if not _CATEGORY_PATH_PATTERN.search(page.url):
+                continue
+
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None:
+                continue
+
+            # Skip explicitly noindexed pages
+            if "noindex" in {d.strip().lower() for d in meta.robots_directives}:
+                continue
+
+            if not meta.canonical_url:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=f"Category landing page lacks a canonical URL: {page.url}",
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={"path": page.url},
+                    )
+                )
+
+        return findings
+
+
+class ProductOutOfStockRule(BaseRule):
+    """Flags indexable product pages where Schema availability indicates item is out of stock."""
+
+    code = "product_out_of_stock_indexable"
+    name = "Indexable Out-of-Stock Product"
+    category = IssueCategory.CMS_ECOMMERCE
+    default_severity = IssueSeverity.INFO
+    description = (
+        "Product page is indexable but structured data indicates the product is out of stock. "
+        "Ensure the page features internal links to relevant alternative products or email restock alerts."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+
+        for page in context.html_pages:
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None or not meta.structured_data:
+                continue
+
+            # Skip non-indexable
+            if "noindex" in {d.strip().lower() for d in meta.robots_directives}:
+                continue
+
+            all_entities = _flatten_entities(meta.structured_data)
+            for entity in all_entities:
+                entity_type = entity.get("@type")
+                types = [entity_type] if isinstance(entity_type, str) else (entity_type or [])
+                if not any(t and str(t).lower() == "product" for t in types):
+                    continue
+
+                offers = entity.get("offers")
+                if offers:
+                    offer_list = offers if isinstance(offers, list) else [offers]
+                    for off in offer_list:
+                        if isinstance(off, dict):
+                            avail = str(off.get("availability", "")).lower()
+                            if "outofstock" in avail or "discontinued" in avail:
+                                findings.append(
+                                    Finding(
+                                        code=self.code,
+                                        category=self.category,
+                                        severity=self.default_severity,
+                                        message=f"Out of stock product page is actively indexed: {page.url}",
+                                        page_id=page.id,
+                                        affected_url=page.url,
+                                        details={
+                                            "product_name": entity.get("name"),
+                                            "availability": off.get("availability"),
+                                        },
+                                    )
+                                )
+                                break
+
+        return findings
+
+
+class FacetedNavigationRule(BaseRule):
+    """Flags indexable pages with faceted filter query parameters without canonical or noindex."""
+
+    code = "faceted_navigation_unrestricted"
+    name = "Unrestricted Faceted Navigation"
+    category = IssueCategory.CMS_ECOMMERCE
+    default_severity = IssueSeverity.WARNING
+    description = (
+        "Page contains faceted navigation/filter query parameters but is indexable without "
+        "canonicalizing to the base category, leading to index bloat and crawl budget exhaustion."
+    )
+
+    def analyze(self, context: AuditAnalysisContext) -> list[Finding]:
+        findings: list[Finding] = []
+
+        for page in context.html_pages:
+            parsed = urllib.parse.urlsplit(page.url)
+            if not parsed.query:
+                continue
+
+            # Check if query contains faceted filtering keys
+            query_keys = [k for k, _ in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)]
+            has_facet_param = any(_FACET_PARAM_PATTERN.search(k) for k in query_keys)
+            if not has_facet_param:
+                continue
+
+            meta = context.metadata_by_page_id.get(page.id) if page.id is not None else None
+            if meta is None:
+                continue
+
+            # If noindexed, it's already properly restricted
+            if "noindex" in {d.strip().lower() for d in meta.robots_directives}:
+                continue
+
+            # If canonical points to the clean base category (without faceted params), it's restricted
+            clean_base_url = urllib.parse.urlunsplit(
+                (parsed.scheme, parsed.netloc, parsed.path, "", "")
+            )
+            canonical = meta.canonical_url or ""
+            canonical_clean = urllib.parse.urlsplit(canonical)
+            canonical_base = urllib.parse.urlunsplit(
+                (canonical_clean.scheme, canonical_clean.netloc, canonical_clean.path, "", "")
+            )
+
+            # If canonical is missing or still contains faceted query, flag issue
+            if not canonical or canonical == page.url or canonical_clean.query:
+                findings.append(
+                    Finding(
+                        code=self.code,
+                        category=self.category,
+                        severity=self.default_severity,
+                        message=(
+                            f"Faceted filter URL is indexable without canonicalizing to base category: {page.url}"
+                        ),
+                        page_id=page.id,
+                        affected_url=page.url,
+                        details={
+                            "url": page.url,
+                            "recommended_canonical": clean_base_url,
+                            "current_canonical": canonical or None,
+                        },
+                    )
+                )
+
+        return findings
+
+
+__all__ = [
+    "CategoryCanonicalRule",
+    "CmsDetectionRule",
+    "FacetedNavigationRule",
+    "ProductOutOfStockRule",
+    "ProductSchemaValidationRule",
+]

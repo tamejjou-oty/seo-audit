@@ -10,6 +10,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 from engine.analyzer.models import AuditAnalysisContext, IssueCategory, IssueSeverity
@@ -58,6 +60,10 @@ def _make_page(
     is_redirect: bool = False,
     final_url: str | None = None,
     content_length: int = 5000,
+    error_type: str | None = None,
+    redirect_count: int = 0,
+    redirect_history: list[dict[str, Any]] | None = None,
+    error: str | None = None,
 ) -> PageRecord:
     return PageRecord(
         id=page_id,
@@ -69,7 +75,11 @@ def _make_page(
         is_html=is_html,
         success=success,
         is_redirect=is_redirect,
+        redirect_count=redirect_count,
+        redirect_history=redirect_history or [],
         content_length=content_length,
+        error_type=error_type,
+        error=error,
     )
 
 
@@ -246,6 +256,80 @@ def test_canonical_points_to_redirect_rule() -> None:
     assert findings[0].code == "canonical_points_to_redirect"
 
 
+def test_canonical_points_to_redirect_uses_redirect_history_status() -> None:
+    p1 = _make_page(1, "https://example.com/page-a")
+    p2 = _make_page(
+        2,
+        "https://example.com/page-b",
+        status_code=200,
+        is_redirect=True,
+        redirect_count=1,
+        final_url="https://example.com/page-c",
+        redirect_history=[
+            {
+                "url": "https://example.com/page-b",
+                "status_code": 301,
+                "target_url": "https://example.com/page-c",
+            }
+        ],
+    )
+    meta1 = PageSeoMetadata(
+        page_id=1,
+        audit_run_id="run1",
+        canonical_url="https://example.com/page-b",
+    )
+    ctx = AuditAnalysisContext(
+        audit_run_id="run1", pages=[p1, p2], metadata_by_page_id={1: meta1}
+    )
+
+    findings = CanonicalPointsToRedirectRule().analyze(ctx)
+
+    assert len(findings) == 1
+    assert findings[0].code == "canonical_points_to_redirect"
+    assert "HTTP 301" in findings[0].message
+    assert findings[0].details["redirect_status"] == 301
+    assert findings[0].details["target_status"] == 301
+    assert findings[0].details["final_status"] == 200
+    assert CanonicalPointsToErrorRule().analyze(ctx) == []
+
+
+def test_canonical_redirect_to_error_is_reported_only_as_error() -> None:
+    p1 = _make_page(1, "https://example.com/page-a")
+    p2 = _make_page(
+        2,
+        "https://example.com/page-b",
+        status_code=404,
+        success=False,
+        is_redirect=True,
+        redirect_count=1,
+        final_url="https://example.com/missing",
+        redirect_history=[
+            {
+                "url": "https://example.com/page-b",
+                "status_code": 302,
+                "target_url": "https://example.com/missing",
+            }
+        ],
+        error="HTTP 404: Not Found",
+    )
+    meta1 = PageSeoMetadata(
+        page_id=1,
+        audit_run_id="run1",
+        canonical_url="https://example.com/page-b",
+    )
+    ctx = AuditAnalysisContext(
+        audit_run_id="run1", pages=[p1, p2], metadata_by_page_id={1: meta1}
+    )
+
+    assert CanonicalPointsToRedirectRule().analyze(ctx) == []
+    findings = CanonicalPointsToErrorRule().analyze(ctx)
+    assert len(findings) == 1
+    assert findings[0].code == "canonical_points_to_error"
+    assert findings[0].details["target_status"] == 404
+    assert findings[0].details["redirect_status"] == 302
+    assert findings[0].details["final_url"] == "https://example.com/missing"
+
+
 def test_canonical_points_to_error_rule() -> None:
     p1 = _make_page(1, "https://example.com/page-a")
     p2 = _make_page(2, "https://example.com/page-404", status_code=404, success=False)
@@ -258,6 +342,25 @@ def test_canonical_points_to_error_rule() -> None:
     findings = CanonicalPointsToErrorRule().analyze(ctx)
     assert len(findings) == 1
     assert findings[0].code == "canonical_points_to_error"
+
+
+def test_canonical_points_to_error_ignores_robots_blocked_target() -> None:
+    p1 = _make_page(1, "https://example.com/page-a")
+    p2 = _make_page(
+        2,
+        "https://example.com/blocked",
+        status_code=None,
+        success=False,
+        error_type="RobotsDisallowed",
+    )
+    meta1 = PageSeoMetadata(
+        page_id=1,
+        audit_run_id="run1",
+        canonical_url="https://example.com/blocked",
+    )
+    ctx = AuditAnalysisContext(audit_run_id="run1", pages=[p1, p2], metadata_by_page_id={1: meta1})
+
+    assert CanonicalPointsToErrorRule().analyze(ctx) == []
 
 
 def test_canonical_points_to_homepage_rule() -> None:
@@ -295,6 +398,49 @@ def test_trailing_slash_inconsistent_rule() -> None:
     findings = TrailingSlashInconsistentRule().analyze(ctx)
     assert len(findings) == 2
     assert findings[0].code == "trailing_slash_inconsistent"
+
+
+def test_trailing_slash_rule_does_not_flag_query_variants() -> None:
+    p1 = _make_page(1, "https://example.com/shop/")
+    p2 = _make_page(2, "https://example.com/shop/?sort=price")
+    p3 = _make_page(3, "https://example.com/shop/?utm_source=chatgpt.com")
+    ctx = AuditAnalysisContext(audit_run_id="run1", pages=[p1, p2, p3])
+
+    assert TrailingSlashInconsistentRule().analyze(ctx) == []
+
+
+def test_trailing_slash_rule_flags_same_query_slash_variants() -> None:
+    p1 = _make_page(1, "https://example.com/shop/?sort=price")
+    p2 = _make_page(2, "https://example.com/shop?sort=price")
+    ctx = AuditAnalysisContext(audit_run_id="run1", pages=[p1, p2])
+
+    findings = TrailingSlashInconsistentRule().analyze(ctx)
+
+    assert len(findings) == 2
+    assert {f.page_id for f in findings} == {1, 2}
+    assert all(f.details["query"] == "sort=price" for f in findings)
+
+
+def test_trailing_slash_rule_ignores_redirect_pairs() -> None:
+    p1 = _make_page(1, "https://example.com/blog")
+    p2 = _make_page(
+        2,
+        "https://example.com/blog/",
+        final_url="https://example.com/blog",
+        status_code=200,
+        is_redirect=True,
+        redirect_count=1,
+        redirect_history=[
+            {
+                "url": "https://example.com/blog/",
+                "status_code": 301,
+                "target_url": "https://example.com/blog",
+            }
+        ],
+    )
+    ctx = AuditAnalysisContext(audit_run_id="run1", pages=[p1, p2])
+
+    assert TrailingSlashInconsistentRule().analyze(ctx) == []
 
 
 # -----------------------------------------------------------------------------

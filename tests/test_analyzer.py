@@ -148,6 +148,7 @@ def _make_page(
     redirect_count: int = 0,
     redirect_history: list[dict[str, Any]] | None = None,
     error: str | None = None,
+    error_type: str | None = None,
     final_url: str | None = None,
     content_length: int = 0,
     headers: dict[str, Any] | None = None,
@@ -165,6 +166,7 @@ def _make_page(
         redirect_count=redirect_count,
         redirect_history=redirect_history or [],
         error=error,
+        error_type=error_type,
         content_length=content_length,
         headers=headers or {},
         response_time_ms=response_time_ms,
@@ -206,18 +208,24 @@ def test_rule_registry_filter_by_category() -> None:
     structured_data_rules = registry.get_rules_by_category(IssueCategory.STRUCTURED_DATA)
     international_rules = registry.get_rules_by_category(IssueCategory.INTERNATIONAL)
     cms_ecommerce_rules = registry.get_rules_by_category(IssueCategory.CMS_ECOMMERCE)
+    performance_rules = registry.get_rules_by_category(IssueCategory.PERFORMANCE)
+    ai_search_rules = registry.get_rules_by_category(IssueCategory.AI_SEARCH)
+    accessibility_rules = registry.get_rules_by_category(IssueCategory.ACCESSIBILITY)
 
-    assert len(indexability_rules) == 17
-    assert len(content_rules) == 18
-    assert len(images_rules) == 7
+    assert len(indexability_rules) == 21
+    assert len(content_rules) == 19
+    assert len(images_rules) == 8
     assert len(links_rules) == 8
     assert len(http_rules) == 4
     assert len(security_rules) == 2
-    assert len(social_rules) == 2
+    assert len(social_rules) == 3
     assert len(structured_data_rules) == 4
-    assert len(international_rules) == 4
+    assert len(international_rules) == 5
     assert len(cms_ecommerce_rules) == 5
-    assert len(registry) == 71
+    assert len(performance_rules) == 4
+    assert len(ai_search_rules) == 4
+    assert len(accessibility_rules) == 3
+    assert len(registry) == 90
 
 
 def test_selective_rule_execution() -> None:
@@ -649,6 +657,76 @@ def test_canonical_conflicting_rule() -> None:
     assert findings[0].details["target_status"] == 404
 
 
+def test_default_registry_reports_canonical_error_once_without_conflicting() -> None:
+    """Verifies the default registry emits only canonical_points_to_error."""
+    registry = create_default_registry()
+    assert registry.get_rule("canonical_conflicting") is None
+
+    p_orig = _make_page(1, "https://example.com/page")
+    p_err = _make_page(2, "https://example.com/dead", status_code=404, success=False)
+    meta = PageSeoMetadata(
+        page_id=1,
+        audit_run_id="a1",
+        canonical_url="https://example.com/dead",
+        canonical_urls=["https://example.com/dead"],
+    )
+    ctx = AuditAnalysisContext(
+        audit_run_id="a1", pages=[p_orig, p_err], metadata_by_page_id={1: meta}
+    )
+
+    canonical_findings = [
+        finding
+        for rule in registry.list_rules()
+        if rule.category == IssueCategory.INDEXABILITY
+        for finding in rule.analyze(ctx)
+        if finding.code.startswith("canonical")
+    ]
+
+    assert [f.code for f in canonical_findings] == ["canonical_points_to_error"]
+
+
+def test_canonical_redirect_and_error_rules_are_mutually_exclusive() -> None:
+    """Verifies a redirect ending in an error is reported only once, as an error."""
+    registry = create_default_registry()
+    p_orig = _make_page(1, "https://example.com/page")
+    p_target = _make_page(
+        2,
+        "https://example.com/redirecting",
+        status_code=404,
+        success=False,
+        is_redirect=True,
+        redirect_count=1,
+        redirect_history=[
+            {
+                "url": "https://example.com/redirecting",
+                "status_code": 301,
+                "target_url": "https://example.com/missing",
+            }
+        ],
+        final_url="https://example.com/missing",
+        error="HTTP 404: Not Found",
+    )
+    meta = PageSeoMetadata(
+        page_id=1,
+        audit_run_id="a1",
+        canonical_url="https://example.com/redirecting",
+        canonical_urls=["https://example.com/redirecting"],
+    )
+    ctx = AuditAnalysisContext(
+        audit_run_id="a1", pages=[p_orig, p_target], metadata_by_page_id={1: meta}
+    )
+
+    canonical_findings = [
+        finding
+        for rule in registry.list_rules()
+        if rule.category == IssueCategory.INDEXABILITY
+        for finding in rule.analyze(ctx)
+        if finding.code.startswith("canonical")
+    ]
+
+    assert [f.code for f in canonical_findings] == ["canonical_points_to_error"]
+
+
 # =============================================================================
 # 4. Content & Heading Rules Tests
 # =============================================================================
@@ -716,6 +794,201 @@ def test_title_duplicate_rule() -> None:
     assert len(findings) == 2
     assert all(f.code == "title_duplicate" for f in findings)
     assert {f.page_id for f in findings} == {1, 2}
+
+
+def test_title_duplicate_collapses_canonical_query_and_redirect_variants() -> None:
+    """Duplicate titles collapse variants sharing a canonical identity."""
+    pages = [
+        _make_page(1, "https://example.com/shop/"),
+        _make_page(2, "https://example.com/shop/?utm_source=chatgpt.com", final_url="https://example.com/shop/"),
+        _make_page(
+            3,
+            "https://example.com/old-shop",
+            final_url="https://example.com/shop/",
+            is_redirect=True,
+            redirect_count=1,
+            redirect_history=[
+                {
+                    "url": "https://example.com/old-shop",
+                    "status_code": 301,
+                    "target_url": "https://example.com/shop/",
+                }
+            ],
+        ),
+        _make_page(4, "https://example.com/products"),
+        _make_page(5, "https://example.com/products?utm_medium=cpc"),
+    ]
+    metadata = {
+        1: PageSeoMetadata(
+            page_id=1,
+            audit_run_id="a1",
+            title="Same Title",
+            canonical_url="https://example.com/shop/",
+        ),
+        2: PageSeoMetadata(
+            page_id=2,
+            audit_run_id="a1",
+            title="Same Title",
+            canonical_url="https://example.com/shop/",
+        ),
+        3: PageSeoMetadata(page_id=3, audit_run_id="a1", title="Same Title"),
+        4: PageSeoMetadata(
+            page_id=4,
+            audit_run_id="a1",
+            title="Same Title",
+            canonical_url="https://example.com/products",
+        ),
+        5: PageSeoMetadata(
+            page_id=5,
+            audit_run_id="a1",
+            title="Same Title",
+            canonical_url="https://example.com/products",
+        ),
+    }
+    ctx = AuditAnalysisContext(
+        audit_run_id="a1", pages=pages, metadata_by_page_id=metadata
+    )
+
+    findings = TitleDuplicateRule().analyze(ctx)
+
+    assert len(findings) == 2
+    assert {f.page_id for f in findings} == {1, 4}
+    by_identity = {f.details["canonical_identity"]: f for f in findings}
+    shop_finding = by_identity["https://example.com/shop/"]
+    assert shop_finding.page_id == 1
+    assert shop_finding.affected_url == "https://example.com/shop/"
+    assert shop_finding.details["duplicate_count"] == 2
+    assert shop_finding.details["duplicate_urls"] == ["https://example.com/products"]
+    assert shop_finding.details["variant_urls"] == [
+        "https://example.com/shop/",
+        "https://example.com/shop/?utm_source=chatgpt.com",
+        "https://example.com/old-shop",
+    ]
+    assert shop_finding.details["collapsed_variant_urls"] == [
+        "https://example.com/shop/?utm_source=chatgpt.com",
+        "https://example.com/old-shop",
+    ]
+    assert "shared with 1 other page(s)" in shop_finding.message
+
+
+def test_duplicate_title_meta_description_and_h1_ignore_same_identity_variants() -> None:
+    """Query and redirect variants of one canonical page are not duplicates."""
+    pages = [
+        _make_page(1, "https://example.com/shop/"),
+        _make_page(2, "https://example.com/shop/?utm_source=chatgpt.com"),
+        _make_page(
+            3,
+            "https://example.com/shop",
+            final_url="https://example.com/shop/",
+            is_redirect=True,
+            redirect_count=1,
+            redirect_history=[
+                {
+                    "url": "https://example.com/shop",
+                    "status_code": 301,
+                    "target_url": "https://example.com/shop/",
+                }
+            ],
+        ),
+    ]
+    metadata = {
+        1: PageSeoMetadata(
+            page_id=1,
+            audit_run_id="a1",
+            title="Shop",
+            meta_description="Shop description",
+            h1_count=1,
+            headings=[{"level": 1, "text": "Shop heading"}],
+            canonical_url="https://example.com/shop/",
+        ),
+        2: PageSeoMetadata(
+            page_id=2,
+            audit_run_id="a1",
+            title="Shop",
+            meta_description="Shop description",
+            h1_count=1,
+            headings=[{"level": 1, "text": "Shop heading"}],
+            canonical_url="https://example.com/shop/",
+        ),
+        3: PageSeoMetadata(
+            page_id=3,
+            audit_run_id="a1",
+            title="Shop",
+            meta_description="Shop description",
+            h1_count=1,
+            headings=[{"level": 1, "text": "Shop heading"}],
+        ),
+    }
+    ctx = AuditAnalysisContext(
+        audit_run_id="a1", pages=pages, metadata_by_page_id=metadata
+    )
+
+    assert TitleDuplicateRule().analyze(ctx) == []
+    assert MetaDescriptionDuplicateRule().analyze(ctx) == []
+    assert DuplicateH1Rule().analyze(ctx) == []
+
+
+def test_duplicate_meta_description_and_h1_collapse_variants_per_identity() -> None:
+    """Meta description and H1 duplicates report once per distinct identity."""
+    pages = [
+        _make_page(1, "https://example.com/a?s=1"),
+        _make_page(2, "https://example.com/a?s=2"),
+        _make_page(3, "https://example.com/b?s=1"),
+        _make_page(4, "https://example.com/b?s=2"),
+    ]
+    metadata = {
+        1: PageSeoMetadata(
+            page_id=1,
+            audit_run_id="a1",
+            meta_description="Shared description",
+            h1_count=1,
+            headings=[{"level": 1, "text": "Shared heading"}],
+            canonical_url="https://example.com/a",
+        ),
+        2: PageSeoMetadata(
+            page_id=2,
+            audit_run_id="a1",
+            meta_description="Shared description",
+            h1_count=1,
+            headings=[{"level": 1, "text": "Shared heading"}],
+            canonical_url="https://example.com/a",
+        ),
+        3: PageSeoMetadata(
+            page_id=3,
+            audit_run_id="a1",
+            meta_description="Shared description",
+            h1_count=1,
+            headings=[{"level": 1, "text": "Shared heading"}],
+            canonical_url="https://example.com/b",
+        ),
+        4: PageSeoMetadata(
+            page_id=4,
+            audit_run_id="a1",
+            meta_description="Shared description",
+            h1_count=1,
+            headings=[{"level": 1, "text": "Shared heading"}],
+            canonical_url="https://example.com/b",
+        ),
+    }
+    ctx = AuditAnalysisContext(
+        audit_run_id="a1", pages=pages, metadata_by_page_id=metadata
+    )
+
+    meta_findings = MetaDescriptionDuplicateRule().analyze(ctx)
+    h1_findings = DuplicateH1Rule().analyze(ctx)
+
+    assert {f.page_id for f in meta_findings} == {1, 3}
+    assert {f.page_id for f in h1_findings} == {1, 3}
+    assert all(f.details["duplicate_count"] == 2 for f in meta_findings)
+    assert all(f.details["duplicate_count"] == 2 for f in h1_findings)
+    finding_a = next(f for f in meta_findings if f.page_id == 1)
+    assert finding_a.details["collapsed_variant_urls"] == [
+        "https://example.com/a?s=2"
+    ]
+    finding_b = next(f for f in h1_findings if f.page_id == 3)
+    assert finding_b.details["collapsed_variant_urls"] == [
+        "https://example.com/b?s=2"
+    ]
 
 
 def test_meta_description_duplicate_rule() -> None:
@@ -1365,6 +1638,47 @@ def test_internal_link_redirect_rule() -> None:
     assert findings[0].severity == IssueSeverity.WARNING
     assert findings[0].details["redirect_status"] == 301
     assert findings[0].details["final_url"] == "https://example.com/new"
+    assert "(HTTP 301)" in findings[0].message
+
+
+def test_internal_link_redirect_message_uses_redirect_history_status() -> None:
+    """Final-200 redirect targets must report the original 3xx status, not 200."""
+    p_src = _make_page(1, "https://example.com/home")
+    p_redir = _make_page(
+        2,
+        "https://example.com/old",
+        final_url="https://example.com/new",
+        status_code=200,
+        is_redirect=True,
+        redirect_count=1,
+        redirect_history=[
+            {
+                "url": "https://example.com/old",
+                "status_code": 302,
+                "target_url": "https://example.com/new",
+            }
+        ],
+    )
+    link = LinkRecord(
+        audit_run_id="a1",
+        source_page_id=1,
+        target_page_id=2,
+        url="https://example.com/old",
+        raw_href="/old",
+        anchor_text="Old Path",
+        is_internal=True,
+    )
+    ctx = AuditAnalysisContext(
+        audit_run_id="a1", pages=[p_src, p_redir], links=[link]
+    )
+
+    findings = InternalLinkRedirectRule().analyze(ctx)
+
+    assert len(findings) == 1
+    assert "HTTP 302" in findings[0].message
+    assert "HTTP 200" not in findings[0].message
+    assert findings[0].details["redirect_status"] == 302
+    assert findings[0].details["final_status"] == 200
 
 
 def test_insecure_internal_link_rule_detection_and_exclusions() -> None:
@@ -1699,6 +2013,54 @@ def test_http_error_status_rule() -> None:
     assert findings[0].code == "http_error_status"
     assert findings[0].severity == IssueSeverity.CRITICAL
     assert findings[0].details["status_code"] == 500
+    assert findings[0].message == "Page returned HTTP 500: Internal Error"
+
+
+def test_robots_blocked_pages_are_not_http_or_broken_link_errors() -> None:
+    """Robots-blocked targets were never fetched and must not be critical errors."""
+    source = _make_page(1, "https://example.com/source")
+    blocked = _make_page(
+        2,
+        "https://example.com/blocked",
+        status_code=None,
+        success=False,
+        error="Blocked by robots.txt",
+        error_type="RobotsDisallowed",
+    )
+    link = LinkRecord(
+        audit_run_id="a1",
+        source_page_id=1,
+        target_page_id=2,
+        url="https://example.com/blocked",
+        raw_href="/blocked",
+        anchor_text="Blocked Page",
+        is_internal=True,
+    )
+    context = AuditAnalysisContext(
+        audit_run_id="a1",
+        pages=[source, blocked],
+        links=[link],
+    )
+
+    assert HttpErrorStatusRule().analyze(context) == []
+    assert BrokenInternalLinkRule().analyze(context) == []
+
+
+def test_http_error_message_does_not_duplicate_status_prefix() -> None:
+    page_404 = _make_page(
+        1,
+        "https://example.com/missing",
+        status_code=404,
+        is_html=False,
+        success=False,
+        error="HTTP 404: Not Found",
+    )
+    context = AuditAnalysisContext(audit_run_id="a1", pages=[page_404])
+
+    findings = HttpErrorStatusRule().analyze(context)
+
+    assert len(findings) == 1
+    assert findings[0].message == "Page returned HTTP 404: Not Found"
 
 
 def test_slow_response_rule_thresholds_and_eligibility() -> None:

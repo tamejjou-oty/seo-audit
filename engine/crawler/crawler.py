@@ -6,6 +6,7 @@ HTML parsing, robots.txt compliance, and crawl telemetry.
 
 from __future__ import annotations
 
+import logging
 import re
 import threading
 import time
@@ -32,6 +33,8 @@ from engine.crawler.http_client import (
     HttpResponse,
     RedirectRecord,
 )
+
+logger = logging.getLogger(__name__)
 
 # Common non-HTML static asset extensions to skip during discovery
 _NON_HTML_EXTENSIONS: Final[frozenset[str]] = frozenset({
@@ -104,6 +107,9 @@ class CrawlConfig:
     max_retries: int = 2
     strip_tracking: bool = True
     avoid_url_traps: bool = True
+    fetch_site_artifacts: bool = True
+    render_js: bool = False
+    max_js_renders: int = 25
 
     def __post_init__(self) -> None:
         """Validate configuration parameters."""
@@ -168,6 +174,7 @@ class CrawlResult:
     discovered_urls: set[str]
     errors: list[str]
     stats: CrawlStats
+    site_artifacts: list[dict[str, Any]] = field(default_factory=list)
 
 
 class CancellationToken:
@@ -258,6 +265,20 @@ class Crawler:
         self._robots_lock = threading.Lock()
         self._robots_cache: dict[str, urllib.robotparser.RobotFileParser] = {}
         self._robots_fetching: dict[str, threading.Event] = {}
+        self._site_artifacts_lock = threading.Lock()
+        self._site_artifacts: list[dict[str, Any]] = []
+        # Optional local JS rendering counters
+        self._js_render_lock = threading.Lock()
+        self._js_rendered_count: int = 0
+        self._js_fallback_count: int = 0
+        self._js_reserved_count: int = 0
+        self._js_skipped_cap_count: int = 0
+        self._js_backend: str = "disabled"
+        self._js_playwright_available: bool = False
+        # Structural accessibility findings & image URLs collected during crawl
+        self._a11y_lock = threading.Lock()
+        self._a11y_by_url: dict[str, dict[str, Any]] = {}
+        self._image_sources: list[tuple[str, str]] = []  # (image_url, source_page_url)
 
     def cancel(self) -> None:
         """Signal cancellation for this crawler instance."""
@@ -343,6 +364,14 @@ class Crawler:
 
         # RFC 9309: 2xx Success
         if resp.status_code == 200:
+            self._record_site_artifact(
+                artifact_type="robots_txt",
+                url=robots_url,
+                status_code=resp.status_code,
+                content_type=resp.headers.get("content-type", "") if resp.headers else "",
+                content=resp.text or "",
+                parsed=self._parse_robots_ai_summary(resp.text or ""),
+            )
             if resp.text:
                 rp = urllib.robotparser.RobotFileParser()
                 rp.parse(resp.text.splitlines())
@@ -351,6 +380,14 @@ class Crawler:
 
         # RFC 9309 Section 2.3.1.2: 4xx Client Errors -> unavailable, assume all allowed
         if resp.status_code is not None and 400 <= resp.status_code < 500:
+            self._record_site_artifact(
+                artifact_type="robots_txt",
+                url=robots_url,
+                status_code=resp.status_code,
+                content_type=resp.headers.get("content-type", "") if resp.headers else "",
+                content="",
+                parsed={"exists": False, "ai_bots": {}},
+            )
             return allow_rp
 
         # RFC 9309 Section 2.3.1.2: 5xx Server Errors -> temporarily unreachable, disallow
@@ -604,12 +641,66 @@ class Crawler:
                 success=True,
             )
 
-        # Parse HTML content
+        # Parse HTML content (optionally rendered via local headless browser)
+        html_source: bytes | str = resp.content
+        if getattr(self.config, "render_js", False) and resp.status_code == 200:
+            cap = max(0, int(getattr(self.config, "max_js_renders", 25)))
+            allow_render = False
+            with self._js_render_lock:
+                if self._js_reserved_count < cap:
+                    self._js_reserved_count += 1
+                    allow_render = True
+                else:
+                    self._js_skipped_cap_count += 1
+            if allow_render:
+                from engine.crawler.js_renderer import render_url_locally
+
+                rendered = render_url_locally(
+                    resp.final_url,
+                    timeout_seconds=min(float(self.config.timeout), 15.0),
+                    virtual_time_budget_ms=5000,
+                )
+                with self._js_render_lock:
+                    self._js_backend = rendered.backend
+                    if rendered.success and rendered.html.strip():
+                        self._js_rendered_count += 1
+                        html_source = rendered.html.encode("utf-8", errors="replace")
+                    else:
+                        self._js_fallback_count += 1
+                        logger.warning(
+                            "JS render fallback to static HTML for %s: %s",
+                            resp.final_url,
+                            rendered.error,
+                        )
+
         html_data = parse_html(
-            resp.content,
+            html_source,
             base_url=resp.final_url,
             allow_subdomains=self.config.allow_subdomains,
         )
+
+        # Run lightweight local accessibility scan & queue unique image URLs for broken-image check
+        if getattr(self.config, "fetch_site_artifacts", True) and resp.status_code == 200:
+            try:
+                from engine.crawler.accessibility_checks import scan_html_accessibility
+
+                raw_text = (
+                    html_source.decode("utf-8", errors="replace")
+                    if isinstance(html_source, (bytes, bytearray))
+                    else str(html_source)
+                )
+                a11y_res = scan_html_accessibility(raw_text)
+                if a11y_res:
+                    with self._a11y_lock:
+                        self._a11y_by_url[url] = a11y_res
+                if html_data.images:
+                    with self._a11y_lock:
+                        for img in html_data.images:
+                            iurl = getattr(img, "src", "") or getattr(img, "url", "") or ""
+                            if iurl.startswith(("http://", "https://")):
+                                self._image_sources.append((iurl, url))
+            except Exception:
+                pass
 
         discovered_internal: list[str] = []
         for link in html_data.links:
@@ -673,7 +764,9 @@ class Crawler:
             )
 
         raw_seed = sanitized_seed
-        self.config.seed_url = sanitized_seed
+        if getattr(self.config, "strip_tracking", True):
+            raw_seed = strip_tracking_params(raw_seed)
+        self.config.seed_url = raw_seed
 
         norm_seed = normalize_url(raw_seed)
         if not norm_seed:
@@ -688,6 +781,8 @@ class Crawler:
                 errors=errors,
                 stats=stats,
             )
+
+        self._canonical_seed_url = norm_seed
 
         crawled_pages: list[CrawledPage] = []
         visited_urls: set[str] = set()
@@ -737,6 +832,18 @@ class Crawler:
                 sitemaps_override = rp.site_maps() if rp is not None else None
                 sitemap_res = sitemap_discovery.discover_and_parse(sitemaps_override=sitemaps_override)
                 stats.sitemaps_discovered = sitemap_res.sitemap_urls_found
+                self._record_site_artifact(
+                    artifact_type="sitemap",
+                    url=sitemap_res.sitemap_urls_found[0] if sitemap_res.sitemap_urls_found else f"{self._get_robots_cache_key(norm_seed)}/sitemap.xml",
+                    status_code=200 if sitemap_res.sitemap_urls_found else 404,
+                    content_type="application/xml" if sitemap_res.sitemap_urls_found else "",
+                    content="",
+                    parsed={
+                        "sitemaps_found": list(sitemap_res.sitemap_urls_found),
+                        "discovered_url_count": len(sitemap_res.discovered_page_urls),
+                        "discovered_urls": list(sitemap_res.discovered_page_urls)[:5000],
+                    },
+                )
                 sm_to_persist: list[tuple[str, int]] = []
                 for sm_url in sitemap_res.discovered_page_urls:
                     if getattr(self.config, "strip_tracking", True):
@@ -753,6 +860,27 @@ class Crawler:
                     )
             except Exception as sm_err:
                 logger.debug("Sitemap discovery encountered an error: %s", sm_err)
+
+        # Fetch optional site-level AI/GEO artifact (/llms.txt) when enabled
+        if not is_resumed and getattr(self.config, "fetch_site_artifacts", True):
+            self._fetch_llms_txt_artifact(norm_seed)
+            if getattr(self.config, "render_js", False):
+                from engine.crawler.js_renderer import detect_renderer_capabilities
+
+                caps = detect_renderer_capabilities()
+                self._record_site_artifact(
+                    artifact_type="rendering_info",
+                    url=norm_seed,
+                    status_code=200 if caps.is_available else None,
+                    content_type="",
+                    content="",
+                    parsed={
+                        "enabled": True,
+                        "playwright_available": caps.playwright_available,
+                        "browser_binary": caps.browser_binary,
+                        "backend": caps.backend_name,
+                    },
+                )
 
         concurrency = max(1, self.config.concurrency)
 
@@ -859,6 +987,58 @@ class Crawler:
         stats.duration_seconds = round(stats.end_time - start_time, 2)
         stats.urls_discovered = len(discovered_urls)
 
+        # Verify unique crawled image URLs (capped, fast timeout, same-origin or external)
+        broken_images: list[dict[str, Any]] = []
+        if getattr(self.config, "fetch_site_artifacts", True) and self._image_sources:
+            seen_imgs: set[str] = set()
+            to_check: list[tuple[str, str]] = []
+            for img_url, src_url in self._image_sources:
+                if img_url not in seen_imgs:
+                    seen_imgs.add(img_url)
+                    to_check.append((img_url, src_url))
+                    if len(to_check) >= 400:
+                        break
+            for img_url, src_url in to_check:
+                if self.cancellation_token.is_cancelled:
+                    break
+                try:
+                    img_resp = self.http_client.get(img_url, timeout=min(self.config.timeout, 5.0))
+                    if img_resp.status_code is not None and img_resp.status_code >= 400:
+                        broken_images.append(
+                            {
+                                "image_url": img_url,
+                                "source_url": src_url,
+                                "status_code": img_resp.status_code,
+                            }
+                        )
+                except Exception:
+                    pass
+
+        if getattr(self.config, "render_js", False) or self._a11y_by_url or broken_images:
+            from engine.crawler.js_renderer import detect_renderer_capabilities
+
+            caps = detect_renderer_capabilities()
+            with self._js_render_lock:
+                self._record_site_artifact(
+                    artifact_type="rendering_info",
+                    url=norm_seed,
+                    status_code=200 if caps.is_available else None,
+                    content_type="",
+                    content="",
+                    parsed={
+                        "enabled": bool(getattr(self.config, "render_js", False)),
+                        "playwright_available": caps.playwright_available,
+                        "browser_binary": caps.browser_binary,
+                        "backend": caps.backend_name,
+                        "max_js_renders": max(0, int(getattr(self.config, "max_js_renders", 25))),
+                        "rendered_pages": self._js_rendered_count,
+                        "fallback_pages": self._js_fallback_count,
+                        "skipped_cap_pages": self._js_skipped_cap_count,
+                        "a11y_by_url": dict(self._a11y_by_url),
+                        "broken_images": broken_images,
+                    },
+                )
+
         return CrawlResult(
             config=self.config,
             status=status,
@@ -866,6 +1046,7 @@ class Crawler:
             discovered_urls=discovered_urls,
             errors=errors,
             stats=stats,
+            site_artifacts=list(self._site_artifacts),
         )
 
     def _process_crawled_page(
@@ -922,7 +1103,11 @@ class Crawler:
                 except Exception:
                     pass
 
-        if not page.success and page.error and page.error_type != "Cancelled":
+        if (
+            not page.success
+            and page.error
+            and page.error_type not in ("Cancelled", "RobotsDisallowed")
+        ):
             errors.append(f"{page.url}: {page.error}")
 
         # Enqueue discovered links if within depth limit
@@ -950,12 +1135,124 @@ class Crawler:
         stats.pages_crawled += 1
         if page.success:
             stats.pages_success += 1
+        elif page.error_type == "RobotsDisallowed":
+            stats.pages_skipped += 1
         else:
             stats.pages_failed += 1
 
         if page.html_data is not None:
             stats.internal_links_found += len(page.html_data.internal_links)
             stats.external_links_found += len(page.html_data.external_links)
+
+    _AI_BOT_TOKENS = (
+        "GPTBot",
+        "OAI-SearchBot",
+        "ChatGPT-User",
+        "ClaudeBot",
+        "Claude-SearchBot",
+        "PerplexityBot",
+        "Google-Extended",
+        "Applebot-Extended",
+        "CCBot",
+        "Bytespider",
+        "Meta-ExternalAgent",
+    )
+
+    def _record_site_artifact(
+        self,
+        *,
+        artifact_type: str,
+        url: str,
+        status_code: int | None,
+        content_type: str,
+        content: str,
+        parsed: dict[str, Any],
+    ) -> None:
+        """Record a deduplicated site-level artifact for persistence after crawl."""
+        entry = {
+            "artifact_type": artifact_type,
+            "url": url,
+            "status_code": status_code,
+            "content_type": content_type,
+            "content": content[:200_000],
+            "parsed": parsed,
+        }
+        with self._site_artifacts_lock:
+            self._site_artifacts = [
+                a
+                for a in self._site_artifacts
+                if not (a["artifact_type"] == artifact_type and a["url"] == url)
+            ]
+            self._site_artifacts.append(entry)
+
+    @classmethod
+    def _parse_robots_ai_summary(cls, robots_text: str) -> dict[str, Any]:
+        """Parse robots.txt for AI crawler bot directives and sitemap declarations."""
+        rp = urllib.robotparser.RobotFileParser()
+        lines = robots_text.splitlines()
+        rp.parse(lines)
+        ai_bots: dict[str, str] = {}
+        explicit_agents: set[str] = set()
+        for raw_line in lines:
+            line = raw_line.split("#", 1)[0].strip()
+            if line.lower().startswith("user-agent:"):
+                agent = line.split(":", 1)[1].strip().lower()
+                if agent:
+                    explicit_agents.add(agent)
+        for bot in cls._AI_BOT_TOKENS:
+            allowed = rp.can_fetch(bot, "/")
+            explicit = bot.lower() in explicit_agents
+            if explicit and not allowed:
+                ai_bots[bot] = "blocked"
+            elif explicit and allowed:
+                ai_bots[bot] = "allowed"
+            elif not allowed:
+                ai_bots[bot] = "blocked_by_wildcard"
+            else:
+                ai_bots[bot] = "default_allowed"
+        return {
+            "exists": True,
+            "has_sitemap": bool(rp.site_maps()),
+            "sitemaps": list(rp.site_maps() or []),
+            "ai_bots": ai_bots,
+            "line_count": len(lines),
+        }
+
+    def _fetch_llms_txt_artifact(self, seed_url: str) -> None:
+        """Non-blockingly fetch /llms.txt for optional GEO/AI Search readiness checks."""
+        origin = self._get_robots_cache_key(seed_url)
+        if not origin:
+            return
+        llms_url = f"{origin}/llms.txt"
+        try:
+            resp = self.http_client.get(llms_url, timeout=min(self.config.timeout, 5.0))
+        except Exception:
+            return
+
+        status = resp.status_code
+        ct = (resp.headers.get("content-type", "") if resp.headers else "").lower()
+        body = resp.text or ""
+        is_valid_text = (
+            status == 200
+            and bool(body.strip())
+            and "html" not in ct
+            and not body.lstrip()[:64].lower().startswith(("<!doctype", "<html"))
+        )
+        has_h1 = any(line.lstrip().startswith("# ") for line in body.splitlines()) if is_valid_text else False
+        link_count = body.count("](") if is_valid_text else 0
+        self._record_site_artifact(
+            artifact_type="llms_txt",
+            url=llms_url,
+            status_code=status,
+            content_type=ct,
+            content=body if is_valid_text else "",
+            parsed={
+                "exists": is_valid_text,
+                "has_h1_title": has_h1,
+                "link_count": link_count,
+                "char_count": len(body) if is_valid_text else 0,
+            },
+        )
 
 
 __all__ = [

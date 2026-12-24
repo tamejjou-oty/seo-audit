@@ -14,72 +14,814 @@ from typing import Any
 
 CATEGORY_CLIENT_INFO: dict[str, dict[str, str]] = {
     "indexability": {
-        "title": "Indexability & Search Discovery",
+        "title": "Search Visibility & Page Access",
         "description": (
-            "Indexability determines whether major search engines can discover, understand, "
-            "and feature your web pages in organic search results. Issues here directly impact "
-            "your website's visibility and potential organic traffic."
+            "These checks review whether search engines can find and understand your pages. "
+            "Problems in this area may prevent important pages from appearing clearly in "
+            "search results."
         ),
     },
     "content": {
-        "title": "Content Quality & Headings",
+        "title": "Page Titles, Summaries & Readability",
         "description": (
-            "Clear, descriptive titles, concise summaries, and logical heading hierarchies "
-            "help prospective customers find your content and understand what your business "
-            "offers before clicking through."
+            "Clear titles, helpful summaries, and well-organized headings make it easier "
+            "for visitors to recognize what each page offers before they click."
         ),
     },
     "images": {
-        "title": "Image Optimization & Accessibility",
+        "title": "Images & Visual Presentation",
         "description": (
-            "Descriptive image alternative text improves your website's accessibility for "
-            "assistive technologies and allows your visual content to rank effectively in "
-            "Google Image searches."
+            "Well-described, properly sized images make your website more accessible to "
+            "visitors using screen readers and help pages look sharper and load smoothly."
         ),
     },
     "links": {
-        "title": "Link Integrity & Navigation",
+        "title": "Links & Website Navigation",
         "description": (
-            "A seamless internal link structure guides visitors and search engine crawlers "
-            "smoothly across your site without encountering dead ends or broken pages."
+            "Working links guide visitors smoothly from one page to another without dead "
+            "ends or unnecessary detours."
         ),
     },
     "http": {
-        "title": "Server Health & Response Reliability",
+        "title": "Website Reliability & Page Speed",
         "description": (
-            "Reliable server responses ensure your pages load quickly and consistently without "
-            "unnecessary redirects, server crashes, or visitor downtime."
+            "Reliable, responsive pages give visitors a smoother experience and reduce the "
+            "risk of people leaving before a page finishes loading."
         ),
     },
     "security": {
-        "title": "Security & Mixed Content",
+        "title": "Visitor Safety & Trust Observations",
         "description": (
-            "Web security protocols protect visitors and maintain browser trust. Insecure resources "
-            "and missing security headers trigger browser warnings and negatively impact search rankings."
+            "Basic website security practices help protect visitors and preserve trust in "
+            "modern browsers. Most missing security headers are best-practice observations "
+            "rather than direct Google ranking factors."
         ),
     },
     "social": {
-        "title": "Social & Structured Metadata",
+        "title": "Social Sharing Appearance",
         "description": (
-            "Social media tags and structured metadata control how your pages appear when shared "
-            "across networks like Facebook, LinkedIn, and X, maximizing visual engagement and referral traffic."
+            "Optional sharing details help your pages display cleaner titles, summaries, "
+            "and preview images when someone shares a link on social media."
         ),
     },
     "structured_data": {
-        "title": "Structured Data & Schema.org Markup",
+        "title": "Enhanced Search Details",
         "description": (
-            "Structured data (Schema.org JSON-LD / Microdata) enables rich snippets, product prices, "
-            "review stars, breadcrumbs, and enhanced search results, helping search engines understand your entities."
+            "Optional structured details can help search engines understand key information "
+            "such as products, reviews, or articles, which may qualify pages for enhanced "
+            "search displays. Missing these details does not mean a page is broken."
         ),
     },
     "international": {
-        "title": "International SEO & Hreflang",
+        "title": "Multiple Languages & Regions",
         "description": (
-            "Hreflang annotations direct search engines to serve language- and region-appropriate "
-            "versions of your content to international audiences, preventing duplicate content conflicts."
+            "If your website serves different languages or countries, clear language "
+            "pointers help search engines show the right version to each visitor."
+        ),
+    },
+    "cms_ecommerce": {
+        "title": "Platform & Storefront Structure",
+        "description": (
+            "These checks review common storefront and content-management patterns such as "
+            "pagination, filter addresses, and product page organization."
+        ),
+    },
+    "performance": {
+        "title": "Loading Speed & Delivery",
+        "description": (
+            "These observations look at how efficiently pages are delivered over the network, "
+            "including compression, caching headers, and the number of loaded scripts and styles."
+        ),
+    },
+    "ai_search": {
+        "title": "AI Search & Readiness (Optional)",
+        "description": (
+            "These optional, informational checks review emerging AI crawler controls, "
+            "llms.txt guidance files, and whether page text is visible without running JavaScript. "
+            "They never reduce your website's Health Score."
+        ),
+    },
+    "accessibility": {
+        "title": "Accessibility & Usability",
+        "description": (
+            "These checks detect structural barriers that affect visitors using screen readers "
+            "or keyboard navigation, such as unlabeled form fields, broken ARIA references, "
+            "and links without descriptive names."
         ),
     },
 }
+
+
+def _clean_client_fallback_name(code: str) -> str:
+    """Turn a rule code like 'broken_internal_link' into readable title text."""
+    return code.replace("_", " ").strip().title()
+
+
+ISSUE_CLIENT_KNOWLEDGE: dict[str, dict[str, str]] = {
+    "title_missing": {
+        "name": "Missing Page Title",
+        "what": "Some pages do not have a title that search engines can display in search results.",
+        "why": "Without a clear title, search results may show an unhelpful or generic headline, which can make it harder for visitors to tell what the page offers.",
+        "action": "Add a clear, unique title describing the main topic or service on each affected page.",
+        "kind": "confirmed_issue",
+    },
+    "title_empty": {
+        "name": "Blank Page Title",
+        "what": "Some pages have a title field that is completely empty.",
+        "why": "A blank title gives search engines and browser tabs nothing meaningful to display to visitors.",
+        "action": "Write a concise, descriptive title for every affected page.",
+        "kind": "confirmed_issue",
+    },
+    "title_duplicate": {
+        "name": "Repeated Page Titles",
+        "what": "Different pages share the same search title.",
+        "why": "When multiple pages use the same title, it is harder for visitors and search engines to distinguish what each page offers.",
+        "action": "Give each important page a distinct title that clearly describes its specific topic.",
+        "kind": "presentation",
+    },
+    "title_too_short": {
+        "name": "Very Short Page Title",
+        "what": "Some page titles contain very few words or characters.",
+        "why": "A very short title may miss useful context that helps visitors decide whether the page answers their question.",
+        "action": "Expand overly brief titles so they clearly summarize the page content.",
+        "kind": "presentation",
+    },
+    "title_too_long": {
+        "name": "Long Page Title",
+        "what": "Some page titles are longer than what search engines typically show in full.",
+        "why": "Very long titles may be cut off in search results, hiding important words from potential visitors.",
+        "action": "Trim long titles so the most important message appears near the start.",
+        "kind": "presentation",
+    },
+    "title_length": {
+        "name": "Page Title Length Opportunity",
+        "what": "Some page titles fall outside the typical display length for search results.",
+        "why": "Keeping titles concise and descriptive helps them read cleanly when shown to visitors.",
+        "action": "Review and adjust the length of affected page titles for clarity.",
+        "kind": "presentation",
+    },
+    "title_same_as_h1": {
+        "name": "Page Title Matches Main Heading",
+        "what": "The search title and the main on-page heading use the exact same wording.",
+        "why": "This is not an error, though tailoring the search title slightly can sometimes make search results clearer for readers.",
+        "action": "Optionally refine the search title to highlight what makes the page useful in search results.",
+        "kind": "optional_enhancement",
+    },
+    "meta_description_missing": {
+        "name": "Missing Page Summary",
+        "what": "Some pages do not include a short summary intended for search result previews.",
+        "why": "A summary is not a direct ranking factor, but it can influence how clearly your page is presented and whether visitors choose to click.",
+        "action": "Write a brief, accurate summary for each important page describing what visitors will find there.",
+        "kind": "presentation",
+    },
+    "meta_description_duplicate": {
+        "name": "Repeated Page Summaries",
+        "what": "Multiple pages reuse the same search preview summary.",
+        "why": "Unique summaries help visitors tell similar pages apart in search results. Summaries influence presentation and clicks, not guaranteed rankings.",
+        "action": "Customize summaries for distinct pages so each highlights its own value.",
+        "kind": "presentation",
+    },
+    "meta_description_too_short": {
+        "name": "Very Short Page Summary",
+        "what": "Some page summaries are shorter than a typical search preview.",
+        "why": "A brief summary may not give visitors enough information to understand the page before clicking.",
+        "action": "Add a bit more helpful context to short summaries on important pages.",
+        "kind": "presentation",
+    },
+    "meta_description_too_long": {
+        "name": "Long Page Summary",
+        "what": "Some page summaries are longer than what search engines typically display.",
+        "why": "Excess text may be shortened in search results, cutting off the key point of the message.",
+        "action": "Shorten lengthy summaries so the main takeaway stays visible.",
+        "kind": "presentation",
+    },
+    "meta_description_length": {
+        "name": "Page Summary Length Opportunity",
+        "what": "Some page summaries are shorter or longer than typical search preview lengths.",
+        "why": "Well-sized summaries tend to read more clearly when displayed in search results.",
+        "action": "Review summary length on key pages to keep messages clear and concise.",
+        "kind": "presentation",
+    },
+    "h1_missing": {
+        "name": "Missing Main Page Heading",
+        "what": "Some pages do not have a clear main heading at the top of the content.",
+        "why": "Search engines can often still understand a page without one, but a clear main heading helps visitors immediately see what the page is about.",
+        "action": "Add one clear main heading that reflects the purpose of each affected page.",
+        "kind": "presentation",
+    },
+    "h1_multiple": {
+        "name": "Multiple Main Headings",
+        "what": "Some pages contain more than one primary heading.",
+        "why": "This does not break the page, though using a single main heading usually makes the structure clearer for readers.",
+        "action": "Keep one main heading for the page topic and make secondary titles subheadings.",
+        "kind": "presentation",
+    },
+    "h1_duplicate": {
+        "name": "Repeated Main Headings",
+        "what": "Different pages use the exact same main heading.",
+        "why": "Distinct headings help visitors and search engines tell pages apart more easily.",
+        "action": "Tailor main headings so each page clearly identifies its own subject.",
+        "kind": "presentation",
+    },
+    "h2_missing": {
+        "name": "No Section Subheadings Found",
+        "what": "Some longer pages do not include secondary section headings.",
+        "why": "A missing subheading is not automatically an SEO error, but breaking longer text into clear sections makes it much easier for visitors to scan.",
+        "action": "Optionally add clear section headings to longer pages to improve readability.",
+        "kind": "optional_enhancement",
+    },
+    "heading_hierarchy_skipped": {
+        "name": "Inconsistent Heading Order",
+        "what": "Headings on some pages jump over levels (for example, from a main title straight to a small subheading).",
+        "why": "Consistent heading order helps visitors and screen readers follow the structure of the page more easily.",
+        "action": "Adjust heading levels so sections step down in a clear, logical order.",
+        "kind": "presentation",
+    },
+    "empty_heading": {
+        "name": "Blank Heading Found",
+        "what": "Some pages contain a heading element with no visible text.",
+        "why": "Empty headings add clutter to the page structure for assistive tools and visitors.",
+        "action": "Remove blank headings or fill them with meaningful text.",
+        "kind": "presentation",
+    },
+    "thin_content": {
+        "name": "Limited Written Content",
+        "what": "Some pages contain very little readable text.",
+        "why": "Short pages do not automatically receive a penalty, but pages with very little information may not answer visitors' questions well.",
+        "action": "Review whether affected pages would benefit from clearer, more helpful information.",
+        "kind": "presentation",
+    },
+    "low_text_ratio": {
+        "name": "Low Amount of Visible Text",
+        "what": "On some pages, there is very little readable text compared to the overall size of the page.",
+        "why": "This is an informational signal rather than an error, especially on visual or interactive pages. Where text is sparse, adding clear copy can help visitors.",
+        "action": "Confirm whether affected pages need more descriptive text for visitors.",
+        "kind": "optional_enhancement",
+    },
+    "broken_internal_link": {
+        "name": "Broken Link Inside the Website",
+        "what": "A link on one of your pages points to another page on the site that failed to load.",
+        "why": "Broken links create dead ends for visitors and cause search engines to spend time visiting unavailable addresses.",
+        "action": "Update or remove the broken link so visitors are taken to a working page.",
+        "kind": "confirmed_issue",
+    },
+    "http_error_status": {
+        "name": "Page Failed to Load",
+        "what": "Some website addresses returned an error or could not be reached during the audit.",
+        "why": "Unavailable pages frustrate visitors and cannot be displayed properly in search results.",
+        "action": "Restore the page, redirect it to the right replacement, or remove links pointing to it.",
+        "kind": "confirmed_issue",
+    },
+    "soft_404": {
+        "name": "Missing Page Appearing as Active",
+        "what": "A page looks like a 'not found' message to visitors even though the website reports it as loading normally.",
+        "why": "Visitors and search engines can become confused when a missing page still appears valid.",
+        "action": "Ensure missing pages return a proper 'not found' response or redirect to a relevant live page.",
+        "kind": "confirmed_issue",
+    },
+    "internal_link_to_redirect": {
+        "name": "Link Detours Through a Redirect",
+        "what": "Some links point to an old address that forwards visitors to a different final page.",
+        "why": "The page still loads, but removing unnecessary detours makes navigation slightly cleaner for visitors and search engines.",
+        "action": "Update links so they point directly to the final destination page.",
+        "kind": "presentation",
+    },
+    "redirect_chain": {
+        "name": "Multiple Forwarding Steps",
+        "what": "Some addresses forward visitors through more than one step before reaching the final page.",
+        "why": "Extra forwarding steps can slow down loading slightly and make links harder to maintain.",
+        "action": "Simplify forwarding rules so old addresses go straight to the final destination in one step.",
+        "kind": "presentation",
+    },
+    "temporary_redirect": {
+        "name": "Temporary Page Forwarding",
+        "what": "Some addresses use a temporary forwarding setting instead of a permanent one.",
+        "why": "If a page has moved permanently, a permanent forward gives search engines a clearer signal about the new address.",
+        "action": "Confirm whether the move is permanent; if so, switch the forward to a permanent setting.",
+        "kind": "optional_enhancement",
+    },
+    "orphan_page": {
+        "name": "Page Not Linked From Other Pages",
+        "what": "Some pages were discovered without normal navigation links pointing to them from the rest of the site.",
+        "why": "Pages that are not linked inside the site are harder for visitors and search engines to find.",
+        "action": "Add relevant links from menus or related pages if visitors should be able to find these pages.",
+        "kind": "presentation",
+    },
+    "deep_click_depth": {
+        "name": "Page Requires Many Clicks to Reach",
+        "what": "Some pages sit many clicks away from the homepage.",
+        "why": "Important pages buried deep in a site can be harder for visitors to discover.",
+        "action": "Consider linking key pages closer to main navigation or category pages.",
+        "kind": "optional_enhancement",
+    },
+    "empty_anchor_text": {
+        "name": "Link Without Descriptive Text",
+        "what": "Some links have no visible text explaining where they lead.",
+        "why": "Links without clear labels make navigation harder for visitors and people using assistive tools.",
+        "action": "Add short, meaningful wording describing the destination page.",
+        "kind": "presentation",
+    },
+    "generic_anchor_text": {
+        "name": "Vague Link Wording",
+        "what": "Some links use generic phrases such as 'click here' or 'read more'.",
+        "why": "Descriptive link wording helps visitors immediately know what they will see on the next page.",
+        "action": "Replace generic phrases with brief text naming the destination topic.",
+        "kind": "optional_enhancement",
+    },
+    "internal_link_nofollow": {
+        "name": "Internal Link Marked Not to Follow",
+        "what": "Some links to your own pages tell search engines not to follow them.",
+        "why": "Usually internal links should remain open to follow so search engines can navigate your site smoothly.",
+        "action": "Review whether those links intentionally restrict following and remove the restriction if not needed.",
+        "kind": "optional_enhancement",
+    },
+    "insecure_internal_link": {
+        "name": "Internal Link Using Unsecured Address",
+        "what": "Some links on a secure site still point to the unsecured version of an internal address.",
+        "why": "Pointing directly to the secure address avoids an extra forwarding step and keeps browsing consistent.",
+        "action": "Update those links to use the secure version of the address.",
+        "kind": "presentation",
+    },
+    "canonical_missing": {
+        "name": "Preferred Page Address Not Specified",
+        "what": "Some pages do not specify which version of their address is the preferred one.",
+        "why": "This is often harmless when a site has no duplicate addresses, but setting a preferred address helps avoid confusion if copies exist.",
+        "action": "Optionally define the preferred address for important pages.",
+        "kind": "optional_enhancement",
+    },
+    "canonical_multiple": {
+        "name": "Conflicting Preferred Addresses",
+        "what": "A page declares more than one preferred address at the same time.",
+        "why": "Mixed signals make it harder for search engines to know which page version should appear in search results.",
+        "action": "Keep only one clear preferred address per page.",
+        "kind": "confirmed_issue",
+    },
+    "canonical_invalid": {
+        "name": "Invalid Preferred Address",
+        "what": "The preferred address recorded on a page is malformed or unusable.",
+        "why": "Search engines may ignore an invalid preferred address and choose a different version than intended.",
+        "action": "Correct the preferred address so it points to a valid, complete page address.",
+        "kind": "confirmed_issue",
+    },
+    "canonical_relative": {
+        "name": "Incomplete Preferred Address",
+        "what": "A page lists only a partial address instead of the full web address as its preferred version.",
+        "why": "Using the complete address reduces ambiguity across different versions of your site.",
+        "action": "Update the preferred address to use the full, exact website address.",
+        "kind": "presentation",
+    },
+    "canonical_points_to_redirect": {
+        "name": "Preferred Address Forwards Elsewhere",
+        "what": "A page's preferred address points to an address that forwards visitors to another page.",
+        "why": "Search engines prefer the final destination directly rather than following a forwarding step.",
+        "action": "Update the preferred address so it points straight to the final working page.",
+        "kind": "presentation",
+    },
+    "canonical_points_to_error": {
+        "name": "Preferred Address Points to an Error Page",
+        "what": "A page's preferred address points to a page that failed to load.",
+        "why": "This sends a broken signal to search engines about which page should be featured.",
+        "action": "Update the preferred address to point to a live, working page.",
+        "kind": "confirmed_issue",
+    },
+    "canonical_points_to_homepage": {
+        "name": "Inner Page Points to Homepage as Preferred",
+        "what": "An interior page tells search engines that the homepage is the preferred version of itself.",
+        "why": "This can cause search engines to overlook the interior page instead of showing it for relevant searches.",
+        "action": "Confirm whether the interior page should stand on its own, and if so, set its preferred address to itself.",
+        "kind": "presentation",
+    },
+    "canonical_conflicting": {
+        "name": "Conflicting Preferred Address Signals",
+        "what": "A page sends conflicting signals about its preferred web address.",
+        "why": "Conflicting signals can cause search engines to choose an unintended version of the page.",
+        "action": "Align the preferred address settings so every page points consistently to one working address.",
+        "kind": "confirmed_issue",
+    },
+    "trailing_slash_inconsistent": {
+        "name": "Duplicate Address Format",
+        "what": "The same page responds at two versions of its address (one ending in a slash and one without).",
+        "why": "Having two separate live versions of the same page can create duplicate pages for search engines to sort through.",
+        "action": "Choose one preferred address format and consistently forward the other version to it.",
+        "kind": "presentation",
+    },
+    "noindex_directive": {
+        "name": "Page Set Not to Appear in Search",
+        "what": "Some pages include a setting telling search engines not to list them in search results.",
+        "why": "This is completely fine for private or utility pages, but it should be removed if the page is meant to attract visitors from search.",
+        "action": "Review the affected pages and confirm each one is intentionally hidden from search.",
+        "kind": "optional_enhancement",
+    },
+    "x_robots_noindex": {
+        "name": "Page Hidden From Search by Server Setting",
+        "what": "The website server instructs search engines not to list certain pages.",
+        "why": "This is expected for internal or test pages, but unintended restrictions will keep real pages out of search results.",
+        "action": "Verify whether each affected page should stay hidden from search results.",
+        "kind": "optional_enhancement",
+    },
+    "image_missing_alt": {
+        "name": "Images Missing Descriptions",
+        "what": "Some images do not include a short written description.",
+        "why": "Descriptions make your site more accessible to visitors using screen readers and help search engines understand what images show.",
+        "action": "Add brief, accurate descriptions to meaningful images across affected pages.",
+        "kind": "presentation",
+    },
+    "image_empty_alt": {
+        "name": "Images With Blank Descriptions",
+        "what": "Some images contain an empty description field.",
+        "why": "This is acceptable for purely decorative graphics, but meaningful photos or product images should be described.",
+        "action": "Confirm decorative images are intentional and describe any meaningful images.",
+        "kind": "optional_enhancement",
+    },
+    "image_missing_dimensions": {
+        "name": "Images Without Preset Size",
+        "what": "Some images do not reserve their display space before loading.",
+        "why": "When space is not reserved in advance, page content can shift around slightly as images finish loading.",
+        "action": "Optionally define display sizes for key images to keep pages steadier while loading.",
+        "kind": "optional_enhancement",
+    },
+    "image_oversized": {
+        "name": "Very Large Images",
+        "what": "Some images are displayed at very large dimensions.",
+        "why": "Unnecessarily large images can take longer to load, especially on mobile connections.",
+        "action": "Resize overly large images to fit the space where they are displayed.",
+        "kind": "presentation",
+    },
+    "insecure_image": {
+        "name": "Image Loaded Over Unsecured Connection",
+        "what": "A secure page includes an image loaded through an unsecured address.",
+        "why": "Mixing secure and unsecured items can cause browser trust warnings for visitors.",
+        "action": "Switch the image address to its secure version.",
+        "kind": "presentation",
+    },
+    "missing_favicon": {
+        "name": "Website Browser Icon Not Explicitly Listed",
+        "what": "Some pages do not explicitly declare a small website icon for browser tabs and bookmarks.",
+        "why": "A missing icon is not automatically a search ranking problem, though showing your logo icon improves brand polish in browsers and some search displays.",
+        "action": "Optionally ensure your website icon is consistently configured across all pages.",
+        "kind": "optional_enhancement",
+    },
+    "missing_manifest": {
+        "name": "Optional Mobile App File Missing",
+        "what": "Pages do not reference a web app manifest file used for mobile install features.",
+        "why": "This is not a universal SEO requirement and does not indicate a broken website. It is mainly useful if you want app-like mobile installation features.",
+        "action": "No action is required unless you plan to offer installable mobile app features.",
+        "kind": "optional_enhancement",
+    },
+    "mixed_content": {
+        "name": "Mixed Secure and Unsecured Items",
+        "what": "A secure page loads one or more resources over an unsecured connection.",
+        "why": "Modern browsers may warn visitors or block unsecured items, which can affect trust and page appearance.",
+        "action": "Update affected resource links so everything loads securely.",
+        "kind": "confirmed_issue",
+    },
+    "mixed_content_active": {
+        "name": "Unsecured Interactive Item on Secure Page",
+        "what": "A secure page loads interactive content or styling over an unsecured connection.",
+        "why": "Browsers frequently block these items, which can break page layout or features for visitors.",
+        "action": "Update these items to load over a secure connection.",
+        "kind": "confirmed_issue",
+    },
+    "mixed_content_passive": {
+        "name": "Unsecured Media Item on Secure Page",
+        "what": "A secure page loads media items over an unsecured connection.",
+        "why": "Browsers may warn visitors that the connection is not fully secure.",
+        "action": "Update affected media links to use secure addresses.",
+        "kind": "presentation",
+    },
+    "security_headers_missing": {
+        "name": "Optional Browser Security Settings Not Detected",
+        "what": "Standard extra browser security headers were not observed on some pages.",
+        "why": "These settings are good security best practices to protect visitors, but they are not direct Google ranking factors or SEO penalties.",
+        "action": "Have your website host or technical team review standard security headers during routine maintenance.",
+        "kind": "security_observation",
+    },
+    "open_graph_missing": {
+        "name": "Social Sharing Preview Details Missing",
+        "what": "Some pages do not provide dedicated preview details for social media sharing.",
+        "why": "When links are shared on platforms like Facebook or LinkedIn, previews may look less polished without them.",
+        "action": "Optionally add sharing titles, descriptions, and images for key marketing pages.",
+        "kind": "optional_enhancement",
+    },
+    "twitter_card_missing": {
+        "name": "X / Social Card Preview Details Missing",
+        "what": "Some pages do not provide dedicated card preview settings for sharing on X.",
+        "why": "Adding these details is optional and simply improves how shared links look on social platforms.",
+        "action": "Optionally configure social preview cards for pages shared frequently.",
+        "kind": "optional_enhancement",
+    },
+    "structured_data_missing": {
+        "name": "Enhanced Search Details Not Found",
+        "what": "Some pages do not include optional structured information for enhanced search displays.",
+        "why": "Missing structured details does not automatically lower rankings. Where relevant (such as products or articles), adding them may help pages qualify for enhanced search results.",
+        "action": "Optionally add relevant structured details to your most important product, article, or business pages.",
+        "kind": "optional_enhancement",
+    },
+    "json_ld_syntax_error": {
+        "name": "Malformed Enhanced Search Details",
+        "what": "Some pages contain structured information that could not be read properly.",
+        "why": "Search engines ignore unreadable details, so any enhanced search display intended for the page will not appear.",
+        "action": "Have your technical team correct the formatting of the affected structured details.",
+        "kind": "confirmed_issue",
+    },
+    "schema_missing_required": {
+        "name": "Incomplete Enhanced Search Details",
+        "what": "Existing structured details on some pages are missing key fields.",
+        "why": "Incomplete details may prevent search engines from showing enhanced search results for those pages.",
+        "action": "Add the missing key information for the affected pages.",
+        "kind": "presentation",
+    },
+    "schema_duplicate_entities": {
+        "name": "Repeated Structured Details",
+        "what": "Some pages declare more than one copy of the same structured detail.",
+        "why": "Duplicate entries can create ambiguity for search engines reading the page details.",
+        "action": "Consolidate repeated entries into one clean set per page.",
+        "kind": "presentation",
+    },
+    "hreflang_invalid": {
+        "name": "Invalid Language or Region Setting",
+        "what": "Some multilingual pages contain an unrecognized language or country label.",
+        "why": "Search engines may ignore unrecognized labels and show the wrong language version to visitors.",
+        "action": "Correct the language and region labels on affected pages.",
+        "kind": "confirmed_issue",
+    },
+    "hreflang_missing_x_default": {
+        "name": "Missing Default Language Page",
+        "what": "Multilingual pages do not define a fallback version for unmatched visitors.",
+        "why": "Adding a default page helps international visitors land on the most sensible version when their language is not listed.",
+        "action": "Optionally designate a default fallback page for international visitors.",
+        "kind": "optional_enhancement",
+    },
+    "hreflang_non_reciprocal": {
+        "name": "One-Way Language Link",
+        "what": "One language version of a page points to another, but the second page does not point back.",
+        "why": "Search engines may disregard language links that do not confirm each other in both directions.",
+        "action": "Ensure every language version links back to its matching counterparts.",
+        "kind": "presentation",
+    },
+    "hreflang_target_non_indexable": {
+        "name": "Language Link Points to Unavailable Page",
+        "what": "A language link points to a page that redirects, fails to load, or is hidden from search.",
+        "why": "International visitors may be sent to a page that cannot appear properly in search results.",
+        "action": "Update language links so they point only to live, searchable pages.",
+        "kind": "confirmed_issue",
+    },
+    "slow_response": {
+        "name": "Slow Page Response",
+        "what": "Some pages took longer than usual for the website server to respond.",
+        "why": "Slower responses can make browsing feel sluggish and encourage visitors to leave early.",
+        "action": "Ask your hosting provider or technical team to investigate slow-loading pages.",
+        "kind": "presentation",
+    },
+    "oversized_html": {
+        "name": "Very Heavy Page File",
+        "what": "Some pages download an unusually large amount of underlying page data.",
+        "why": "Heavier pages take longer to load and process, especially on mobile devices.",
+        "action": "Review heavy pages for unnecessary content or bloated templates.",
+        "kind": "optional_enhancement",
+    },
+    "charset_missing": {
+        "name": "Character Display Setting Missing",
+        "what": "Some pages do not specify how text characters should be interpreted.",
+        "why": "Without this setting, accented letters or symbols can occasionally display incorrectly in some browsers.",
+        "action": "Have your website team ensure standard text encoding is set on all pages.",
+        "kind": "presentation",
+    },
+    "viewport_missing": {
+        "name": "Mobile Screen Scaling Setting Missing",
+        "what": "Some pages do not specify how they should scale on phone and tablet screens.",
+        "why": "Pages without mobile scaling settings can appear zoomed out or difficult to read on phones.",
+        "action": "Configure mobile-friendly screen scaling across all affected pages.",
+        "kind": "confirmed_issue",
+    },
+    "language_missing": {
+        "name": "Page Language Not Declared",
+        "what": "Some pages do not state which language they are written in.",
+        "why": "Declaring the page language helps browsers, translation tools, and screen readers serve visitors better.",
+        "action": "Specify the primary language on each affected page.",
+        "kind": "optional_enhancement",
+    },
+    "url_too_long": {
+        "name": "Very Long Web Address",
+        "what": "Some page addresses are unusually long.",
+        "why": "Shorter, simpler web addresses are easier for visitors to read, copy, and share.",
+        "action": "Keep new page addresses concise and descriptive; avoid changing working addresses without redirects.",
+        "kind": "optional_enhancement",
+    },
+    "url_underscores": {
+        "name": "Web Address Uses Underscores",
+        "what": "Some page addresses separate words with underscores instead of hyphens.",
+        "why": "This is a minor readability observation. Hyphens are easier for people and search engines to read.",
+        "action": "Prefer hyphens for future page addresses; only rename existing pages if proper redirects are added.",
+        "kind": "optional_enhancement",
+    },
+    "url_uppercase": {
+        "name": "Web Address Contains Capital Letters",
+        "what": "Some page addresses include uppercase letters.",
+        "why": "Mixing uppercase and lowercase letters can occasionally create duplicate addresses on some web servers.",
+        "action": "Use lowercase letters consistently for new page addresses.",
+        "kind": "optional_enhancement",
+    },
+    # CMS & E-commerce (previously missing)
+    "cms_detected": {
+        "name": "Website Platform Identified",
+        "what": "The audit detected the website platform powering your pages (for example WordPress, Shopify, or WooCommerce).",
+        "why": "This is informational context that helps your developer apply platform-specific best practices.",
+        "action": "No action is required; use this information when choosing fixes or plugins.",
+        "kind": "optional_enhancement",
+    },
+    "category_canonical_missing": {
+        "name": "Category Page Missing Preferred Address",
+        "what": "Some category or collection pages do not specify a preferred web address (canonical tag).",
+        "why": "Without a preferred address, filtered or paginated versions of a category can compete with each other in search results.",
+        "action": "Ask your developer to add a clear self-referencing preferred address on main category pages.",
+        "kind": "confirmed_issue",
+    },
+    "faceted_navigation_unrestricted": {
+        "name": "Filter URLs Open to Search Engines",
+        "what": "Filtered or sorted storefront URLs appear to be indexable without canonical or noindex guidance.",
+        "why": "Many combinations of filters can create near-duplicate pages and waste search engine crawling effort.",
+        "action": "Have your developer point filtered URLs back to the main category page or mark non-essential filter combinations accordingly.",
+        "kind": "confirmed_issue",
+    },
+    "product_out_of_stock_indexable": {
+        "name": "Out-of-Stock Product Page Still Indexable",
+        "what": "A product page marked as out of stock is still open for search engines to index.",
+        "why": "Temporary outages are normal, but permanently discontinued items can disappoint shoppers if they keep appearing in search.",
+        "action": "Keep temporarily out-of-stock products live with clear restock messaging, or redirect permanently discontinued products to a relevant category.",
+        "kind": "optional_enhancement",
+    },
+    "product_schema_missing_offers": {
+        "name": "Product Listing Missing Price or Availability Details",
+        "what": "Product markup was found without structured offer details such as price or availability.",
+        "why": "Search engines may not display enhanced product snippets without accurate offer details.",
+        "action": "Ask your developer to include valid offer information (price, currency, availability) on active product pages.",
+        "kind": "confirmed_issue",
+    },
+    # Performance & Delivery
+    "response_uncompressed": {
+        "name": "Uncompressed Page Download",
+        "what": "Some larger pages are delivered without standard web compression (such as gzip or Brotli).",
+        "why": "Compressed pages download faster, especially for visitors on slower mobile connections.",
+        "action": "Enable gzip or Brotli compression on your web server or CDN.",
+        "kind": "confirmed_issue",
+    },
+    "missing_cache_control": {
+        "name": "Missing Browser Caching Instructions",
+        "what": "Some pages do not send caching instructions telling browsers or CDNs how long to reuse responses.",
+        "why": "Clear caching settings help repeat visitors load pages faster and reduce server load.",
+        "action": "Review caching headers with your hosting provider or developer.",
+        "kind": "optional_enhancement",
+    },
+    "excessive_scripts": {
+        "name": "Many Script Files Loaded",
+        "what": "Some pages load a high number of separate JavaScript files.",
+        "why": "Too many scripts can slow down page responsiveness, especially on mobile devices.",
+        "action": "Ask your developer to review whether unused scripts can be removed, deferred, or combined.",
+        "kind": "optional_enhancement",
+    },
+    "excessive_stylesheets": {
+        "name": "Many Stylesheet Files Loaded",
+        "what": "Some pages load a high number of separate CSS stylesheet files.",
+        "why": "Multiple stylesheet requests can delay the moment a page first becomes visible.",
+        "action": "Consider consolidating stylesheets where practical.",
+        "kind": "optional_enhancement",
+    },
+    # Sitemap & Hreflang
+    "sitemap_missing": {
+        "name": "XML Sitemap Not Found",
+        "what": "No XML sitemap file was found via robots.txt or at the standard /sitemap.xml location.",
+        "why": "A sitemap gives search engines a clean list of the pages you want discovered.",
+        "action": "Publish an XML sitemap and list it inside your robots.txt file.",
+        "kind": "optional_enhancement",
+    },
+    "sitemap_contains_noindex": {
+        "name": "Hidden Page Listed in Sitemap",
+        "what": "Your XML sitemap includes one or more pages marked as hidden from search engines (noindex).",
+        "why": "Listing a page in the sitemap while telling search engines not to index it sends mixed signals.",
+        "action": "Remove noindex pages from your XML sitemap, or remove the noindex instruction if the page should appear in search.",
+        "kind": "confirmed_issue",
+    },
+    "sitemap_contains_non_200": {
+        "name": "Redirect or Error Page Listed in Sitemap",
+        "what": "Your XML sitemap includes pages that redirect elsewhere or return an error.",
+        "why": "Sitemaps should list only live, final destination pages.",
+        "action": "Update the sitemap so it contains only working pages returning normal 200 OK status.",
+        "kind": "confirmed_issue",
+    },
+    "hreflang_missing_self_reference": {
+        "name": "Language Tag Missing Self-Link",
+        "what": "A multi-language page lists other language versions but omits a link pointing back to itself.",
+        "why": "Search engines recommend each language version list itself alongside its alternate versions.",
+        "action": "Ask your developer to include a self-referencing hreflang link on localized pages.",
+        "kind": "confirmed_issue",
+    },
+    # GEO / AI Search (Strictly Informational)
+    "llms_txt_missing": {
+        "name": "Optional llms.txt File Not Present",
+        "what": "No optional /llms.txt guidance file was found on the website.",
+        "why": "This is a new, optional convention for curating links for AI tools. Not having it does not hurt Google Search rankings.",
+        "action": "No action is required unless you choose to publish a curated /llms.txt guide for AI assistants.",
+        "kind": "optional_enhancement",
+    },
+    "llms_txt_format_note": {
+        "name": "Optional llms.txt Structure Note",
+        "what": "An /llms.txt file was found, but its Markdown formatting is missing a title heading or links.",
+        "why": "Clear Markdown headings and links make the optional file easier for AI tools to parse.",
+        "action": "If you maintain an /llms.txt file, add a '# Title' heading and links to key pages.",
+        "kind": "optional_enhancement",
+    },
+    "ai_crawlers_blocked_robots": {
+        "name": "AI Crawlers Explicitly Blocked",
+        "what": "Your robots.txt file explicitly blocks one or more AI crawler bots.",
+        "why": "Blocking AI bots is a valid privacy or content policy choice. This note simply documents your current setting.",
+        "action": "No change is required unless you intentionally want those AI crawlers to access your site.",
+        "kind": "optional_enhancement",
+    },
+    "js_rendering_dependent": {
+        "name": "Page Text May Require JavaScript",
+        "what": "The initial page download contained very little text alongside multiple scripts or a JavaScript-required message.",
+        "why": "Some search tools and AI fetchers do not run JavaScript, so important content may be harder for them to read.",
+        "action": "Verify key text is visible without JavaScript, or consider server-side rendering / pre-rendering.",
+        "kind": "optional_enhancement",
+    },
+    "og_url_differs_canonical": {
+        "name": "Social Share Address Differs From Preferred Address",
+        "what": "A page's social sharing address (Open Graph URL) points to a different web address than its preferred (canonical) address.",
+        "why": "Keeping both aligned avoids splitting social sharing and search signals across different addresses.",
+        "action": "Ask your developer to set the social sharing URL to match the page's canonical address.",
+        "kind": "confirmed_issue",
+    },
+    "sitemap_missing_indexable_page": {
+        "name": "Important Page Missing From Sitemap",
+        "what": "One or more public, searchable pages were found by crawling links but are missing from the XML sitemap.",
+        "why": "Including all important public pages in your sitemap helps search engines discover updates faster.",
+        "action": "Update your sitemap generator to include these live public pages.",
+        "kind": "confirmed_issue",
+    },
+    "pinch_zoom_disabled": {
+        "name": "Mobile Zoom Disabled",
+        "what": "Some pages prevent mobile visitors from zooming in with two fingers.",
+        "why": "Blocking zoom hurts readability and accessibility for visitors with low vision on phones.",
+        "action": "Ask your developer to remove zoom restrictions from the mobile viewport tag.",
+        "kind": "confirmed_issue",
+    },
+    "canonical_points_to_noindex": {
+        "name": "Preferred Address Points to Hidden Page",
+        "what": "A page declares a preferred (canonical) address that is itself marked hidden from search engines (noindex).",
+        "why": "This sends conflicting signals and can cause both pages to be left out of search results.",
+        "action": "Update the preferred address to point to a live, indexable page (or remove noindex from the target).",
+        "kind": "confirmed_issue",
+    },
+    "form_field_without_label": {
+        "name": "Form Field Missing Label",
+        "what": "One or more input fields, dropdowns, or text areas have no accessible label attached.",
+        "why": "Visitors using screen readers cannot tell what information to enter into the field.",
+        "action": "Ask your developer to connect a visible label (or aria-label) to every form field and re-check the form.",
+        "kind": "confirmed_issue",
+    },
+    "aria_reference_missing_id": {
+        "name": "Broken Accessibility Label Reference",
+        "what": "An accessibility attribute (ARIA reference) points to an element ID that does not exist on the page.",
+        "why": "Screen readers lose the intended description or control relationship when the referenced ID is missing.",
+        "action": "Ask your developer to fix or remove the broken aria-labelledby, aria-describedby, or aria-controls ID reference.",
+        "kind": "confirmed_issue",
+    },
+    "link_without_accessible_name": {
+        "name": "Empty or Unnamed Link",
+        "what": "One or more links contain no visible text, aria-label, title, or image description.",
+        "why": "Screen-reader users only hear a generic link announcement without knowing where the link goes.",
+        "action": "Add clear link text or an aria-label describing the destination.",
+        "kind": "confirmed_issue",
+    },
+    "broken_image": {
+        "name": "Broken Image",
+        "what": "One or more images failed to load (returned a 4xx or 5xx HTTP error).",
+        "why": "Missing images break visual quality, hurt user trust, and make content look unfinished.",
+        "action": "Fix the image file path, restore the missing file, or remove the broken image reference.",
+        "kind": "confirmed_issue",
+    },
+}
+
+
+def get_client_issue_knowledge(code: str, fallback_message: str = "") -> dict[str, str]:
+    """Retrieve plain-language, non-technical client explanations for a rule code."""
+    if code in ISSUE_CLIENT_KNOWLEDGE:
+        return ISSUE_CLIENT_KNOWLEDGE[code]
+    return {
+        "name": _clean_client_fallback_name(code),
+        "what": (
+            "An item requiring review was detected during the website audit."
+            if not fallback_message
+            else fallback_message
+        ),
+        "why": (
+            "Reviewing this item helps keep your website clear, reliable, and easy for "
+            "visitors to use."
+        ),
+        "action": "Have your website manager review the affected pages listed for this item.",
+        "kind": "presentation",
+    }
 
 
 # =============================================================================
@@ -384,7 +1126,8 @@ ISSUE_TECHNICAL_KNOWLEDGE: dict[str, dict[str, str]] = {
     "security_headers_missing": {
         "name": "Missing Security Headers",
         "impact": (
-            "Missing HSTS and framing headers exposes the website to clickjacking and protocol downgrade attacks."
+            "Missing HSTS and framing headers can weaken transport and clickjacking defenses. "
+            "These headers are security best practices, not direct Google ranking factors."
         ),
         "guidance": (
             "Configure Strict-Transport-Security, X-Content-Type-Options, and X-Frame-Options on your web server."
@@ -653,7 +1396,10 @@ ISSUE_TECHNICAL_KNOWLEDGE: dict[str, dict[str, str]] = {
     },
     "missing_manifest": {
         "name": "Missing Web App Manifest",
-        "impact": "Without a web app manifest (<link rel='manifest'>), progressive web app (PWA) features and rich mobile install prompts are unavailable.",
+        "impact": (
+            "Optional enhancement: a web app manifest (<link rel='manifest'>) enables PWA "
+            "installability features, but it is not a universal SEO requirement."
+        ),
         "guidance": "Provide a valid web manifest.json declaring site name, icons, and display modes.",
         "expected": "Web app manifest link in document <head>",
     },
@@ -735,6 +1481,160 @@ ISSUE_TECHNICAL_KNOWLEDGE: dict[str, dict[str, str]] = {
         "guidance": "Update all hreflang URLs to point directly to canonical, indexable 200 OK localized pages.",
         "expected": "All hreflang targets return 200 OK and are indexable",
     },
+    # CMS & E-commerce (previously missing)
+    "cms_detected": {
+        "name": "CMS / E-Commerce Platform Detected",
+        "impact": "Informational fingerprint identifying the underlying CMS or storefront platform for tailored technical SEO guidance.",
+        "guidance": "No remediation required. Use the detected platform context when configuring SEO plugins, templates, and caching.",
+        "expected": "Informational platform fingerprint",
+    },
+    "category_canonical_missing": {
+        "name": "Category Page Missing Canonical Tag",
+        "impact": "Un-canonicalized category/collection pages risk duplicate URL proliferation when sorted, filtered, or paginated.",
+        "guidance": "Emit an absolute self-referencing <link rel='canonical'> on primary category pages and point parameterized views to the base URL.",
+        "expected": "Valid absolute canonical tag on category/collection pages",
+    },
+    "faceted_navigation_unrestricted": {
+        "name": "Unrestricted Faceted Navigation URLs",
+        "impact": "Indexable multi-parameter filter/sort URLs can generate crawl traps, thin duplicates, and wasted crawl budget.",
+        "guidance": "Canonicalize filtered URLs to their parent category, apply noindex where appropriate, or block low-value parameters.",
+        "expected": "Faceted parameter URLs canonicalized, noindexed, or controlled",
+    },
+    "product_out_of_stock_indexable": {
+        "name": "Out-of-Stock Product Page Indexable",
+        "impact": "Out-of-stock product pages remain indexable; if permanently discontinued this degrades UX and wastes crawl budget.",
+        "guidance": "Keep temporarily out-of-stock pages live with clear restock status; 301-redirect or return 410 for permanently discontinued SKUs.",
+        "expected": "Clear lifecycle handling for OutOfStock Product entities",
+    },
+    "product_schema_missing_offers": {
+        "name": "Product Schema Missing Offers",
+        "impact": "Product JSON-LD without offers/price/availability disqualifies the page from Google Product rich result snippets.",
+        "guidance": "Add a valid 'offers' object containing price, priceCurrency, and availability matching visible page data.",
+        "expected": "Product schema contains valid 'offers' object",
+    },
+    # Performance & Delivery
+    "response_uncompressed": {
+        "name": "Uncompressed HTML Response (>10 KB)",
+        "impact": "Large HTML documents transferred without gzip, Brotli, or zstd compression increase TTFB/download latency and bandwidth usage.",
+        "guidance": "Enable gzip or Brotli (br) compression at the origin server, reverse proxy, or CDN for text/html responses.",
+        "expected": "Content-Encoding: gzip, br, zstd, or deflate",
+    },
+    "missing_cache_control": {
+        "name": "Missing Cache-Control / Expires Header",
+        "impact": "Without explicit cache directives, browsers and intermediaries cannot deterministically reuse responses.",
+        "guidance": "Configure appropriate Cache-Control headers (e.g., max-age / s-maxage / stale-while-revalidate) per page cacheability.",
+        "expected": "Explicit Cache-Control or Expires response header",
+    },
+    "excessive_scripts": {
+        "name": "High Script Resource Count (>=12)",
+        "impact": "Loading many separate script assets increases network contention and main-thread parsing/execution overhead.",
+        "guidance": "Audit third-party tags, remove unused scripts, defer non-critical JS, and bundle where appropriate.",
+        "expected": "Fewer than 12 external script resources per page",
+    },
+    "excessive_stylesheets": {
+        "name": "High Stylesheet Resource Count (>=8)",
+        "impact": "Numerous external stylesheets can delay First Contentful Paint due to render-blocking CSS requests.",
+        "guidance": "Consolidate CSS bundles, inline critical CSS, and defer non-critical stylesheets.",
+        "expected": "Fewer than 8 external stylesheet resources per page",
+    },
+    # Sitemap & Hreflang
+    "sitemap_missing": {
+        "name": "XML Sitemap Not Discovered",
+        "impact": "Search engines lose an explicit index of canonical URLs, which can slow discovery on large or deeply nested sites.",
+        "guidance": "Generate a valid XML sitemap listing only canonical 200 OK indexable URLs and declare it via Sitemap: in robots.txt.",
+        "expected": "Accessible XML sitemap declared in robots.txt or /sitemap.xml",
+    },
+    "sitemap_contains_noindex": {
+        "name": "Sitemap Contains Noindex URL",
+        "impact": "Including noindex URLs in an XML sitemap creates contradictory crawl and indexation signals.",
+        "guidance": "Remove noindex URLs from sitemap generation or remove the noindex directive if the URL should be indexed.",
+        "expected": "All sitemap URLs are indexable (no meta robots or X-Robots-Tag noindex)",
+    },
+    "sitemap_contains_non_200": {
+        "name": "Sitemap Contains Non-200 URL",
+        "impact": "Redirecting (3xx) or failing (4xx/5xx) URLs in XML sitemaps waste crawl budget and weaken sitemap hygiene.",
+        "guidance": "Ensure XML sitemaps contain strictly final canonical URLs returning HTTP 200 OK.",
+        "expected": "All sitemap URLs return HTTP 200 OK directly",
+    },
+    "hreflang_missing_self_reference": {
+        "name": "Hreflang Missing Self-Reference",
+        "impact": "Google recommends every page in an hreflang cluster include a self-referencing alternate tag matching its canonical URL.",
+        "guidance": "Add a <link rel='alternate' hreflang='<lang>' href='<self-canonical>'> entry on each localized page.",
+        "expected": "Self-referencing hreflang tag present on all localized pages",
+    },
+    # GEO / AI Search (Informational Only)
+    "llms_txt_missing": {
+        "name": "Optional /llms.txt Not Found",
+        "impact": "Informational only. /llms.txt is an emerging optional convention and does not affect Google Search rankings.",
+        "guidance": "Optionally publish a concise Markdown /llms.txt listing authoritative documentation and key pages.",
+        "expected": "Optional /llms.txt (not required for SEO)",
+    },
+    "llms_txt_format_note": {
+        "name": "Optional /llms.txt Format Note",
+        "impact": "Informational only. Adding a top-level '# Title' heading and Markdown links improves readability for LLM parsers.",
+        "guidance": "Structure /llms.txt with an H1 heading, short summary, and categorized Markdown links.",
+        "expected": "Valid Markdown H1 and links if /llms.txt is used",
+    },
+    "ai_crawlers_blocked_robots": {
+        "name": "AI Crawlers Explicitly Blocked in robots.txt",
+        "impact": "Informational governance note. Explicitly blocking AI user-agents restricts access for those crawlers by site policy.",
+        "guidance": "Review robots.txt rules against your intended AI visibility policy; no change is required if blocking is intentional.",
+        "expected": "Intentional robots.txt policy for AI user-agents",
+    },
+    "js_rendering_dependent": {
+        "name": "Content May Depend on JavaScript Rendering",
+        "impact": "Pages with minimal static HTML text may be partially invisible to non-JS crawlers and AI fetchers.",
+        "guidance": "Verify rendered content with SSR/SSG/pre-rendering or enable local headless browser rendering during QA.",
+        "expected": "Primary content accessible in static HTML response",
+    },
+    "og_url_differs_canonical": {
+        "name": "og:url Differs From Canonical URL",
+        "impact": "Mismatched og:url and rel=canonical values split Open Graph share signals from search canonicalization.",
+        "guidance": "Update <meta property='og:url'> to match the page's exact canonical URL.",
+        "expected": "og:url equals rel=canonical",
+    },
+    "sitemap_missing_indexable_page": {
+        "name": "Indexable Page Missing From XML Sitemap",
+        "impact": "Crawled canonical 200 OK pages omitted from the sitemap rely solely on link discovery.",
+        "guidance": "Add canonical indexable 200 OK pages to your XML sitemap generation pipeline.",
+        "expected": "All primary indexable pages included in sitemap.xml",
+    },
+    "pinch_zoom_disabled": {
+        "name": "Pinch-to-Zoom Disabled in Viewport",
+        "impact": "Setting user-scalable=no or maximum-scale=1 prevents users from zooming on mobile, failing WCAG 2.1 resize criteria.",
+        "guidance": "Use <meta name='viewport' content='width=device-width, initial-scale=1'> without zoom restrictions.",
+        "expected": "Mobile viewport allows user scaling/zooming",
+    },
+    "canonical_points_to_noindex": {
+        "name": "Canonical Points to Noindex Page",
+        "impact": "Canonicalizing to a noindexed URL sends contradictory signals and risks dropping the source page from search indexing.",
+        "guidance": "Point rel='canonical' exclusively to an indexable, canonical 200 OK URL.",
+        "expected": "Canonical target is indexable (no noindex directive)",
+    },
+    "form_field_without_label": {
+        "name": "Form Field Without Accessible Label",
+        "impact": "Unlabeled form inputs violate WCAG 4.1.2 / 1.3.1, preventing assistive technologies from identifying field purpose.",
+        "guidance": "Associate a <label for='id'> element with every input/select/textarea, or provide a descriptive aria-label/aria-labelledby.",
+        "expected": "Every visible form control has an accessible name",
+    },
+    "aria_reference_missing_id": {
+        "name": "ARIA Reference Points to Missing ID",
+        "impact": "Broken aria-labelledby/aria-describedby/aria-controls ID references cause missing accessible names or broken relationships (WCAG 4.1.2).",
+        "guidance": "Ensure every referenced ID exists on the same page, or update/remove the stale ARIA reference.",
+        "expected": "All ARIA ID references resolve to existing element IDs",
+    },
+    "link_without_accessible_name": {
+        "name": "Link Without Accessible Name",
+        "impact": "Hyperlinks lacking text, aria-label, title, or descriptive image alt violate WCAG 2.4.4 / 4.1.2.",
+        "guidance": "Add visible descriptive text, aria-label, or non-empty alt text on wrapped images.",
+        "expected": "All <a> links expose an accessible name",
+    },
+    "broken_image": {
+        "name": "Broken Image Resource (4xx/5xx)",
+        "impact": "Verified broken image URLs fail to render for users and degrade page quality and trust.",
+        "guidance": "Verify the image URL path, restore the missing asset on the server/CDN, or remove the broken <img> tag.",
+        "expected": "All referenced image URLs return HTTP 200 OK",
+    },
 }
 
 
@@ -792,8 +1692,28 @@ def extract_evidence(details: dict[str, Any]) -> tuple[str, str, str]:
 
     # Canonical URLs
     if "canonical_url" in details:
-        measured = str(details["canonical_url"])
-        expected = "Valid 200 OK canonical URL"
+        c_url = str(details["canonical_url"])
+        redirect_status = details.get("redirect_status")
+        final_status = details.get("final_status")
+        target_status = details.get("target_status")
+        if redirect_status is not None:
+            if final_status is not None:
+                measured = f"HTTP {redirect_status} -> HTTP {final_status}"
+            else:
+                measured = f"HTTP {redirect_status} redirect"
+            expected = "Direct 200 OK canonical URL (no redirect)"
+        elif isinstance(target_status, int) and 300 <= target_status < 400:
+            if final_status is not None:
+                measured = f"HTTP {target_status} -> HTTP {final_status}"
+            else:
+                measured = f"HTTP {target_status} redirect"
+            expected = "Direct 200 OK canonical URL (no redirect)"
+        elif target_status is not None:
+            measured = f"Target HTTP {target_status}"
+            expected = "Direct 200 OK canonical URL"
+        else:
+            measured = c_url
+            expected = "Direct 200 OK canonical URL"
 
     # Images
     if "missing_alt_count" in details:
@@ -821,12 +1741,20 @@ def extract_evidence(details: dict[str, Any]) -> tuple[str, str, str]:
 
     # Additional context
     context_parts: list[str] = []
+    if "canonical_url" in details and details["canonical_url"]:
+        context_parts.append(f"Canonical: {details['canonical_url']}")
+    if details.get("redirect_status") is not None:
+        redir_note = f"Initial response: HTTP {details['redirect_status']}"
+        if details.get("final_status") is not None:
+            redir_note += f" (final: HTTP {details['final_status']})"
+        context_parts.append(redir_note)
     if "target_url" in details:
         context_parts.append(f"Target: {details['target_url']}")
-    if "final_url" in details:
+    if "final_url" in details and details["final_url"]:
         context_parts.append(f"Final destination: {details['final_url']}")
-    if "error" in details and details["error"]:
-        context_parts.append(f"Error: {details['error']}")
+    err_val = details.get("error") or details.get("target_error")
+    if err_val:
+        context_parts.append(f"Error: {err_val}")
     if "anchor_text" in details and details["anchor_text"]:
         context_parts.append(f"Anchor: '{details['anchor_text']}'")
 

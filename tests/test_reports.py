@@ -108,7 +108,7 @@ def _make_page_record(
     audit_run_id: str,
     url: str,
     *,
-    status_code: int = 200,
+    status_code: int | None = 200,
     final_url: str | None = None,
     response_time_ms: float = 100.0,
     content_type: str = "text/html",
@@ -120,6 +120,7 @@ def _make_page_record(
     redirect_count: int = 0,
     redirect_history: list[dict[str, Any]] | None = None,
     error: str | None = None,
+    error_type: str | None = None,
 ) -> PageRecord:
     return PageRecord(
         audit_run_id=audit_run_id,
@@ -136,6 +137,7 @@ def _make_page_record(
         redirect_count=redirect_count,
         redirect_history=redirect_history or [],
         error=error,
+        error_type=error_type,
     )
 
 
@@ -1346,5 +1348,334 @@ def test_reports_include_structured_data_and_international_categories(
     assert dev_path.stat().st_size > 1000
     assert res_client.pdf_path == str(client_path)
     assert res_dev.pdf_path == str(dev_path)
+
+
+def test_report_page_status_buckets_are_disjoint_and_exhaustive(
+    db: DatabaseManager, sample_project: str
+) -> None:
+    """Status buckets separate success, redirect, error, and robots-blocked."""
+    run = _create_audit_run(
+        db,
+        sample_project,
+        seed_url="https://buckets.example.com/",
+    )
+    page_repo = PageRepository(db)
+
+    page_repo.insert_page(_make_page_record(run.id, "https://buckets.example.com/"))
+    page_repo.insert_page(
+        _make_page_record(
+            run.id,
+            "https://buckets.example.com/old",
+            final_url="https://buckets.example.com/new",
+            status_code=200,
+            success=True,
+            is_redirect=True,
+            redirect_count=1,
+            redirect_history=[
+                {
+                    "url": "https://buckets.example.com/old",
+                    "status_code": 301,
+                    "target_url": "https://buckets.example.com/new",
+                }
+            ],
+        )
+    )
+    page_repo.insert_page(
+        _make_page_record(
+            run.id,
+            "https://buckets.example.com/missing",
+            status_code=404,
+            success=False,
+            error="HTTP 404: Not Found",
+        )
+    )
+    page_repo.insert_page(
+        _make_page_record(
+            run.id,
+            "https://buckets.example.com/offline",
+            status_code=None,
+            is_html=False,
+            success=False,
+            error="Connection timed out",
+            error_type="NetworkError",
+        )
+    )
+    page_repo.insert_page(
+        _make_page_record(
+            run.id,
+            "https://buckets.example.com/blocked",
+            status_code=None,
+            is_html=False,
+            success=False,
+            error="Blocked by robots.txt",
+            error_type="RobotsDisallowed",
+        )
+    )
+
+    data = ReportDataLoader.load(db, run.id)
+
+    assert data.total_pages_crawled == 5
+    assert data.successful_pages_count == 1
+    assert data.redirect_pages_count == 1
+    assert data.error_pages_count == 2
+    assert data.blocked_pages_count == 1
+    assert (
+        data.successful_pages_count
+        + data.redirect_pages_count
+        + data.error_pages_count
+        + data.blocked_pages_count
+        == data.total_pages_crawled
+    )
+
+
+def test_developer_report_appendix_a_and_c_robots_blocked(
+    db: DatabaseManager, sample_project: str
+) -> None:
+    """Appendix A must label RobotsDisallowed as ROBOTS BLOCKED (not ERR),
+    and Appendix C must not list robots-blocked targets as broken internal links.
+    """
+    from engine.reports.developer_report import DeveloperReportGenerator
+
+    run = _create_audit_run(db, sample_project, seed_url="https://robots-app.example.com/")
+    page_repo = PageRepository(db)
+    link_repo = LinkRepository(db)
+
+    home = page_repo.insert_page(
+        _make_page_record(run.id, "https://robots-app.example.com/", status_code=200)
+    )
+    blocked = page_repo.insert_page(
+        _make_page_record(
+            run.id,
+            "https://robots-app.example.com/private/",
+            status_code=None,
+            is_html=False,
+            success=False,
+            error="Disallowed by robots.txt",
+            error_type="RobotsDisallowed",
+        )
+    )
+    broken = page_repo.insert_page(
+        _make_page_record(
+            run.id,
+            "https://robots-app.example.com/missing/",
+            status_code=404,
+            success=False,
+            error="HTTP 404 Not Found",
+        )
+    )
+    link_repo.insert_link(
+        LinkRecord(
+            audit_run_id=run.id,
+            source_page_id=home.id,
+            target_page_id=blocked.id,
+            url=blocked.url,
+            raw_href="/private/",
+            is_internal=True,
+            anchor_text="Private",
+        )
+    )
+    link_repo.insert_link(
+        LinkRecord(
+            audit_run_id=run.id,
+            source_page_id=home.id,
+            target_page_id=broken.id,
+            url=broken.url,
+            raw_href="/missing/",
+            is_internal=True,
+            anchor_text="Missing",
+        )
+    )
+
+    data = ReportDataLoader.load(db, run.id)
+    gen = DeveloperReportGenerator(data)
+    appendices = gen._build_technical_appendices()
+
+    # Collect text rendered into Table cells across all appendices
+    def _collect_text(obj: object) -> list[str]:
+        out: list[str] = []
+        if hasattr(obj, "text") and isinstance(obj.text, str):
+            out.append(obj.text)
+        if hasattr(obj, "_cellvalues"):
+            for row in obj._cellvalues:
+                for cell in row:
+                    out.extend(_collect_text(cell))
+        return out
+
+    all_text = "\n".join(t for f in appendices for t in _collect_text(f))
+    assert "ROBOTS BLOCKED" in all_text
+    assert "HTTP 404" in all_text
+    # Ensure the robots-blocked URL is not listed inside Appendix C broken links
+    app_c_idx = next(
+        i for i, f in enumerate(appendices) if "Appendix C" in str(getattr(f, "text", ""))
+    )
+    broken_table_text = "\n".join(_collect_text(appendices[app_c_idx + 1]))
+    assert "/missing/" in broken_table_text
+    assert "/private/" not in broken_table_text
+
+
+def test_extract_evidence_canonical_redirect_distinguishes_hops() -> None:
+    """Canonical redirect evidence must distinguish initial 3xx from final 200 OK."""
+    from engine.reports.knowledge_base import extract_evidence
+
+    measured, expected, context = extract_evidence(
+        {
+            "canonical_url": "https://example.com/blog",
+            "target_status": 301,
+            "redirect_status": 301,
+            "final_status": 200,
+            "final_url": "https://example.com/blog/",
+        }
+    )
+    assert "301" in measured
+    assert "200" in measured
+    assert "no redirect" in expected.lower()
+    assert "Initial response: HTTP 301" in context
+    assert "final: HTTP 200" in context
+    assert "https://example.com/blog/" in context
+
+
+def test_developer_report_aggregates_sitewide_info_findings(
+    db: DatabaseManager, sample_project: str
+) -> None:
+    """Repetitive INFO findings (>= 10 pages) are aggregated into a concise summary."""
+    from engine.reports.developer_report import DeveloperReportGenerator
+
+    run = _create_audit_run(db, sample_project, seed_url="https://info-agg.example.com/")
+    page_repo = PageRepository(db)
+    issue_repo = IssueRepository(db)
+
+    issues: list[IssueRecord] = []
+    for idx in range(12):
+        page = page_repo.insert_page(
+            _make_page_record(run.id, f"https://info-agg.example.com/p{idx}", status_code=200)
+        )
+        issues.append(
+            IssueRecord(
+                audit_run_id=run.id,
+                page_id=page.id,
+                code="missing_manifest",
+                category="images",
+                severity="info",
+                message="Missing web app manifest",
+                details={"url": page.url},
+            )
+        )
+    issue_repo.create_issues_bulk(issues)
+
+    data = ReportDataLoader.load(db, run.id)
+    assert data.info_issues_count == 12
+    # INFO findings do not reduce Health Score
+    assert data.health_score == 100
+
+    gen = DeveloperReportGenerator(data)
+    findings_flowables = gen._build_detailed_findings()
+
+    def _collect_text(obj: object) -> list[str]:
+        out: list[str] = []
+        if hasattr(obj, "text") and isinstance(obj.text, str):
+            out.append(obj.text)
+        if hasattr(obj, "_content") and isinstance(obj._content, list):
+            for child in obj._content:
+                out.extend(_collect_text(child))
+        return out
+
+    rendered = "\n".join(t for f in findings_flowables for t in _collect_text(f))
+    assert "Site-wide informational finding:" in rendered
+    assert "<b>12</b> page(s)" in rendered
+
+
+def test_client_report_plain_language_and_sections(
+    db: DatabaseManager, sample_project: str
+) -> None:
+    """Client Report must use plain language, avoid jargon/exaggerated claims,
+    and include What Is Working Well, Scope & Limitations, and Priority 1/2/3.
+    """
+    run = _create_audit_run(db, sample_project, seed_url="https://client-quality.example.com/")
+    page_repo = PageRepository(db)
+    issue_repo = IssueRepository(db)
+
+    p1 = page_repo.insert_page(
+        _make_page_record(run.id, "https://client-quality.example.com/", status_code=200)
+    )
+    p2 = page_repo.insert_page(
+        _make_page_record(run.id, "https://client-quality.example.com/about", status_code=200)
+    )
+    issue_repo.create_issues_bulk(
+        [
+            IssueRecord(
+                audit_run_id=run.id,
+                page_id=p1.id,
+                code="title_duplicate",
+                category="content",
+                severity="warning",
+                message="Duplicate title",
+                details={"url": p1.url},
+            ),
+            IssueRecord(
+                audit_run_id=run.id,
+                page_id=p2.id,
+                code="security_headers_missing",
+                category="security",
+                severity="info",
+                message="Missing headers",
+                details={"url": p2.url},
+            ),
+            IssueRecord(
+                audit_run_id=run.id,
+                page_id=p2.id,
+                code="missing_manifest",
+                category="images",
+                severity="info",
+                message="Missing manifest",
+                details={"url": p2.url},
+            ),
+            IssueRecord(
+                audit_run_id=run.id,
+                page_id=p1.id,
+                code="structured_data_missing",
+                category="structured_data",
+                severity="info",
+                message="Missing structured data",
+                details={"url": p1.url},
+            ),
+        ]
+    )
+
+    data = ReportDataLoader.load(db, run.id)
+    text = _extract_all_text(ClientReportGenerator(data).build_flowables())
+
+    assert "What Is Working Well" in text
+    assert "Report Scope &amp; Limitations" in text or "Report Scope & Limitations" in text
+    assert "Priority 1" in text
+    assert "Priority 2" in text
+    assert "Priority 3" in text
+
+    # No jargon or exaggerated ranking claims in client-facing text
+    lower_text = text.lower()
+    for forbidden in (
+        "keyword cannibalization",
+        "ranking equity",
+        "json-ld",
+        "microdata",
+        "hsts",
+        "monthly technical audits",
+    ):
+        assert forbidden not in lower_text, f"Found forbidden jargon in Client Report: {forbidden}"
+
+
+def test_developer_report_includes_methodology_and_validation_sections(
+    db: DatabaseManager, sample_project: str
+) -> None:
+    """Developer Report must preserve technical detail and document methodology/validation."""
+    from engine.reports.developer_report import DeveloperReportGenerator
+
+    run, _, _ = _seed_audit_with_findings(db, sample_project)
+    data = ReportDataLoader.load(db, run.id)
+    text = _extract_all_text(DeveloperReportGenerator(data).build_flowables())
+
+    assert "Health Score Methodology" in text
+    assert "Validation, Manual Verification &amp; Limitations" in text or (
+        "Validation, Manual Verification & Limitations" in text
+    )
 
 
