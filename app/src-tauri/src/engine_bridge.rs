@@ -1421,6 +1421,302 @@ pub async fn export_comparison(
         .await
 }
 
+// ---------------------------------------------------------------------------
+// Intelligence Suite IPC Commands (Phases 06-14)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn discover_keywords(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    audit_run_id: String,
+    seed_keywords: Option<Vec<String>>,
+    country: Option<String>,
+    language: Option<String>,
+    max_keywords: Option<u32>,
+    persist: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let id = audit_run_id.trim();
+    if id.is_empty() {
+        return Err("MISSING_FIELD: audit_run_id cannot be empty".to_string());
+    }
+    let mut payload = serde_json::Map::new();
+    payload.insert("audit_run_id".to_string(), serde_json::json!(id));
+    if let Some(seeds) = seed_keywords {
+        payload.insert("seed_keywords".to_string(), serde_json::json!(seeds));
+    }
+    if let Some(cc) = country {
+        let t = cc.trim();
+        if !t.is_empty() {
+            payload.insert("country".to_string(), serde_json::json!(t));
+        }
+    }
+    if let Some(lc) = language {
+        let t = lc.trim();
+        if !t.is_empty() {
+            payload.insert("language".to_string(), serde_json::json!(t));
+        }
+    }
+    if let Some(mk) = max_keywords {
+        payload.insert("max_keywords".to_string(), serde_json::json!(mk));
+    }
+    if let Some(p) = persist {
+        payload.insert("persist".to_string(), serde_json::json!(p));
+    }
+    state.send_command_async("discover_keywords", payload, Duration::from_secs(60)).await
+}
+
+#[tauri::command]
+pub async fn list_keywords(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    audit_run_id: String,
+    search: Option<String>,
+    intent: Option<String>,
+    origin: Option<String>,
+    cluster: Option<String>,
+    cannibalized_only: Option<bool>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    let id = audit_run_id.trim();
+    if id.is_empty() {
+        return Err("MISSING_FIELD: audit_run_id cannot be empty".to_string());
+    }
+    let mut payload = serde_json::Map::new();
+    payload.insert("audit_run_id".to_string(), serde_json::json!(id));
+    if let Some(s) = search {
+        payload.insert("search".to_string(), serde_json::json!(s));
+    }
+    if let Some(i) = intent {
+        payload.insert("intent".to_string(), serde_json::json!(i));
+    }
+    if let Some(o) = origin {
+        payload.insert("origin".to_string(), serde_json::json!(o));
+    }
+    if let Some(c) = cluster {
+        payload.insert("cluster".to_string(), serde_json::json!(c));
+    }
+    if let Some(co) = cannibalized_only {
+        payload.insert("cannibalized_only".to_string(), serde_json::json!(co));
+    }
+    if let Some(l) = limit {
+        payload.insert("limit".to_string(), serde_json::json!(l));
+    }
+    if let Some(off) = offset {
+        payload.insert("offset".to_string(), serde_json::json!(off));
+    }
+    state.send_command_async("list_keywords", payload, Duration::from_secs(30)).await
+}
+
+#[tauri::command]
+pub async fn export_keywords(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    audit_run_id: String,
+    format: String,
+    output_path: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let id = audit_run_id.trim();
+    if id.is_empty() {
+        return Err("MISSING_FIELD: audit_run_id cannot be empty".to_string());
+    }
+    let fmt = format.trim().to_lowercase();
+    if fmt != "csv" && fmt != "json" && fmt != "xlsx" {
+        return Err("INVALID_PARAMETER: format must be csv, json, or xlsx".to_string());
+    }
+    let mut payload = serde_json::Map::new();
+    payload.insert("audit_run_id".to_string(), serde_json::json!(id));
+    payload.insert("format".to_string(), serde_json::json!(fmt));
+    if let Some(op) = output_path {
+        if !op.trim().is_empty() {
+            payload.insert("output_path".to_string(), serde_json::json!(op.trim()));
+        }
+    }
+    state.send_command_async("export_keywords", payload, Duration::from_secs(45)).await
+}
+
+#[tauri::command]
+pub async fn import_keyword_metrics(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    audit_run_id: String,
+    records: Vec<serde_json::Value>,
+    source: Option<String>,
+    country: Option<String>,
+    language: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("audit_run_id".to_string(), serde_json::json!(audit_run_id.trim()));
+    payload.insert("records".to_string(), serde_json::json!(records));
+    if let Some(s) = source {
+        payload.insert("source".to_string(), serde_json::json!(s));
+    }
+    if let Some(c) = country {
+        payload.insert("country".to_string(), serde_json::json!(c));
+    }
+    if let Some(l) = language {
+        payload.insert("language".to_string(), serde_json::json!(l));
+    }
+    state.send_command_async("import_keyword_metrics", payload, Duration::from_secs(30)).await
+}
+
+#[tauri::command]
+pub async fn import_serp_snapshots(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    project_id: String,
+    snapshots: Vec<serde_json::Value>,
+    audit_run_id: Option<String>,
+    source: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("project_id".to_string(), serde_json::json!(project_id.trim()));
+    payload.insert("snapshots".to_string(), serde_json::json!(snapshots));
+    if let Some(aid) = audit_run_id {
+        payload.insert("audit_run_id".to_string(), serde_json::json!(aid));
+    }
+    if let Some(s) = source {
+        payload.insert("source".to_string(), serde_json::json!(s));
+    }
+    state.send_command_async("import_serp_snapshots", payload, Duration::from_secs(30)).await
+}
+
+#[tauri::command]
+pub async fn analyze_serp(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    project_id: String,
+    target_domain: String,
+    keyword: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("project_id".to_string(), serde_json::json!(project_id.trim()));
+    payload.insert("target_domain".to_string(), serde_json::json!(target_domain.trim()));
+    if let Some(kw) = keyword {
+        if !kw.trim().is_empty() {
+            payload.insert("keyword".to_string(), serde_json::json!(kw.trim()));
+        }
+    }
+    state.send_command_async("analyze_serp", payload, Duration::from_secs(30)).await
+}
+
+#[tauri::command]
+pub async fn compute_organic_visibility(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    audit_run_id: String,
+    target_domain: String,
+) -> Result<serde_json::Value, String> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("audit_run_id".to_string(), serde_json::json!(audit_run_id.trim()));
+    payload.insert("target_domain".to_string(), serde_json::json!(target_domain.trim()));
+    state.send_command_async("compute_organic_visibility", payload, Duration::from_secs(30)).await
+}
+
+#[tauri::command]
+pub async fn add_competitor(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    project_id: String,
+    domain: String,
+    audit_run_id: Option<String>,
+    source: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("project_id".to_string(), serde_json::json!(project_id.trim()));
+    payload.insert("domain".to_string(), serde_json::json!(domain.trim()));
+    if let Some(aid) = audit_run_id {
+        payload.insert("audit_run_id".to_string(), serde_json::json!(aid));
+    }
+    if let Some(s) = source {
+        payload.insert("source".to_string(), serde_json::json!(s));
+    }
+    state.send_command_async("add_competitor", payload, Duration::from_secs(30)).await
+}
+
+#[tauri::command]
+pub async fn analyze_competitors(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    project_id: String,
+    audit_run_id: String,
+) -> Result<serde_json::Value, String> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("project_id".to_string(), serde_json::json!(project_id.trim()));
+    payload.insert("audit_run_id".to_string(), serde_json::json!(audit_run_id.trim()));
+    state.send_command_async("analyze_competitors", payload, Duration::from_secs(30)).await
+}
+
+#[tauri::command]
+pub async fn analyze_keyword_gap(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    project_id: String,
+    audit_run_id: String,
+) -> Result<serde_json::Value, String> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("project_id".to_string(), serde_json::json!(project_id.trim()));
+    payload.insert("audit_run_id".to_string(), serde_json::json!(audit_run_id.trim()));
+    state.send_command_async("analyze_keyword_gap", payload, Duration::from_secs(30)).await
+}
+
+#[tauri::command]
+pub async fn import_backlinks(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    project_id: String,
+    records: Vec<serde_json::Value>,
+    source: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("project_id".to_string(), serde_json::json!(project_id.trim()));
+    payload.insert("records".to_string(), serde_json::json!(records));
+    if let Some(s) = source {
+        payload.insert("source".to_string(), serde_json::json!(s));
+    }
+    state.send_command_async("import_backlinks", payload, Duration::from_secs(30)).await
+}
+
+#[tauri::command]
+pub async fn analyze_backlinks(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    project_id: String,
+) -> Result<serde_json::Value, String> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("project_id".to_string(), serde_json::json!(project_id.trim()));
+    state.send_command_async("analyze_backlinks", payload, Duration::from_secs(30)).await
+}
+
+#[tauri::command]
+pub async fn build_seo_strategy(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    audit_run_id: String,
+) -> Result<serde_json::Value, String> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("audit_run_id".to_string(), serde_json::json!(audit_run_id.trim()));
+    state.send_command_async("build_seo_strategy", payload, Duration::from_secs(30)).await
+}
+
+#[tauri::command]
+pub async fn optimize_page_content(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    audit_run_id: String,
+    page_id: i64,
+    target_keyword: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("audit_run_id".to_string(), serde_json::json!(audit_run_id.trim()));
+    payload.insert("page_id".to_string(), serde_json::json!(page_id));
+    if let Some(kw) = target_keyword {
+        if !kw.trim().is_empty() {
+            payload.insert("target_keyword".to_string(), serde_json::json!(kw.trim()));
+        }
+    }
+    state.send_command_async("optimize_page_content", payload, Duration::from_secs(30)).await
+}
+
+#[tauri::command]
+pub async fn check_ollama_status(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    base_url: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let mut payload = serde_json::Map::new();
+    if let Some(url) = base_url {
+        payload.insert("base_url".to_string(), serde_json::json!(url));
+    }
+    state.send_command_async("check_ollama_status", payload, Duration::from_secs(10)).await
+}
+
 pub fn build_delete_audit_run_payload(audit_run_id: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let trimmed = audit_run_id.trim();
     if trimmed.is_empty() {

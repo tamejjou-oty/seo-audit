@@ -5,6 +5,7 @@ import type { ReportType, ProjectSummary, AuditRunSummary, CrawlConfig } from '.
 import seoTopAuditIcon from './assets/seo-top-audit-icon.png'
 import { SiteAuditWorkspace } from './components/SiteAudit/SiteAuditWorkspace.tsx'
 import { CompareWorkspace } from './components/Compare/CompareWorkspace.tsx'
+import { IntelligenceWorkspace } from './components/Intelligence/IntelligenceWorkspace.tsx'
 import './App.css'
 
 function App() {
@@ -437,6 +438,7 @@ function App() {
     { name: 'Overview', icon: '◫' },
     { name: 'Site Audit', icon: '⌕' },
     { name: 'Compare', icon: '⇄' },
+    { name: 'Intelligence', icon: '✦' },
     { name: 'Projects', icon: '▤' },
     { name: 'Reports', icon: '▧' },
   ]
@@ -1933,7 +1935,11 @@ function App() {
             />
           )}
 
-          {activePage !== 'Overview' && activePage !== 'Projects' && activePage !== 'Reports' && activePage !== 'Site Audit' && activePage !== 'Compare' && (
+          {activePage === 'Intelligence' && (
+            <IntelligenceWorkspace auditRuns={auditRuns} />
+          )}
+
+          {activePage !== 'Overview' && activePage !== 'Projects' && activePage !== 'Reports' && activePage !== 'Site Audit' && activePage !== 'Compare' && activePage !== 'Intelligence' && (
             <section className="panel placeholder-panel">
               <div className="empty-icon">
                 {activePage === 'Site Audit' ? '⌕' : '▧'}
@@ -2493,6 +2499,38 @@ function App() {
                         />
                       </div>
                     )}
+                    <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap', fontSize: '12px', marginTop: '4px' }}>
+                      <label htmlFor="target-country-input">Target Country (ISO-2):</label>
+                      <input
+                        id="target-country-input"
+                        type="text"
+                        maxLength={2}
+                        placeholder="e.g. MA"
+                        value={crawlSettings.target_country ?? ''}
+                        onChange={(e) =>
+                          setCrawlSettings((prev) => ({
+                            ...prev,
+                            target_country: e.target.value.toUpperCase() || null,
+                          }))
+                        }
+                        style={{ width: '72px', padding: '4px 6px' }}
+                      />
+                      <label htmlFor="target-language-input">Language (ISO-639-1):</label>
+                      <input
+                        id="target-language-input"
+                        type="text"
+                        maxLength={2}
+                        placeholder="e.g. fr"
+                        value={crawlSettings.target_language ?? ''}
+                        onChange={(e) =>
+                          setCrawlSettings((prev) => ({
+                            ...prev,
+                            target_language: e.target.value.toLowerCase() || null,
+                          }))
+                        }
+                        style={{ width: '72px', padding: '4px 6px' }}
+                      />
+                    </div>
                   </div>
 
                   <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '8px' }}>

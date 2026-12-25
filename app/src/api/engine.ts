@@ -1503,3 +1503,193 @@ export function subscribeToEngineEvents(
     }
   };
 }
+
+// ---------------------------------------------------------------------------
+// Intelligence Suite API Client (Phases 06-14)
+// ---------------------------------------------------------------------------
+
+export interface KeywordMetrics {
+  search_volume: number | null;
+  keyword_difficulty: number | null;
+  competition: number | null;
+  cpc: number | null;
+  trend: number[];
+  source: string;
+  availability_status: 'verified_external' | 'imported_provider' | 'local_estimate' | 'unavailable';
+  confidence: 'high' | 'medium' | 'low' | 'none';
+  fetched_at: string | null;
+}
+
+export interface KeywordItem {
+  id?: number;
+  term: string;
+  normalized_term: string;
+  origin: string;
+  extractor: string;
+  source_fields: string[];
+  page_urls: string[];
+  page_count: number;
+  frequency: number;
+  relevance_score: number;
+  cluster: string;
+  intent: string;
+  country: string | null;
+  language: string | null;
+  is_cannibalized: boolean;
+  metrics: KeywordMetrics;
+}
+
+export interface DiscoverKeywordsResult {
+  audit_run_id: string;
+  country: string | null;
+  language: string | null;
+  extractor: string;
+  pages_analyzed: number;
+  total_keywords: number;
+  cannibalized_count: number;
+  missing_seed_count: number;
+  intent_distribution: Record<string, number>;
+  clusters_count: number;
+  provenance_note: string;
+  items: KeywordItem[];
+}
+
+export async function discoverKeywords(params: {
+  auditRunId: string;
+  seedKeywords?: string[];
+  country?: string;
+  language?: string;
+  maxKeywords?: number;
+  persist?: boolean;
+}): Promise<DiscoverKeywordsResult> {
+  return invoke<DiscoverKeywordsResult>('discover_keywords', {
+    auditRunId: params.auditRunId.trim(),
+    seedKeywords: params.seedKeywords,
+    country: params.country,
+    language: params.language,
+    maxKeywords: params.maxKeywords,
+    persist: params.persist ?? true,
+  });
+}
+
+export async function listKeywords(params: {
+  auditRunId: string;
+  search?: string;
+  intent?: string;
+  origin?: string;
+  cluster?: string;
+  cannibalizedOnly?: boolean;
+  limit?: number;
+  offset?: number;
+}): Promise<{ audit_run_id: string; total: number; items: KeywordItem[] }> {
+  return invoke('list_keywords', {
+    auditRunId: params.auditRunId.trim(),
+    search: params.search,
+    intent: params.intent,
+    origin: params.origin,
+    cluster: params.cluster,
+    cannibalizedOnly: params.cannibalizedOnly,
+    limit: params.limit ?? 200,
+    offset: params.offset ?? 0,
+  });
+}
+
+export async function exportKeywords(
+  auditRunId: string,
+  format: 'csv' | 'json' | 'xlsx',
+  outputPath?: string
+): Promise<{ output_path: string; format: string; file_size_bytes: number }> {
+  return invoke('export_keywords', {
+    auditRunId: auditRunId.trim(),
+    format,
+    outputPath,
+  });
+}
+
+export async function analyzeSerp(
+  projectId: string,
+  targetDomain: string,
+  keyword?: string
+): Promise<Record<string, unknown>> {
+  return invoke('analyze_serp', {
+    projectId: projectId.trim(),
+    targetDomain: targetDomain.trim(),
+    keyword,
+  });
+}
+
+export async function computeOrganicVisibility(
+  auditRunId: string,
+  targetDomain: string
+): Promise<Record<string, unknown>> {
+  return invoke('compute_organic_visibility', {
+    auditRunId: auditRunId.trim(),
+    targetDomain: targetDomain.trim(),
+  });
+}
+
+export async function addCompetitor(
+  projectId: string,
+  domain: string,
+  auditRunId?: string
+): Promise<Record<string, unknown>> {
+  return invoke('add_competitor', {
+    projectId: projectId.trim(),
+    domain: domain.trim(),
+    auditRunId,
+  });
+}
+
+export async function analyzeCompetitors(
+  projectId: string,
+  auditRunId: string
+): Promise<Record<string, unknown>> {
+  return invoke('analyze_competitors', {
+    projectId: projectId.trim(),
+    auditRunId: auditRunId.trim(),
+  });
+}
+
+export async function analyzeKeywordGap(
+  projectId: string,
+  auditRunId: string
+): Promise<Record<string, unknown>> {
+  return invoke('analyze_keyword_gap', {
+    projectId: projectId.trim(),
+    auditRunId: auditRunId.trim(),
+  });
+}
+
+export async function analyzeBacklinks(
+  projectId: string
+): Promise<Record<string, unknown>> {
+  return invoke('analyze_backlinks', {
+    projectId: projectId.trim(),
+  });
+}
+
+export async function buildSeoStrategy(
+  auditRunId: string
+): Promise<Record<string, unknown>> {
+  return invoke('build_seo_strategy', {
+    auditRunId: auditRunId.trim(),
+  });
+}
+
+export async function optimizePageContent(
+  auditRunId: string,
+  pageId: number,
+  targetKeyword?: string
+): Promise<Record<string, unknown>> {
+  return invoke('optimize_page_content', {
+    auditRunId: auditRunId.trim(),
+    pageId,
+    targetKeyword,
+  });
+}
+
+export async function checkOllamaStatus(
+  baseUrl?: string
+): Promise<{ available: boolean; base_url: string; models: string[]; error?: string }> {
+  return invoke('check_ollama_status', { baseUrl });
+}
