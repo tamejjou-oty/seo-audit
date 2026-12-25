@@ -19,6 +19,7 @@ from engine.reports.canvas import ReportNumberedCanvas
 from engine.reports.client_report import ClientReportGenerator
 from engine.reports.data_loader import AuditReportData, ReportDataLoader
 from engine.reports.developer_report import DeveloperReportGenerator
+from engine.reports.i18n import normalize_report_language, tr
 from engine.reports.models import ReportGenerationError, ReportResult, ReportType
 from engine.storage.paths import DEFAULT_REPORTS_DIR
 
@@ -65,6 +66,7 @@ class ReportService:
         audit_run_id: str,
         report_type: ReportType | str,
         output_path: str | Path | None = None,
+        language: str = "en",
     ) -> ReportResult:
         """Generate a PDF report for the given audit run.
 
@@ -73,6 +75,7 @@ class ReportService:
             audit_run_id: Unique audit run identifier.
             report_type: ReportType.CLIENT or ReportType.DEVELOPER.
             output_path: Optional explicit output file path.
+            language: Report UI language ('en', 'fr', or 'ar').
 
         Returns:
             ReportResult containing PDF path and summary metrics.
@@ -86,9 +89,10 @@ class ReportService:
             if isinstance(report_type, ReportType)
             else ReportType(str(report_type).lower())
         )
+        lang = normalize_report_language(language)
 
         data = ReportDataLoader.load(db, audit_run_id)
-        final_path = self._determine_output_path(data, r_type, output_path)
+        final_path = self._determine_output_path(data, r_type, output_path, language=lang)
 
         # Ensure parent directory exists
         try:
@@ -100,13 +104,13 @@ class ReportService:
 
         # Construct flowables
         if r_type == ReportType.CLIENT:
-            generator = ClientReportGenerator(data)
-            type_label = "Client Report"
-            doc_title = f"SEO Audit Report — {data.domain}"
+            generator = ClientReportGenerator(data, language=lang)
+            type_label = tr("label_client_report", lang)
+            doc_title = f"{tr('client_doc_title', lang, shape=False)} — {data.domain}"
         else:
-            generator = DeveloperReportGenerator(data)
-            type_label = "Technical Developer Report"
-            doc_title = f"SEO Technical Audit & Developer Report — {data.domain}"
+            generator = DeveloperReportGenerator(data, language=lang)
+            type_label = tr("label_dev_report", lang)
+            doc_title = f"{tr('dev_doc_title', lang, shape=False)} — {data.domain}"
 
         flowables = generator.build_flowables()
 
@@ -178,6 +182,7 @@ class ReportService:
         data: AuditReportData,
         report_type: ReportType,
         output_path: str | Path | None,
+        language: str = "en",
     ) -> Path:
         """Resolve final output path with collision safety if default path is used."""
         if output_path:
@@ -186,7 +191,8 @@ class ReportService:
         clean_dom = _sanitize_filename(data.domain)
         date_str = datetime.now(timezone.utc).strftime("%Y%m%d")
         short_id = data.audit_run.id[:8]
-        filename = f"seo_{report_type.value}_{clean_dom}_{date_str}_{short_id}.pdf"
+        lang_suffix = f"_{language}" if language and language != "en" else ""
+        filename = f"seo_{report_type.value}_{clean_dom}_{date_str}_{short_id}{lang_suffix}.pdf"
 
         base_path = self.default_dir / filename
         return _resolve_collision_safe_path(base_path)
@@ -202,6 +208,7 @@ def generate_client_report(
     audit_run_id: str,
     output_path: str | Path | None = None,
     reports_dir: str | Path | None = None,
+    language: str = "en",
 ) -> ReportResult:
     """Generate a client-facing executive SEO audit PDF report."""
     service = ReportService(default_dir=reports_dir)
@@ -210,6 +217,7 @@ def generate_client_report(
         audit_run_id=audit_run_id,
         report_type=ReportType.CLIENT,
         output_path=output_path,
+        language=language,
     )
 
 
@@ -218,6 +226,7 @@ def generate_developer_report(
     audit_run_id: str,
     output_path: str | Path | None = None,
     reports_dir: str | Path | None = None,
+    language: str = "en",
 ) -> ReportResult:
     """Generate a technical developer-facing SEO audit PDF report."""
     service = ReportService(default_dir=reports_dir)
@@ -226,4 +235,5 @@ def generate_developer_report(
         audit_run_id=audit_run_id,
         report_type=ReportType.DEVELOPER,
         output_path=output_path,
+        language=language,
     )

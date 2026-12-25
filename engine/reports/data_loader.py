@@ -375,6 +375,11 @@ class AuditReportData:
     links: list[LinkRecord] = field(default_factory=list)
     issues: list[IssueRecord] = field(default_factory=list)
     site_artifacts: list[SiteArtifactRecord] = field(default_factory=list)
+    keywords: list[dict[str, object]] = field(default_factory=list)
+    serp_snapshots: list[dict[str, object]] = field(default_factory=list)
+    competitors: list[dict[str, object]] = field(default_factory=list)
+    backlinks: list[dict[str, object]] = field(default_factory=list)
+    site_diagnostics: dict[str, object] = field(default_factory=dict)
 
     # Pre-indexed lookups
     pages_by_id: dict[int, PageRecord] = field(default_factory=dict)
@@ -459,6 +464,179 @@ class ReportDataLoader:
         except Exception:
             site_artifacts = []
 
+        # Load extracted keyword intelligence rows joined with keyword_metrics (optional; never fabricated).
+        keywords: list[dict[str, object]] = []
+        try:
+            import json as _json
+
+            with db.get_connection() as _conn:
+                _rows = _conn.execute(
+                    """
+                    SELECT k.term, k.origin, k.extractor, k.source_fields_json, k.page_urls_json,
+                           k.page_count, k.frequency, k.relevance_score, k.cluster, k.intent,
+                           k.country, k.language, k.is_cannibalized,
+                           m.search_volume, m.keyword_difficulty, m.cpc, m.source,
+                           m.availability_status, m.confidence, m.fetched_at
+                    FROM keywords k
+                    LEFT JOIN keyword_metrics m
+                      ON m.keyword_id = k.id AND m.audit_run_id = k.audit_run_id
+                    WHERE k.audit_run_id = ?
+                    ORDER BY
+                      CASE WHEN m.search_volume IS NOT NULL THEN 0 ELSE 1 END,
+                      k.relevance_score DESC,
+                      k.frequency DESC
+                    LIMIT 40
+                    """,
+                    (audit_run_id,),
+                ).fetchall()
+                for _r in _rows:
+                    try:
+                        _fields = _json.loads(_r[3]) if _r[3] else []
+                    except Exception:
+                        _fields = []
+                    try:
+                        _urls = _json.loads(_r[4]) if _r[4] else []
+                    except Exception:
+                        _urls = []
+                    keywords.append(
+                        {
+                            "term": str(_r[0] or ""),
+                            "origin": str(_r[1] or "extracted_content"),
+                            "extractor": str(_r[2] or ""),
+                            "source_fields": _fields if isinstance(_fields, list) else [],
+                            "page_urls": _urls if isinstance(_urls, list) else [],
+                            "page_count": int(_r[5] or 0),
+                            "frequency": int(_r[6] or 0),
+                            "relevance_score": float(_r[7] or 0.0),
+                            "cluster": str(_r[8] or ""),
+                            "intent": str(_r[9] or ""),
+                            "country": _r[10],
+                            "language": _r[11],
+                            "is_cannibalized": bool(_r[12]),
+                            "search_volume": _r[13],
+                            "keyword_difficulty": _r[14],
+                            "cpc": _r[15],
+                            "metrics_source": str(_r[16] or "") if _r[16] else None,
+                            "availability_status": str(_r[17] or "unavailable"),
+                            "confidence": str(_r[18] or ""),
+                            "metrics_fetched_at": str(_r[19] or "") if _r[19] else None,
+                        }
+                    )
+        except Exception:
+            keywords = []
+
+        # Load real SERP snapshots, competitors & backlinks using exact SQLite schemas.
+        serp_snapshots: list[dict[str, object]] = []
+        competitors: list[dict[str, object]] = []
+        backlinks: list[dict[str, object]] = []
+        _proj_id = audit_run.project_id
+        try:
+            with db.get_connection() as _conn:
+                _srows = _conn.execute(
+                    """
+                    SELECT keyword, country, language, position, url, domain,
+                           title, description, serp_features_json, source, observed_at
+                    FROM serp_snapshots
+                    WHERE audit_run_id = ? OR (? IS NOT NULL AND project_id = ?)
+                    ORDER BY keyword ASC, position ASC
+                    LIMIT 120
+                    """,
+                    (audit_run_id, _proj_id, _proj_id),
+                ).fetchall()
+                for _sr in _srows:
+                    try:
+                        _feats = _json.loads(_sr[8]) if _sr[8] else []
+                    except Exception:
+                        _feats = []
+                    serp_snapshots.append(
+                        {
+                            "keyword": str(_sr[0] or ""),
+                            "country": str(_sr[1] or ""),
+                            "language": str(_sr[2] or ""),
+                            "position": int(_sr[3] or 0),
+                            "url": str(_sr[4] or ""),
+                            "domain": str(_sr[5] or ""),
+                            "title": str(_sr[6] or ""),
+                            "description": str(_sr[7] or ""),
+                            "serp_features": _feats if isinstance(_feats, list) else [],
+                            "source": str(_sr[9] or ""),
+                            "observed_at": str(_sr[10] or ""),
+                        }
+                    )
+        except Exception:
+            serp_snapshots = []
+
+        try:
+            with db.get_connection() as _conn:
+                _crows = _conn.execute(
+                    """
+                    SELECT domain, source, created_at
+                    FROM competitors
+                    WHERE audit_run_id = ? OR (? IS NOT NULL AND project_id = ?)
+                    ORDER BY created_at DESC
+                    LIMIT 25
+                    """,
+                    (audit_run_id, _proj_id, _proj_id),
+                ).fetchall()
+                seen_cd: set[str] = set()
+                for _cr in _crows:
+                    cd = str(_cr[0] or "").strip().lower()
+                    if cd and cd not in seen_cd:
+                        seen_cd.add(cd)
+                        competitors.append(
+                            {
+                                "domain": cd,
+                                "source": str(_cr[1] or ""),
+                                "created_at": str(_cr[2] or ""),
+                            }
+                        )
+        except Exception:
+            competitors = []
+
+        try:
+            with db.get_connection() as _conn:
+                if _proj_id:
+                    _brows = _conn.execute(
+                        """
+                        SELECT source_url, source_domain, target_url, anchor_text,
+                               is_nofollow, link_status, link_type, source,
+                               first_seen, last_seen, is_lost
+                        FROM backlinks
+                        WHERE project_id = ?
+                        ORDER BY is_lost ASC, first_seen DESC
+                        LIMIT 50
+                        """,
+                        (_proj_id,),
+                    ).fetchall()
+                    for _br in _brows:
+                        backlinks.append(
+                            {
+                                "source_url": str(_br[0] or ""),
+                                "source_domain": str(_br[1] or ""),
+                                "target_url": str(_br[2] or ""),
+                                "anchor_text": str(_br[3] or ""),
+                                "is_nofollow": bool(_br[4]),
+                                "link_status": str(_br[5] or ""),
+                                "link_type": str(_br[6] or ""),
+                                "source": str(_br[7] or ""),
+                                "first_seen": str(_br[8] or ""),
+                                "last_seen": str(_br[9] or ""),
+                                "is_lost": bool(_br[10]),
+                            }
+                        )
+        except Exception:
+            backlinks = []
+
+        # Read site_diagnostics from rendering_info.parsed["site_diagnostics"]
+        # (zero DB migration, preserves site_artifacts CHECK constraint).
+        site_diagnostics: dict[str, object] = {}
+        render_art = next(
+            (a for a in site_artifacts if a.artifact_type == "rendering_info" and isinstance(a.parsed, dict)),
+            None,
+        )
+        if render_art and isinstance(render_art.parsed.get("site_diagnostics"), dict):
+            site_diagnostics = dict(render_art.parsed["site_diagnostics"])
+
         pages_by_id = {p.id: p for p in pages if p.id is not None}
         pages_by_url = {p.url: p for p in pages}
 
@@ -535,6 +713,11 @@ class ReportDataLoader:
             links=links,
             issues=issues,
             site_artifacts=site_artifacts,
+            keywords=keywords,
+            serp_snapshots=serp_snapshots,
+            competitors=competitors,
+            backlinks=backlinks,
+            site_diagnostics=site_diagnostics,
             pages_by_id=pages_by_id,
             pages_by_url=pages_by_url,
             issues_by_category=dict(by_cat),

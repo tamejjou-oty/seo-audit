@@ -69,6 +69,7 @@ import type {
   ProjectSummary,
   ReadyEvent,
   ReportGeneratedEvent,
+  ReportLanguage,
   ReportType,
   ResumeAuditAck,
   StartAuditAck,
@@ -296,7 +297,8 @@ export interface UseEngineReturn {
   generateReport: (
     auditRunId: string,
     reportType?: ReportType,
-    outputPath?: string
+    outputPath?: string,
+    language?: ReportLanguage
   ) => Promise<GenerateReportAck>;
   openReport: (path?: string) => Promise<void>;
   clearReportState: () => void;
@@ -1156,7 +1158,8 @@ export function useEngine(options?: UseEngineOptions): UseEngineReturn {
     async (
       auditRunId: string,
       reportType?: ReportType,
-      outputPath?: string
+      outputPath?: string,
+      language?: ReportLanguage
     ): Promise<GenerateReportAck> => {
       if (isGeneratingReportRef.current) {
         throw new Error('CONCURRENT_REPORT_REQUEST: Report generation already in progress');
@@ -1177,7 +1180,7 @@ export function useEngine(options?: UseEngineOptions): UseEngineReturn {
       }
 
       try {
-        const ack = await generateReportFn(auditRunId, reportType, outputPath);
+        const ack = await generateReportFn(auditRunId, reportType, outputPath, language);
 
         if (!isMountedRef.current || effectGenRef.current !== targetGen) {
           return ack;

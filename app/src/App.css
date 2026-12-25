@@ -2543,3 +2543,539 @@ body {
   color: var(--cyan);
   font-weight: 600;
 }
+
+
+/* ---------------------------------------------------------------------------
+   Light Mode Theme (toggled via topbar sun/moon button -> data-theme="light")
+   --------------------------------------------------------------------------- */
+[data-theme="light"] {
+  color-scheme: light;
+  /* Override ALL design tokens so every var(--text-*) / var(--bg-*) flips cleanly! */
+  --bg-app: #f4f6fa;
+  --bg-sidebar: #ffffff;
+  --bg-topbar: rgba(255, 255, 255, 0.96);
+  --bg-card: #ffffff;
+  --bg-card-hover: #f8fafc;
+  --bg-card-elevated: #f1f5f9;
+  --bg-input: #ffffff;
+  --bg-subtle: rgba(15, 23, 42, 0.04);
+
+  --border-subtle: #e2e8f0;
+  --border-default: #cbd5e1;
+  --border-card-highlight: rgba(15, 23, 42, 0.05);
+
+  --blue-400: #2563eb;
+  --blue-500: #2563eb;
+  --blue-600: #1d4ed8;
+  --blue-700: #1e40af;
+  --blue-subtle: rgba(37, 99, 235, 0.1);
+
+  --text-main: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+  --text-dim: #475569;
+
+  --shadow-sm: 0 1px 2px 0 rgba(15, 23, 42, 0.05);
+  --shadow-md: 0 4px 10px -1px rgba(15, 23, 42, 0.08);
+  --shadow-lg: 0 12px 24px -4px rgba(15, 23, 42, 0.12);
+}
+
+[data-theme="light"] .breadcrumb strong,
+[data-theme="light"] .site-audit-seed-url,
+[data-theme="light"] .site-audit-stat-value,
+[data-theme="light"] .site-audit-modal-stat-box strong,
+[data-theme="light"] .site-audit-title,
+[data-theme="light"] .site-audit-meta-value,
+[data-theme="light"] .brand-name,
+[data-theme="light"] .brand-text strong,
+[data-theme="light"] .topbar-project-label {
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .topbar-project-container {
+  background: #f1f5f9 !important;
+  border: 1px solid #cbd5e1 !important;
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .engine-status,
+[data-theme="light"] .engine-status-card,
+[data-theme="light"] .sidebar-status {
+  background: #f8fafc !important;
+  border-color: #e2e8f0 !important;
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .engine-status-label {
+  color: #334155 !important;
+}
+
+[data-theme="light"] .site-audit-tab-count {
+  background: #e2e8f0 !important;
+  color: #334155 !important;
+}
+
+[data-theme="light"] .site-audit-tab-btn.active .site-audit-tab-count {
+  background: #2563eb !important;
+  color: #ffffff !important;
+}
+
+[data-theme="light"] body,
+[data-theme="light"] .app-shell,
+[data-theme="light"] .main-content,
+[data-theme="light"] .page-content {
+  background: #f4f6fa !important;
+  color: #111827 !important;
+}
+
+[data-theme="light"] .sidebar {
+  background: #ffffff !important;
+  border-right: 1px solid #d9e0ea !important;
+  color: #1f2937 !important;
+}
+
+[data-theme="light"] .topbar {
+  background: #ffffff !important;
+  border-bottom: 1px solid #d9e0ea !important;
+  color: #111827 !important;
+}
+
+[data-theme="light"] .panel,
+[data-theme="light"] .stat-card,
+[data-theme="light"] .card,
+[data-theme="light"] .modal-content,
+[data-theme="light"] .modal-panel,
+[data-theme="light"] .intel-card,
+[data-theme="light"] .compare-card {
+  background: #ffffff !important;
+  border-color: #d9e0ea !important;
+  color: #111827 !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+
+[data-theme="light"] .welcome-section h1,
+[data-theme="light"] .section-heading h2,
+[data-theme="light"] .panel h2,
+[data-theme="light"] .panel h3,
+[data-theme="light"] .intel-header h2,
+[data-theme="light"] .compare-header h2,
+[data-theme="light"] .stat-card strong,
+[data-theme="light"] .user-profile strong {
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .welcome-section p,
+[data-theme="light"] .section-heading p,
+[data-theme="light"] .nav-item,
+[data-theme="light"] .breadcrumb,
+[data-theme="light"] .intel-subtitle,
+[data-theme="light"] .intel-kpi-label,
+[data-theme="light"] .user-profile span {
+  color: #475569 !important;
+}
+
+/* Fix upper-right control center pill (was dark translucent gray in Light Mode) */
+[data-theme="light"] .date-label {
+  background: #eef2ff !important;
+  border: 1px solid #c7d2fe !important;
+  color: #1e40af !important;
+}
+
+[data-theme="light"] .local-badge {
+  background: #ecfdf5 !important;
+  border: 1px solid #a7f3d0 !important;
+  color: #065f46 !important;
+}
+
+/* Keep hero banner crisp dark gradient with high-contrast WHITE text */
+[data-theme="light"] .audit-banner {
+  background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 100%) !important;
+  border: 1px solid #1e3a8a !important;
+  color: #ffffff !important;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+}
+
+[data-theme="light"] .audit-banner h2,
+[data-theme="light"] .audit-banner strong {
+  color: #ffffff !important;
+}
+
+[data-theme="light"] .audit-banner p {
+  color: #dbeafe !important;
+}
+
+[data-theme="light"] .audit-banner .banner-tag {
+  background: rgba(56, 189, 248, 0.18) !important;
+  border: 1px solid rgba(56, 189, 248, 0.45) !important;
+  color: #bae6fd !important;
+}
+
+[data-theme="light"] .audit-banner .url-form {
+  background: #ffffff !important;
+  border: 1px solid rgba(255, 255, 255, 0.35) !important;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.25);
+}
+
+[data-theme="light"] .audit-banner .url-form input {
+  background: transparent !important;
+  border: none !important;
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .audit-banner .url-form input::placeholder {
+  color: #64748b !important;
+}
+
+[data-theme="light"] .audit-banner .url-form .url-icon {
+  color: #2563eb !important;
+}
+
+[data-theme="light"] .nav-item.active {
+  background: #e0edff !important;
+  color: #1d4ed8 !important;
+  border-color: #93c5fd !important;
+}
+
+[data-theme="light"] input,
+[data-theme="light"] select,
+[data-theme="light"] textarea,
+[data-theme="light"] .topbar-project-select {
+  background: #ffffff !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+}
+
+[data-theme="light"] .settings-button {
+  background: #f1f5f9 !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+}
+
+[data-theme="light"] .settings-button:hover {
+  background: #e2e8f0 !important;
+}
+
+[data-theme="light"] .settings-button:focus-visible,
+[data-theme="light"] .intel-btn:focus-visible,
+[data-theme="light"] .intel-tab:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+[data-theme="light"] .intel-note,
+[data-theme="light"] .intel-kpi {
+  background: #f8fafc !important;
+  color: #1e293b !important;
+  border-color: #e2e8f0 !important;
+}
+
+[data-theme="light"] .intel-table th {
+  color: #334155 !important;
+  background: #f1f5f9 !important;
+}
+
+[data-theme="light"] .intel-table td {
+  color: #0f172a !important;
+  border-bottom-color: #e2e8f0 !important;
+}
+
+[data-theme="light"] .intel-btn.secondary {
+  background: #f1f5f9 !important;
+  color: #0f172a !important;
+  border-color: #cbd5e1 !important;
+}
+
+[data-theme="light"] .intel-tab {
+  color: #475569 !important;
+}
+
+[data-theme="light"] .intel-tab.active {
+  background: #e0edff !important;
+  color: #1d4ed8 !important;
+  border-color: #3b82f6 !important;
+}
+
+[data-theme="light"] .intel-badge {
+  background: #e2e8f0 !important;
+  color: #1e293b !important;
+}
+
+[data-theme="light"] .app-footer,
+[data-theme="light"] footer {
+  color: #64748b !important;
+  border-top-color: #e2e8f0 !important;
+}
+
+/* Improved spacing & button consistency for Intelligence controls */
+.intel-controls {
+  gap: 10px;
+}
+
+.intel-controls input,
+.intel-controls select {
+  min-height: 36px;
+  padding: 7px 12px;
+  border-radius: 7px;
+}
+
+.intel-btn {
+  min-height: 36px;
+  padding: 7px 14px;
+  border-radius: 7px;
+  font-weight: 600;
+  transition: transform 0.1s ease, filter 0.15s ease, box-shadow 0.15s ease;
+}
+
+.intel-btn:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.intel-btn:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+
+/* ---------------------------------------------------------------------------
+   Unified Modern SaaS Button System & Complete Site Audit / Compare Light Mode
+   --------------------------------------------------------------------------- */
+[data-theme="light"] .btn-primary,
+[data-theme="light"] .site-audit-primary-btn {
+  background: #2563eb !important;
+  color: #ffffff !important;
+  border-color: #1d4ed8 !important;
+  box-shadow: 0 1px 2px rgba(37, 99, 235, 0.2);
+}
+
+[data-theme="light"] .btn-primary:hover:not(:disabled),
+[data-theme="light"] .site-audit-primary-btn:hover:not(:disabled) {
+  background: #1d4ed8 !important;
+  box-shadow: 0 4px 10px rgba(37, 99, 235, 0.25);
+}
+
+[data-theme="light"] .btn-secondary,
+[data-theme="light"] .btn-outline,
+[data-theme="light"] .site-audit-clear-btn {
+  background: #ffffff !important;
+  color: #1e293b !important;
+  border-color: #cbd5e1 !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+[data-theme="light"] .btn-secondary:hover:not(:disabled),
+[data-theme="light"] .btn-outline:hover:not(:disabled),
+[data-theme="light"] .site-audit-clear-btn:hover:not(:disabled) {
+  background: #f8fafc !important;
+  border-color: #94a3b8 !important;
+}
+
+[data-theme="light"] .btn-secondary:focus-visible,
+[data-theme="light"] .btn-primary:focus-visible,
+[data-theme="light"] .site-audit-tab-btn:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+
+[data-theme="light"] button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* Site Audit Workspace Light Mode Cards, Tabs & Tables */
+[data-theme="light"] .site-audit-card,
+[data-theme="light"] .site-audit-stat-card,
+[data-theme="light"] .site-audit-section,
+[data-theme="light"] .site-audit-table-wrap,
+[data-theme="light"] .modal-dialog,
+[data-theme="light"] .site-audit-export-dialog {
+  background: #ffffff !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 10px !important;
+  color: #0f172a !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06);
+}
+
+[data-theme="light"] .site-audit-card-title,
+[data-theme="light"] .site-audit-section-title {
+  color: #0f172a !important;
+  font-weight: 600;
+}
+
+[data-theme="light"] .site-audit-tab-btn {
+  background: transparent !important;
+  color: #475569 !important;
+  border-radius: 8px !important;
+}
+
+[data-theme="light"] .site-audit-tab-btn:hover {
+  background: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .site-audit-tab-btn.active {
+  background: #e0edff !important;
+  color: #1d4ed8 !important;
+  border-color: #93c5fd !important;
+}
+
+[data-theme="light"] .site-audit-stat-value,
+[data-theme="light"] .site-audit-severity-number,
+[data-theme="light"] .intel-kpi-val {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Accessible Severity Cards in Light Mode (no white numbers on pale backgrounds!) */
+[data-theme="light"] .site-audit-severity-card.critical {
+  background: #fef2f2 !important;
+  border: 1px solid #fecaca !important;
+  border-radius: 10px !important;
+}
+[data-theme="light"] .site-audit-severity-card.critical .site-audit-severity-name,
+[data-theme="light"] .site-audit-severity-card.critical .site-audit-severity-number {
+  color: #b91c1c !important;
+}
+
+[data-theme="light"] .site-audit-severity-card.warning {
+  background: #fffbeb !important;
+  border: 1px solid #fde68a !important;
+  border-radius: 10px !important;
+}
+[data-theme="light"] .site-audit-severity-card.warning .site-audit-severity-name,
+[data-theme="light"] .site-audit-severity-card.warning .site-audit-severity-number {
+  color: #b45309 !important;
+}
+
+[data-theme="light"] .site-audit-severity-card.info {
+  background: #eff6ff !important;
+  border: 1px solid #bfdbfe !important;
+  border-radius: 10px !important;
+}
+[data-theme="light"] .site-audit-severity-card.info .site-audit-severity-name,
+[data-theme="light"] .site-audit-severity-card.info .site-audit-severity-number {
+  color: #1d4ed8 !important;
+}
+
+[data-theme="light"] .site-audit-severity-desc {
+  color: #475569 !important;
+}
+
+[data-theme="light"] .site-audit-category-tag {
+  background: #f1f5f9 !important;
+  color: #334155 !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 6px !important;
+}
+
+/* Compare Workspace Light Mode */
+[data-theme="light"] .compare-workspace,
+[data-theme="light"] .intel-workspace {
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .compare-table th {
+  background: #f1f5f9 !important;
+  color: #334155 !important;
+}
+
+[data-theme="light"] .compare-table td {
+  color: #0f172a !important;
+  border-bottom-color: #e2e8f0 !important;
+}
+
+/* Primary hero CTA consistency */
+.audit-banner .url-form button {
+  border-radius: 8px;
+  font-weight: 600;
+  padding: 10px 20px;
+}
+
+/* Tabular numerals across overview stat cards */
+.stat-card strong,
+.metric-value {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Complete color-only Light Mode fixes for ALL remaining pages (Reports, Projects, Overview, Modals) */
+[data-theme="light"] .brand h2,
+[data-theme="light"] .report-type-card-radio,
+[data-theme="light"] .report-row-domain,
+[data-theme="light"] .report-alert-title-row strong,
+[data-theme="light"] .stat-value,
+[data-theme="light"] .panel-heading h2,
+[data-theme="light"] .empty-state strong,
+[data-theme="light"] .system-row strong,
+[data-theme="light"] .placeholder-panel h2,
+[data-theme="light"] .telemetry-title,
+[data-theme="light"] .telemetry-value,
+[data-theme="light"] .project-card-name,
+[data-theme="light"] .modal-header h3,
+[data-theme="light"] .details-url,
+[data-theme="light"] .details-stat-number,
+[data-theme="light"] .category-tag strong {
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .report-type-card p,
+[data-theme="light"] .report-row-url-sub,
+[data-theme="light"] .report-disclaimer,
+[data-theme="light"] .report-alert-meta,
+[data-theme="light"] .brand span {
+  color: #475569 !important;
+}
+
+[data-theme="light"] .report-type-card {
+  background: #ffffff !important;
+  border-color: #cbd5e1 !important;
+}
+
+[data-theme="light"] .report-type-card.active {
+  background: #eff6ff !important;
+  border-color: #2563eb !important;
+}
+
+[data-theme="light"] .report-pill {
+  background: #f1f5f9 !important;
+  color: #334155 !important;
+  border-color: #cbd5e1 !important;
+}
+
+[data-theme="light"] .report-type-card.active .report-pill {
+  background: #dbeafe !important;
+  color: #1d4ed8 !important;
+  border-color: #93c5fd !important;
+}
+
+/* Fix all dark translucent rgba(0,0,0,0.2x) boxes in Light Mode */
+[data-theme="light"] .system-status,
+[data-theme="light"] .empty-state,
+[data-theme="light"] .telemetry-item,
+[data-theme="light"] .audit-row,
+[data-theme="light"] .audit-history-pagination,
+[data-theme="light"] .modal-header,
+[data-theme="light"] .details-summary-card,
+[data-theme="light"] .details-stat-box,
+[data-theme="light"] .selected-audit-preview {
+  background: #f8fafc !important;
+  border-color: #e2e8f0 !important;
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .report-audit-row {
+  background: #ffffff !important;
+  border-color: #e2e8f0 !important;
+}
+
+[data-theme="light"] .report-audit-row.selected,
+[data-theme="light"] .audit-row.selected {
+  background: #eff6ff !important;
+  border-color: #93c5fd !important;
+}
+
+[data-theme="light"] .report-audit-row:hover,
+[data-theme="light"] .audit-row:hover {
+  background: #f1f5f9 !important;
+}
+
+[data-theme="light"] .selected-audit-preview a,
+[data-theme="light"] .selected-audit-preview strong {
+  color: #1d4ed8 !important;
+}

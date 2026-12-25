@@ -1251,6 +1251,8 @@ export async function listLinks(
   return invoke<ListLinksAck>('list_links', args);
 }
 
+export type ReportLanguage = 'en' | 'fr' | 'ar';
+
 /**
  * Initiates generation of an executive Client or technical Developer PDF report
  * for an audit run in a background worker thread.
@@ -1258,12 +1260,14 @@ export async function listLinks(
  * @param auditRunId Unique identifier of the target audit run.
  * @param reportType Optional report type ('client' or 'developer'). Defaults to 'client' on the engine.
  * @param outputPath Optional custom file destination path for the generated PDF.
+ * @param language Optional PDF report language ('en', 'fr', or 'ar'). Defaults to 'en'.
  * @returns GenerateReportAck confirming report generation initiation.
  */
 export async function generateReport(
   auditRunId: string,
   reportType?: ReportType,
-  outputPath?: string
+  outputPath?: string,
+  language?: ReportLanguage
 ): Promise<GenerateReportAck> {
   const trimmedId = auditRunId.trim();
   if (trimmedId.length === 0) {
@@ -1283,6 +1287,10 @@ export async function generateReport(
     if (trimmedPath.length > 0) {
       args.outputPath = trimmedPath;
     }
+  }
+
+  if (language !== undefined) {
+    args.language = language;
   }
 
   return invoke<GenerateReportAck>('generate_report', args);
@@ -1554,6 +1562,19 @@ export interface DiscoverKeywordsResult {
   items: KeywordItem[];
 }
 
+export function unwrapAckData<T>(response: unknown): T {
+  if (
+    response !== null &&
+    typeof response === 'object' &&
+    'type' in response &&
+    (response as { type?: unknown }).type === 'ack' &&
+    'data' in response
+  ) {
+    return (response as { data: T }).data;
+  }
+  return response as T;
+}
+
 export async function discoverKeywords(params: {
   auditRunId: string;
   seedKeywords?: string[];
@@ -1562,7 +1583,7 @@ export async function discoverKeywords(params: {
   maxKeywords?: number;
   persist?: boolean;
 }): Promise<DiscoverKeywordsResult> {
-  return invoke<DiscoverKeywordsResult>('discover_keywords', {
+  const res = await invoke<unknown>('discover_keywords', {
     auditRunId: params.auditRunId.trim(),
     seedKeywords: params.seedKeywords,
     country: params.country,
@@ -1570,6 +1591,7 @@ export async function discoverKeywords(params: {
     maxKeywords: params.maxKeywords,
     persist: params.persist ?? true,
   });
+  return unwrapAckData<DiscoverKeywordsResult>(res);
 }
 
 export async function listKeywords(params: {
@@ -1582,7 +1604,7 @@ export async function listKeywords(params: {
   limit?: number;
   offset?: number;
 }): Promise<{ audit_run_id: string; total: number; items: KeywordItem[] }> {
-  return invoke('list_keywords', {
+  const res = await invoke<unknown>('list_keywords', {
     auditRunId: params.auditRunId.trim(),
     search: params.search,
     intent: params.intent,
@@ -1592,6 +1614,7 @@ export async function listKeywords(params: {
     limit: params.limit ?? 200,
     offset: params.offset ?? 0,
   });
+  return unwrapAckData<{ audit_run_id: string; total: number; items: KeywordItem[] }>(res);
 }
 
 export async function exportKeywords(
@@ -1599,11 +1622,12 @@ export async function exportKeywords(
   format: 'csv' | 'json' | 'xlsx',
   outputPath?: string
 ): Promise<{ output_path: string; format: string; file_size_bytes: number }> {
-  return invoke('export_keywords', {
+  const res = await invoke<unknown>('export_keywords', {
     auditRunId: auditRunId.trim(),
     format,
     outputPath,
   });
+  return unwrapAckData<{ output_path: string; format: string; file_size_bytes: number }>(res);
 }
 
 export async function analyzeSerp(
@@ -1611,21 +1635,23 @@ export async function analyzeSerp(
   targetDomain: string,
   keyword?: string
 ): Promise<Record<string, unknown>> {
-  return invoke('analyze_serp', {
+  const res = await invoke<unknown>('analyze_serp', {
     projectId: projectId.trim(),
     targetDomain: targetDomain.trim(),
     keyword,
   });
+  return unwrapAckData<Record<string, unknown>>(res);
 }
 
 export async function computeOrganicVisibility(
   auditRunId: string,
   targetDomain: string
 ): Promise<Record<string, unknown>> {
-  return invoke('compute_organic_visibility', {
+  const res = await invoke<unknown>('compute_organic_visibility', {
     auditRunId: auditRunId.trim(),
     targetDomain: targetDomain.trim(),
   });
+  return unwrapAckData<Record<string, unknown>>(res);
 }
 
 export async function addCompetitor(
@@ -1633,47 +1659,52 @@ export async function addCompetitor(
   domain: string,
   auditRunId?: string
 ): Promise<Record<string, unknown>> {
-  return invoke('add_competitor', {
+  const res = await invoke<unknown>('add_competitor', {
     projectId: projectId.trim(),
     domain: domain.trim(),
     auditRunId,
   });
+  return unwrapAckData<Record<string, unknown>>(res);
 }
 
 export async function analyzeCompetitors(
   projectId: string,
   auditRunId: string
 ): Promise<Record<string, unknown>> {
-  return invoke('analyze_competitors', {
+  const res = await invoke<unknown>('analyze_competitors', {
     projectId: projectId.trim(),
     auditRunId: auditRunId.trim(),
   });
+  return unwrapAckData<Record<string, unknown>>(res);
 }
 
 export async function analyzeKeywordGap(
   projectId: string,
   auditRunId: string
 ): Promise<Record<string, unknown>> {
-  return invoke('analyze_keyword_gap', {
+  const res = await invoke<unknown>('analyze_keyword_gap', {
     projectId: projectId.trim(),
     auditRunId: auditRunId.trim(),
   });
+  return unwrapAckData<Record<string, unknown>>(res);
 }
 
 export async function analyzeBacklinks(
   projectId: string
 ): Promise<Record<string, unknown>> {
-  return invoke('analyze_backlinks', {
+  const res = await invoke<unknown>('analyze_backlinks', {
     projectId: projectId.trim(),
   });
+  return unwrapAckData<Record<string, unknown>>(res);
 }
 
 export async function buildSeoStrategy(
   auditRunId: string
 ): Promise<Record<string, unknown>> {
-  return invoke('build_seo_strategy', {
+  const res = await invoke<unknown>('build_seo_strategy', {
     auditRunId: auditRunId.trim(),
   });
+  return unwrapAckData<Record<string, unknown>>(res);
 }
 
 export async function optimizePageContent(
@@ -1681,17 +1712,19 @@ export async function optimizePageContent(
   pageId: number,
   targetKeyword?: string
 ): Promise<Record<string, unknown>> {
-  return invoke('optimize_page_content', {
+  const res = await invoke<unknown>('optimize_page_content', {
     auditRunId: auditRunId.trim(),
     pageId,
     targetKeyword,
   });
+  return unwrapAckData<Record<string, unknown>>(res);
 }
 
 export async function checkOllamaStatus(
   baseUrl?: string
 ): Promise<{ available: boolean; base_url: string; models: string[]; error?: string }> {
-  return invoke('check_ollama_status', { baseUrl });
+  const res = await invoke<unknown>('check_ollama_status', { baseUrl });
+  return unwrapAckData<{ available: boolean; base_url: string; models: string[]; error?: string }>(res);
 }
 
 export async function importKeywordMetrics(params: {
@@ -1701,13 +1734,14 @@ export async function importKeywordMetrics(params: {
   country?: string;
   language?: string;
 }): Promise<{ audit_run_id: string; imported_metrics: number; created_keywords: number; source: string }> {
-  return invoke('import_keyword_metrics', {
+  const res = await invoke<unknown>('import_keyword_metrics', {
     auditRunId: params.auditRunId.trim(),
     records: params.records,
     source: params.source,
     country: params.country,
     language: params.language,
   });
+  return unwrapAckData<{ audit_run_id: string; imported_metrics: number; created_keywords: number; source: string }>(res);
 }
 
 export async function importSerpSnapshots(params: {
@@ -1716,12 +1750,13 @@ export async function importSerpSnapshots(params: {
   auditRunId?: string;
   source?: string;
 }): Promise<{ project_id: string; inserted_snapshots: number; source: string }> {
-  return invoke('import_serp_snapshots', {
+  const res = await invoke<unknown>('import_serp_snapshots', {
     projectId: params.projectId.trim(),
     snapshots: params.snapshots,
     auditRunId: params.auditRunId,
     source: params.source,
   });
+  return unwrapAckData<{ project_id: string; inserted_snapshots: number; source: string }>(res);
 }
 
 export async function importBacklinks(params: {
@@ -1729,11 +1764,12 @@ export async function importBacklinks(params: {
   records: Array<Record<string, unknown>>;
   source?: string;
 }): Promise<{ project_id: string; imported_backlinks: number; source: string }> {
-  return invoke('import_backlinks', {
+  const res = await invoke<unknown>('import_backlinks', {
     projectId: params.projectId.trim(),
     records: params.records,
     source: params.source,
   });
+  return unwrapAckData<{ project_id: string; imported_backlinks: number; source: string }>(res);
 }
 
 export async function extractPageKeywords(
@@ -1741,9 +1777,10 @@ export async function extractPageKeywords(
   pageId: number,
   maxKeywords?: number
 ): Promise<Record<string, unknown>> {
-  return invoke('extract_page_keywords', {
+  const res = await invoke<unknown>('extract_page_keywords', {
     auditRunId: auditRunId.trim(),
     pageId,
     maxKeywords,
   });
+  return unwrapAckData<Record<string, unknown>>(res);
 }

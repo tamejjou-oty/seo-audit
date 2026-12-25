@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import gzip
 import io
+import ipaddress
 import os
 import random
 import socket
@@ -33,8 +34,97 @@ from typing import Final, Sequence
 from engine.common.url_utils import is_valid_url, resolve_url
 
 DEFAULT_USER_AGENT: Final[str] = (
-    "Mozilla/5.0 (compatible; SEOAuditBot/0.1; +http://localhost/bot)"
+    "Mozilla/5.0 (compatible; SEO-Top-Audit-Desktop/1.0)"
 )
+
+_METADATA_HOSTNAMES: Final[frozenset[str]] = frozenset({
+    "metadata.google.internal",
+    "metadata.goog",
+    "instance-data",
+})
+_METADATA_IPS: Final[frozenset[str]] = frozenset({
+    "169.254.169.254",
+    "169.254.170.2",
+    "fd00:ec2::254",
+})
+
+
+def _is_loopback_host(hostname: str) -> bool:
+    h = (hostname or "").strip().lower().rstrip(".").strip("[]")
+    if h == "localhost":
+        return True
+    try:
+        ip = ipaddress.ip_address(h)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        return ip.is_loopback
+    except ValueError:
+        return False
+
+
+def _validate_ssrf_ip(
+    ip_obj: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    *,
+    allow_loopback: bool = False,
+) -> str | None:
+    """Return block reason string if IP is disallowed for SSRF safety, else None."""
+    if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
+        ip_obj = ip_obj.ipv4_mapped
+    if str(ip_obj) in _METADATA_IPS:
+        return f"Blocked cloud metadata endpoint ({ip_obj})"
+    if ip_obj.is_link_local:
+        return f"Blocked link-local address ({ip_obj})"
+    if ip_obj.is_unspecified:
+        return f"Blocked unspecified address ({ip_obj})"
+    if ip_obj.is_multicast:
+        return f"Blocked multicast address ({ip_obj})"
+    if ip_obj.is_loopback:
+        if not allow_loopback:
+            return f"Blocked loopback address ({ip_obj})"
+        return None
+    if ip_obj.is_private or ip_obj.is_reserved:
+        return f"Blocked private/reserved address ({ip_obj})"
+    return None
+
+
+def check_ssrf_url(url: str, *, allow_loopback: bool = False) -> str | None:
+    """Validate URL hostname and resolved IPs against SSRF targets.
+
+    Returns a descriptive block reason string if blocked, or None if allowed.
+    """
+    parsed = urllib.parse.urlsplit(url or "")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return "Missing hostname"
+    if host in _METADATA_HOSTNAMES:
+        return f"Blocked cloud metadata hostname ({host})"
+
+    # Direct IP literal check
+    try:
+        ip_lit = ipaddress.ip_address(host.strip("[]"))
+        return _validate_ssrf_ip(ip_lit, allow_loopback=allow_loopback)
+    except ValueError:
+        pass
+
+    # If hostname resolves via DNS, validate every resolved IPv4/IPv6 address
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or None, type=socket.SOCK_STREAM)
+    except socket.gaierror:
+        # Let normal HTTP error handling report DNS failures cleanly
+        return None
+    for info in infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        raw_ip = sockaddr[0]
+        try:
+            ip_obj = ipaddress.ip_address(raw_ip)
+        except ValueError:
+            continue
+        reason = _validate_ssrf_ip(ip_obj, allow_loopback=allow_loopback)
+        if reason is not None:
+            return reason
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,11 +209,18 @@ class HttpResponse:
 class TrackingRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Intercepts and records HTTP redirects for audit reporting."""
 
-    def __init__(self, max_redirects: int = 10, follow_redirects: bool = True):
+    def __init__(
+        self,
+        max_redirects: int = 10,
+        follow_redirects: bool = True,
+        allow_loopback: bool = False,
+    ):
         super().__init__()
         self.max_redirects = max_redirects
         self.follow_redirects = follow_redirects
+        self.allow_loopback = allow_loopback
         self.history: list[RedirectRecord] = []
+        self.ssrf_block_reason: str | None = None
 
     def redirect_request(
         self,
@@ -152,6 +249,12 @@ class TrackingRedirectHandler(urllib.request.HTTPRedirectHandler):
 
         if len(self.history) >= self.max_redirects:
             return None
+
+        # SSRF guard on every redirect hop
+        block_reason = check_ssrf_url(resolved_target, allow_loopback=self.allow_loopback)
+        if block_reason is not None:
+            self.ssrf_block_reason = block_reason
+            raise urllib.error.URLError(f"SSRFBlockedError: {block_reason}")
 
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -369,6 +472,23 @@ class HttpClient:
                 error_type="InvalidURLError",
             )
 
+        # SSRF validation on initial URL (loopback permitted only when seed URL itself is loopback)
+        seed_host = (urllib.parse.urlsplit(url).hostname or "").strip().lower()
+        allow_loopback_for_req = _is_loopback_host(seed_host)
+        ssrf_reason = check_ssrf_url(url, allow_loopback=allow_loopback_for_req)
+        if ssrf_reason is not None:
+            return HttpResponse(
+                url=url,
+                final_url=url,
+                status_code=None,
+                headers={},
+                content=b"",
+                response_time_ms=0.0,
+                redirect_history=[],
+                error=f"SSRF protection blocked request: {ssrf_reason}",
+                error_type="SSRFBlockedError",
+            )
+
         # Prepare request headers
         merged_headers: dict[str, str] = {
             "User-Agent": self.user_agent,
@@ -385,6 +505,7 @@ class HttpClient:
             redirect_handler = TrackingRedirectHandler(
                 max_redirects=effective_max_redirects,
                 follow_redirects=effective_follow,
+                allow_loopback=allow_loopback_for_req,
             )
 
             handlers: list[urllib.request.BaseHandler] = [

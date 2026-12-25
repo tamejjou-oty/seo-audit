@@ -9,6 +9,8 @@ from __future__ import annotations
 from reportlab.lib.colors import HexColor
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 
+from engine.reports.bidi import ensure_unicode_fonts
+
 # =============================================================================
 # Color Palette
 # =============================================================================
@@ -57,12 +59,15 @@ class ReportStyles:
 
     def __init__(self) -> None:
         self._base = getSampleStyleSheet()
+        font_reg, font_bold = ensure_unicode_fonts()
+        self.font_regular = font_reg
+        self.font_bold = font_bold
 
         # Document Headers
         self.doc_title = ParagraphStyle(
             "DocTitle",
             parent=self._base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=22,
             leading=26,
             textColor=COLOR_PRIMARY,
@@ -72,7 +77,7 @@ class ReportStyles:
         self.doc_subtitle = ParagraphStyle(
             "DocSubtitle",
             parent=self._base["Normal"],
-            fontName="Helvetica",
+            fontName=font_reg,
             fontSize=11,
             leading=15,
             textColor=COLOR_TEXT_MUTED,
@@ -82,7 +87,7 @@ class ReportStyles:
         self.h1 = ParagraphStyle(
             "ReportH1",
             parent=self._base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=14,
             leading=18,
             textColor=COLOR_PRIMARY,
@@ -94,7 +99,7 @@ class ReportStyles:
         self.h2 = ParagraphStyle(
             "ReportH2",
             parent=self._base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=11,
             leading=15,
             textColor=COLOR_PRIMARY,
@@ -106,7 +111,7 @@ class ReportStyles:
         self.h3 = ParagraphStyle(
             "ReportH3",
             parent=self._base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=9.5,
             leading=13,
             textColor=COLOR_PRIMARY_LIGHT,
@@ -119,7 +124,7 @@ class ReportStyles:
         self.body = ParagraphStyle(
             "ReportBody",
             parent=self._base["Normal"],
-            fontName="Helvetica",
+            fontName=font_reg,
             fontSize=8.5,
             leading=12,
             textColor=COLOR_TEXT,
@@ -129,13 +134,13 @@ class ReportStyles:
         self.body_bold = ParagraphStyle(
             "ReportBodyBold",
             parent=self.body,
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
         )
 
         self.body_muted = ParagraphStyle(
             "ReportBodyMuted",
             parent=self.body,
-            fontName="Helvetica",
+            fontName=font_reg,
             fontSize=8,
             leading=11,
             textColor=COLOR_TEXT_MUTED,
@@ -145,7 +150,7 @@ class ReportStyles:
         self.table_header = ParagraphStyle(
             "TableHeader",
             parent=self._base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=8,
             leading=10,
             textColor=COLOR_WHITE,
@@ -155,7 +160,7 @@ class ReportStyles:
         self.table_cell = ParagraphStyle(
             "TableCell",
             parent=self._base["Normal"],
-            fontName="Helvetica",
+            fontName=font_reg,
             fontSize=7.5,
             leading=10,
             textColor=COLOR_TEXT,
@@ -165,13 +170,13 @@ class ReportStyles:
         self.table_cell_bold = ParagraphStyle(
             "TableCellBold",
             parent=self.table_cell,
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
         )
 
         self.table_cell_url = ParagraphStyle(
             "TableCellUrl",
             parent=self.table_cell,
-            fontName="Helvetica",
+            fontName=font_reg,
             fontSize=7,
             leading=9,
             textColor=COLOR_ACCENT,
@@ -181,7 +186,7 @@ class ReportStyles:
         self.table_cell_code = ParagraphStyle(
             "TableCellCode",
             parent=self.table_cell,
-            fontName="Courier",
+            fontName=font_reg,
             fontSize=7,
             leading=9,
             textColor=COLOR_PRIMARY_LIGHT,
@@ -192,7 +197,7 @@ class ReportStyles:
         self.kpi_value = ParagraphStyle(
             "KpiValue",
             parent=self._base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=18,
             leading=22,
             textColor=COLOR_PRIMARY,
@@ -202,7 +207,7 @@ class ReportStyles:
         self.kpi_label = ParagraphStyle(
             "KpiLabel",
             parent=self._base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=7.5,
             leading=9,
             textColor=COLOR_TEXT_MUTED,
@@ -212,7 +217,7 @@ class ReportStyles:
         self.badge_critical = ParagraphStyle(
             "BadgeCritical",
             parent=self._base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=7,
             leading=8.5,
             textColor=COLOR_CRITICAL,
@@ -222,7 +227,7 @@ class ReportStyles:
         self.badge_warning = ParagraphStyle(
             "BadgeWarning",
             parent=self._base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=7,
             leading=8.5,
             textColor=COLOR_WARNING,
@@ -232,7 +237,7 @@ class ReportStyles:
         self.badge_info = ParagraphStyle(
             "BadgeInfo",
             parent=self._base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=7,
             leading=8.5,
             textColor=COLOR_INFO,
@@ -242,7 +247,7 @@ class ReportStyles:
         self.badge_success = ParagraphStyle(
             "BadgeSuccess",
             parent=self._base["Normal"],
-            fontName="Helvetica-Bold",
+            fontName=font_bold,
             fontSize=7,
             leading=8.5,
             textColor=COLOR_SUCCESS,

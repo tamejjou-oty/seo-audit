@@ -1791,6 +1791,49 @@ def extract_evidence(details: dict[str, Any]) -> tuple[str, str, str]:
         measured = f"{details['hops_count']} hops"
         expected = "1 direct hop"
 
+    # Internal links to redirect
+    if measured == "-" and details.get("redirect_status") is not None:
+        r_stat = details["redirect_status"]
+        f_stat = details.get("final_status")
+        measured = f"HTTP {r_stat} -> {f_stat}" if f_stat is not None else f"HTTP {r_stat}"
+        expected = "Direct HTTP 200 URL"
+
+    # Duplicate content evidence (titles, meta descriptions, H1s)
+    if "duplicate_count" in details:
+        measured = f"{details['duplicate_count']} pages share"
+    if "meta_description" in details and details["meta_description"]:
+        desc_preview = str(details["meta_description"]).strip()
+        if len(desc_preview) > 140:
+            desc_preview = desc_preview[:137] + "..."
+        expected = expected if expected != "-" else "Unique meta description"
+    else:
+        desc_preview = ""
+
+    # ARIA missing ID references
+    aria_refs_ctx = ""
+    missing_refs = details.get("missing_refs")
+    if isinstance(missing_refs, list) and missing_refs:
+        measured = f"{len(missing_refs)} missing ID(s)"
+        expected = "Valid in-page element IDs"
+        formatted_refs = []
+        for ref in missing_refs[:5]:
+            if isinstance(ref, dict):
+                attr = ref.get("attribute") or "aria-*"
+                mid = ref.get("missing_id") or "?"
+                formatted_refs.append(f'{attr}="{mid}"')
+        if formatted_refs:
+            aria_refs_ctx = "Missing ARIA ref: " + ", ".join(formatted_refs)
+
+    # Non-reciprocal hreflang evidence
+    hreflang_ctx = ""
+    non_recip = details.get("non_reciprocal_targets")
+    if isinstance(non_recip, list) and non_recip:
+        measured = f"{len(non_recip)} missing return"
+        expected = "Bidirectional hreflang links"
+        sample_targets = ", ".join(str(t) for t in non_recip[:3])
+        extra = f" (+{len(non_recip) - 3} more)" if len(non_recip) > 3 else ""
+        hreflang_ctx = f"No return link from: {sample_targets}{extra}"
+
     # Screaming Frog parity evidence
     if "size_kb" in details:
         dims_str = f" ({details['dimensions']})" if details.get("dimensions") else ""
@@ -1808,6 +1851,22 @@ def extract_evidence(details: dict[str, Any]) -> tuple[str, str, str]:
 
     # Additional context
     context_parts: list[str] = []
+    if desc_preview:
+        context_parts.append(f"Meta description: '{desc_preview}'")
+    if "title" in details and details["title"] and "duplicate_count" in details:
+        t_prev = str(details["title"]).strip()
+        if len(t_prev) > 120:
+            t_prev = t_prev[:117] + "..."
+        context_parts.append(f"Title: '{t_prev}'")
+    if "h1" in details and details["h1"] and "duplicate_count" in details:
+        h_prev = str(details["h1"]).strip()
+        if len(h_prev) > 120:
+            h_prev = h_prev[:117] + "..."
+        context_parts.append(f"H1: '{h_prev}'")
+    if aria_refs_ctx:
+        context_parts.append(aria_refs_ctx)
+    if hreflang_ctx:
+        context_parts.append(hreflang_ctx)
     if "canonical_url" in details and details["canonical_url"]:
         context_parts.append(f"Canonical: {details['canonical_url']}")
     if details.get("redirect_status") is not None:
@@ -1825,7 +1884,14 @@ def extract_evidence(details: dict[str, Any]) -> tuple[str, str, str]:
     if "anchor_text" in details and details["anchor_text"]:
         context_parts.append(f"Anchor: '{details['anchor_text']}'")
     if details.get("image_url"):
-        context_parts.append(f"Image: {details['image_url']}")
+        img_u = str(details["image_url"])
+        context_parts.append(f"Image: {img_u}")
+        if details.get("status_code") == 403 and (
+            details.get("is_third_party") or "googleapis.com" in img_u.lower()
+        ):
+            context_parts.append(
+                "Note: HTTP 403 from third-party host — may be API-key/Referer or bot restriction; verify manually in browser"
+            )
     if details.get("resource_url"):
         context_parts.append(f"Resource: {details['resource_url']}")
     if details.get("content_type"):

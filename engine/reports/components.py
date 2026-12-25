@@ -14,6 +14,8 @@ from reportlab.graphics.shapes import Drawing, Rect, String
 from reportlab.lib.colors import HexColor
 from reportlab.platypus import HRFlowable, Image, Paragraph, Spacer, Table, TableStyle
 
+from engine.reports.bidi import shape_bidi_text
+from engine.reports.i18n import tr
 from engine.reports.styles import (
     COLOR_BG_CARD,
     COLOR_BORDER,
@@ -63,21 +65,25 @@ def create_header_banner(
     domain: str,
     audit_date: str,
     project_name: str | None = None,
+    language: str = "en",
 ) -> list[object]:
     """Generate the branded top banner for the first page with official icon."""
     styles = ReportStyles.get_instance()
     flowables: list[object] = []
 
-    proj_info = f"  |  Project: {escape(project_name)}" if project_name else ""
+    proj_lbl = escape(tr("project", language))
+    dom_lbl = escape(tr("target_domain", language))
+    date_lbl = escape(tr("audit_date", language))
+    proj_info = f"  |  {proj_lbl} {escape(shape_bidi_text(project_name))}" if project_name else ""
     text_block = [
         Paragraph(
             "<font color='#2563eb'><b>SEO TOP AUDIT</b></font>  |  CRAWL · ANALYZE · OPTIMIZE",
             styles.body_muted,
         ),
-        Paragraph(escape(report_title), styles.doc_title),
+        Paragraph(escape(shape_bidi_text(report_title)), styles.doc_title),
         Paragraph(
-            f"<b>Target Domain:</b> <font color='#2563eb'><b>{escape(domain)}</b></font>  |  "
-            f"<b>Audit Date:</b> {escape(audit_date)}{proj_info}",
+            f"<b>{dom_lbl}</b> <font color='#2563eb'><b>{escape(domain)}</b></font>  |  "
+            f"<b>{date_lbl}</b> {escape(audit_date)}{proj_info}",
             styles.body_muted,
         ),
     ]
@@ -110,7 +116,7 @@ def create_header_banner(
     return flowables
 
 
-def create_kpi_summary_grid(data: AuditReportData) -> Table:
+def create_kpi_summary_grid(data: AuditReportData, language: str = "en") -> Table:
     """Construct a horizontal KPI summary card grid displaying key metrics."""
     styles = ReportStyles.get_instance()
 
@@ -146,11 +152,11 @@ def create_kpi_summary_grid(data: AuditReportData) -> Table:
             ),
         ],
         [
-            Paragraph("TOTAL PAGES", styles.kpi_label),
-            Paragraph("PAGES W/ ISSUES", styles.kpi_label),
-            Paragraph("CRITICAL ISSUES", styles.kpi_label),
-            Paragraph("WARNINGS", styles.kpi_label),
-            Paragraph("HEALTH SCORE", styles.kpi_label),
+            Paragraph(escape(tr("kpi_total_pages", language)), styles.kpi_label),
+            Paragraph(escape(tr("kpi_pages_findings", language)), styles.kpi_label),
+            Paragraph(escape(tr("kpi_critical", language)), styles.kpi_label),
+            Paragraph(escape(tr("kpi_warnings", language)), styles.kpi_label),
+            Paragraph(escape(tr("kpi_health_score", language)), styles.kpi_label),
         ],
     ]
 
@@ -268,7 +274,7 @@ def create_severity_bar_drawing(
     return d
 
 
-def create_badge(severity: str) -> Table:
+def create_badge(severity: str, language: str = "en") -> Table:
     """Render a colored status badge pill flowable."""
     styles = ReportStyles.get_instance()
     sev = severity.lower().strip()
@@ -276,19 +282,19 @@ def create_badge(severity: str) -> Table:
     if sev == "critical":
         bg = COLOR_CRITICAL_BG
         border = COLOR_CRITICAL_BORDER
-        p = Paragraph("CRITICAL", styles.badge_critical)
+        p = Paragraph(escape(tr("badge_critical", language)), styles.badge_critical)
     elif sev == "warning":
         bg = COLOR_WARNING_BG
         border = COLOR_WARNING_BORDER
-        p = Paragraph("WARNING", styles.badge_warning)
+        p = Paragraph(escape(tr("badge_warning", language)), styles.badge_warning)
     elif sev == "info":
         bg = COLOR_INFO_BG
         border = COLOR_INFO_BORDER
-        p = Paragraph("INFO", styles.badge_info)
+        p = Paragraph(escape(tr("badge_info", language)), styles.badge_info)
     else:
         bg = COLOR_SUCCESS_BG
         border = COLOR_SUCCESS_BORDER
-        p = Paragraph("PASSED", styles.badge_success)
+        p = Paragraph(escape(tr("badge_passed", language)), styles.badge_success)
 
     badge_table = Table([[p]], colWidths=[58.0])
     badge_table.setStyle(
@@ -311,7 +317,7 @@ def create_badge(severity: str) -> Table:
 def format_url_paragraph(url: str, is_bold: bool = False) -> Paragraph:
     """Format a URL into a safe wrapping Paragraph that avoids cell overflow."""
     styles = ReportStyles.get_instance()
-    escaped = escape(url)
+    escaped = escape(shape_bidi_text(url))
     style = styles.table_cell_bold if is_bold else styles.table_cell_url
     return Paragraph(escaped, style)
 
@@ -321,20 +327,35 @@ def create_callout_box(
     title: str | None = None,
     color: HexColor = COLOR_PRIMARY_LIGHT,
     bg_color: HexColor = COLOR_BG_CARD,
+    rtl: bool = False,
 ) -> Table:
-    """Render an indented callout box with a colored left accent border."""
+    """Render an indented callout box with a colored left (or right for RTL) accent border."""
+    from reportlab.lib.enums import TA_RIGHT
+    from reportlab.lib.styles import ParagraphStyle
+
     styles = ReportStyles.get_instance()
+    title_style = (
+        ParagraphStyle("CalloutTitleRTL", parent=styles.body_bold, alignment=TA_RIGHT)
+        if rtl
+        else styles.body_bold
+    )
+    body_style = (
+        ParagraphStyle("CalloutBodyRTL", parent=styles.body, alignment=TA_RIGHT)
+        if rtl
+        else styles.body
+    )
     paragraphs: list[object] = []
     if title:
-        paragraphs.append(Paragraph(f"<b>{escape(title)}</b>", styles.body_bold))
-    paragraphs.append(Paragraph(escape(text), styles.body))
+        paragraphs.append(Paragraph(f"<b>{escape(shape_bidi_text(title))}</b>", title_style))
+    paragraphs.append(Paragraph(escape(shape_bidi_text(text)), body_style))
 
+    border_cmd = ("LINEAFTER", (-1, 0), (-1, -1), 3.0, color) if rtl else ("LINEBEFORE", (0, 0), (0, -1), 3.0, color)
     callout_table = Table([[paragraphs]], colWidths=[540.0])
     callout_table.setStyle(
         TableStyle(
             [
                 ("BACKGROUND", (0, 0), (-1, -1), bg_color),
-                ("LINEBEFORE", (0, 0), (0, -1), 3.0, color),
+                border_cmd,
                 ("BOX", (0, 0), (-1, -1), 0.5, COLOR_BORDER),
                 ("TOPPADDING", (0, 0), (-1, -1), 7),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 7),

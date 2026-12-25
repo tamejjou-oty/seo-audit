@@ -768,8 +768,8 @@ class Crawler:
 
                 rendered = render_url_locally(
                     resp.final_url,
-                    timeout_seconds=max(float(self.config.timeout), 45.0),
-                    virtual_time_budget_ms=5000,
+                    timeout_seconds=min(45.0, max(float(self.config.timeout), 25.0)),
+                    virtual_time_budget_ms=3500,
                 )
                 with self._js_render_lock:
                     self._js_backend = rendered.backend
@@ -1310,6 +1310,29 @@ class Crawler:
             from engine.crawler.js_renderer import detect_renderer_capabilities
 
             caps = detect_renderer_capabilities()
+            # Collect site-level DNS/SPF/SSL/404/CDN/security/resource diagnostics
+            # embedded inside rendering_info.parsed["site_diagnostics"] so ZERO DB migration is needed.
+            site_diagnostics_payload: dict[str, Any] = {}
+            if self.config.fetch_site_artifacts and status == CrawlStatus.COMPLETED and crawled_pages:
+                try:
+                    from engine.crawler.site_diagnostics import collect_site_diagnostics
+
+                    seed_page_obj = next(
+                        (p for p in crawled_pages if p.url == norm_seed or p.final_url == norm_seed),
+                        crawled_pages[0],
+                    )
+                    seed_html_str = getattr(seed_page_obj, "raw_html", "") or ""
+                    if isinstance(seed_html_str, (bytes, bytearray)):
+                        seed_html_str = seed_html_str.decode("utf-8", errors="replace")
+                    site_diagnostics_payload = collect_site_diagnostics(
+                        seed_url=seed_page_obj.final_url or seed_page_obj.url or norm_seed,
+                        seed_html=seed_html_str,
+                        seed_headers=getattr(seed_page_obj, "headers", None) or {},
+                        http_client=self.http_client,
+                    )
+                except Exception as diag_exc:
+                    logger.warning("Site diagnostics collection skipped for %s: %s", norm_seed, diag_exc)
+
             with self._js_render_lock:
                 self._record_site_artifact(
                     artifact_type="rendering_info",
@@ -1332,6 +1355,7 @@ class Crawler:
                         "image_metadata": image_metadata,
                         "blocked_resources": blocked_resources,
                         "image_verification": image_verification_summary,
+                        "site_diagnostics": site_diagnostics_payload,
                     },
                 )
 

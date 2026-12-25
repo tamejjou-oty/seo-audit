@@ -1069,6 +1069,15 @@ pub fn build_generate_report_payload(
     report_type: Option<&str>,
     output_path: Option<&str>,
 ) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    build_generate_report_payload_with_language(audit_run_id, report_type, output_path, None)
+}
+
+pub fn build_generate_report_payload_with_language(
+    audit_run_id: &str,
+    report_type: Option<&str>,
+    output_path: Option<&str>,
+    language: Option<&str>,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let trimmed_id = audit_run_id.trim();
     if trimmed_id.is_empty() {
         return Err("MISSING_FIELD: audit_run_id cannot be empty".to_string());
@@ -1092,6 +1101,13 @@ pub fn build_generate_report_payload(
         let trimmed_op = op.trim();
         if !trimmed_op.is_empty() {
             payload.insert("output_path".to_string(), serde_json::json!(trimmed_op));
+        }
+    }
+
+    if let Some(lang) = language {
+        let norm_lang = lang.trim().to_lowercase();
+        if norm_lang == "en" || norm_lang == "fr" || norm_lang == "ar" {
+            payload.insert("language".to_string(), serde_json::json!(norm_lang));
         }
     }
 
@@ -1159,11 +1175,13 @@ pub async fn generate_report(
     audit_run_id: String,
     report_type: Option<String>,
     output_path: Option<String>,
+    language: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let payload = build_generate_report_payload(
+    let payload = build_generate_report_payload_with_language(
         &audit_run_id,
         report_type.as_deref(),
         output_path.as_deref(),
+        language.as_deref(),
     )?;
     state.send_command_async("generate_report", payload, Duration::from_secs(10)).await
 }

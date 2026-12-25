@@ -13,6 +13,20 @@ from xml.sax.saxutils import escape
 
 from reportlab.platypus import KeepTogether, PageBreak, Paragraph, Spacer, Table, TableStyle
 
+from engine.reports.bidi import shape_bidi_text
+from engine.reports.i18n import normalize_report_language, tr
+from engine.reports.i18n_kb import get_localized_area_desc, get_localized_client_issue
+from engine.reports.intelligence_sections import (
+    build_backlinks_section,
+    build_competitor_comparison_section,
+    build_keyword_performance_section,
+    build_module_coverage_matrix,
+)
+from engine.reports.snapshot_sections import (
+    build_diagnostics_block,
+    build_homepage_snapshot_block,
+    build_keyword_usage_matrix,
+)
 from engine.reports.components import (
     create_badge,
     create_callout_box,
@@ -62,9 +76,28 @@ STANDARD_CATEGORY_ORDER = (
 class ClientReportGenerator:
     """Generates the non-technical Executive Client Report flowables."""
 
-    def __init__(self, data: AuditReportData) -> None:
+    def __init__(self, data: AuditReportData, language: str = "en") -> None:
         self.data = data
+        self.language = normalize_report_language(language)
+        self.is_rtl = self.language == "ar"
         self.styles = ReportStyles.get_instance()
+        if self.is_rtl:
+            from reportlab.lib.enums import TA_RIGHT
+            from reportlab.lib.styles import ParagraphStyle
+
+            self._h1 = ParagraphStyle("ClientH1RTL", parent=self.styles.h1, alignment=TA_RIGHT)
+            self._h2 = ParagraphStyle("ClientH2RTL", parent=self.styles.h2, alignment=TA_RIGHT)
+            self._body = ParagraphStyle("ClientBodyRTL", parent=self.styles.body, alignment=TA_RIGHT)
+            self._body_muted = ParagraphStyle("ClientMutedRTL", parent=self.styles.body_muted, alignment=TA_RIGHT)
+            self._card_body = ParagraphStyle("ClientCardRTL", parent=self.styles.table_cell, alignment=TA_RIGHT)
+            self._card_title = ParagraphStyle("ClientCardTitleRTL", parent=self.styles.table_cell_bold, alignment=TA_RIGHT)
+        else:
+            self._h1 = self.styles.h1
+            self._h2 = self.styles.h2
+            self._body = self.styles.body
+            self._body_muted = self.styles.body_muted
+            self._card_body = self.styles.table_cell
+            self._card_title = self.styles.table_cell_bold
 
     def build_flowables(self) -> list[object]:
         """Assemble all flowables for the Client Report."""
@@ -73,10 +106,11 @@ class ClientReportGenerator:
         # 1. Header Banner
         flowables.extend(
             create_header_banner(
-                report_title="WEBSITE SEO AUDIT REPORT",
+                report_title=tr("client_doc_title", self.language, shape=False),
                 domain=self.data.domain,
                 audit_date=self.data.audit_date,
                 project_name=self.data.project.name if self.data.project else "Default Project",
+                language=self.language,
             )
         )
         render_info = self._parse_crawl_mode_summary()
@@ -99,19 +133,17 @@ class ClientReportGenerator:
         flowables.append(Spacer(1, 10))
 
         # 2. Executive Overview & Site Health
-        flowables.append(Paragraph("<b>Executive Overview</b>", self.styles.h2))
+        flowables.append(Paragraph(f"<b>{escape(tr('exec_overview', self.language))}</b>", self._h2))
         flowables.append(
             Paragraph(
-                "This report summarizes what was reviewed on your website in plain language, "
-                "highlights the most important problems affecting visitors or search visibility, "
-                "and outlines a clear order for improvements.",
-                self.styles.body,
+                escape(tr("exec_overview_intro", self.language)),
+                self._body,
             )
         )
         flowables.append(Spacer(1, 8))
 
         # KPI Metric Grid
-        flowables.append(create_kpi_summary_grid(self.data))
+        flowables.append(create_kpi_summary_grid(self.data, language=self.language))
         flowables.append(Spacer(1, 4))
         if self.data.total_pages_crawled == 0:
             score_expl = (
@@ -119,12 +151,7 @@ class ClientReportGenerator:
                 "at least one page can be analyzed.</i>"
             )
         else:
-            score_expl = (
-                "<i>* The Health Score is an internal diagnostic benchmark based on confirmed "
-                "critical and warning findings relative to pages reviewed. Informational "
-                "notices do not lower the score. It is not an official Google ranking score "
-                "or guarantee.</i>"
-            )
+            score_expl = f"<i>{escape(tr('score_footnote', self.language))}</i>"
             if (
                 self.data.template_adjusted_score is not None
                 and self.data.health_score is not None
@@ -164,16 +191,22 @@ class ClientReportGenerator:
 
         # 4. Report Scope & Limitations
         flowables.append(self._build_scope_and_limitations_section())
-        flowables.append(Spacer(1, 14))
+        snap_client = build_homepage_snapshot_block(self.data, self.language, include_full_social=False)
+        if snap_client:
+            flowables.append(Spacer(1, 8))
+            flowables.extend(snap_client)
+        diag_client = build_diagnostics_block(self.data, self.language)
+        if diag_client:
+            flowables.append(Spacer(1, 8))
+            flowables.extend(diag_client)
+        flowables.append(PageBreak())
 
-        # 5. Main Findings by Plain-Language Area
-        flowables.append(Paragraph("<b>What We Found by Area</b>", self.styles.h2))
+        # 5. Main Findings by Plain-Language Area (starts cleanly at top of page)
+        flowables.append(Paragraph(f"<b>{escape(tr('what_we_found', self.language))}</b>", self._h2))
         flowables.append(
             Paragraph(
-                "Each section below explains what was found, why it matters to your business "
-                "or visitors, and the recommended next step. Full technical evidence is kept "
-                "separately in the Developer Report.",
-                self.styles.body,
+                escape(tr("what_we_found_intro", self.language)),
+                self._body,
             )
         )
         flowables.append(Spacer(1, 8))
@@ -184,39 +217,50 @@ class ClientReportGenerator:
         flowables.append(PageBreak())
         flowables.extend(
             create_header_banner(
-                report_title="RECOMMENDED ACTION PLAN",
+                report_title=tr("action_plan_title", self.language, shape=False),
                 domain=self.data.domain,
                 audit_date=self.data.audit_date,
                 project_name=self.data.project.name if self.data.project else "Default Project",
+                language=self.language,
             )
         )
-        flowables.append(Spacer(1, 10))
-        flowables.append(Paragraph("<b>Prioritized Next Steps</b>", self.styles.h2))
+        flowables.append(Spacer(1, 2))
+        flowables.append(Paragraph(f"<b>{escape(tr('prioritized_next_steps', self.language))}</b>", self.styles.h2))
         flowables.append(
             Paragraph(
-                "Actions below are grouped by urgency and based strictly on the actual findings "
-                "from this audit. Addressing Priority 1 items first resolves the most important "
-                "barriers for visitors and search engines.",
+                escape(tr("roadmap_intro", self.language)),
                 self.styles.body,
             )
         )
-        flowables.append(Spacer(1, 10))
+        flowables.append(Spacer(1, 2))
 
         flowables.extend(self._build_strategic_recommendations())
-        flowables.append(Spacer(1, 12))
+        flowables.append(Spacer(1, 3))
         flowables.append(self._build_roadmap_table())
-        flowables.append(Spacer(1, 12))
+        kw_section = self._build_keyword_opportunities_section()
+        if kw_section:
+            flowables.append(Spacer(1, 6))
+            flowables.extend(kw_section)
+        kw_mat = build_keyword_usage_matrix(self.data, self.language)
+        if kw_mat:
+            flowables.append(Spacer(1, 6))
+            flowables.extend(kw_mat)
+        flowables.append(Spacer(1, 5))
+        flowables.extend(build_keyword_performance_section(self.data, self.language, developer_mode=False))
+        flowables.append(Spacer(1, 6))
+        flowables.extend(build_competitor_comparison_section(self.data, self.language, developer_mode=False))
+        flowables.append(Spacer(1, 6))
+        flowables.extend(build_backlinks_section(self.data, self.language, developer_mode=False))
+        flowables.append(Spacer(1, 6))
+        flowables.extend(build_module_coverage_matrix(self.data, self.language))
+        flowables.append(Spacer(1, 5))
         flowables.append(
             create_callout_box(
-                "This automated audit reviews publicly accessible HTML pages, links, metadata, "
-                "images, structured data, and site files (robots.txt, sitemaps, and optional llms.txt). "
-                "It does not measure real-user Core Web Vitals (field data), Google Search Console "
-                "indexation reports, external backlink authority, paid ads, or business content "
-                "quality. Re-run this audit after your developer completes Priority 1 and Priority 2 "
-                "items to verify measurable progress.",
-                title="Checks Outside This Automated Audit",
+                tr("outside_audit_body", self.language, shape=False),
+                title=tr("outside_audit_title", self.language, shape=False),
                 color=COLOR_PRIMARY_LIGHT,
                 bg_color=COLOR_BG_CARD,
+                rtl=self.is_rtl,
             )
         )
 
@@ -226,11 +270,11 @@ class ClientReportGenerator:
         """Build an at-a-glance scorecard summarizing status across every audited SEO area."""
         rows = [
             [
-                Paragraph("<b>Website Area</b>", self.styles.table_header),
-                Paragraph("<b>Status</b>", self.styles.table_header),
-                Paragraph("<b>Critical</b>", self.styles.table_header),
-                Paragraph("<b>Warnings</b>", self.styles.table_header),
-                Paragraph("<b>Notes</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(tr('th_area', self.language))}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(tr('th_status', self.language))}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(tr('th_critical', self.language))}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(tr('th_warnings', self.language))}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(tr('th_notes', self.language))}</b>", self.styles.table_header),
             ]
         ]
         for cat in STANDARD_CATEGORY_ORDER:
@@ -243,17 +287,22 @@ class ClientReportGenerator:
             info = sum(1 for i in items if getattr(i, "severity", "") == "info")
 
             if crit > 0:
-                status_badge = create_badge("critical")
+                status_badge = create_badge("critical", language=self.language)
             elif warn > 0:
-                status_badge = create_badge("warning")
+                status_badge = create_badge("warning", language=self.language)
             elif info > 0:
-                status_badge = create_badge("info")
+                status_badge = create_badge("info", language=self.language)
             else:
-                status_badge = create_badge("passed")
+                status_badge = create_badge("passed", language=self.language)
 
+            area_title = (
+                tr(f"area_{cat}", self.language)
+                if self.language in ("fr", "ar")
+                else cat_info["title"]
+            )
             rows.append(
                 [
-                    Paragraph(f"<b>{escape(cat_info['title'])}</b>", self.styles.table_cell),
+                    Paragraph(f"<b>{escape(area_title)}</b>", self.styles.table_cell),
                     status_badge,
                     Paragraph(str(crit), self.styles.table_cell),
                     Paragraph(str(warn), self.styles.table_cell),
@@ -271,16 +320,21 @@ class ClientReportGenerator:
                     ("INNERGRID", (0, 0), (-1, -1), 0.25, COLOR_BORDER),
                     ("ALIGN", (1, 0), (-1, -1), "CENTER"),
                     ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                    ("TOPPADDING", (0, 0), (-1, -1), 4),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                    ("TOPPADDING", (0, 0), (-1, -1), 2),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
                     ("LEFTPADDING", (0, 0), (-1, -1), 6),
                     ("RIGHTPADDING", (0, 0), (-1, -1), 6),
                 ]
             )
         )
+        scorecard_title = {
+            "en": "Area-by-Area Summary Scorecard",
+            "fr": "Tableau de bord par domaine",
+            "ar": "ملخص التقييم حسب مجال الموقع",
+        }.get(self.language, "Area-by-Area Summary Scorecard")
         return KeepTogether(
             [
-                Paragraph("<b>Area-by-Area Summary Scorecard</b>", self.styles.h3),
+                Paragraph(f"<b>{escape(shape_bidi_text(scorecard_title) if self.is_rtl else scorecard_title)}</b>", self._h2),
                 Spacer(1, 3),
                 tbl,
             ]
@@ -311,8 +365,9 @@ class ClientReportGenerator:
         header_p = Paragraph(
             f"<b>Overall Health Score &amp; Checks Summary</b> — "
             f"Overall Health Score: <b>{d.benchmark_score}% (Grade {escape(d.benchmark_grade)})</b>  |  "
-            f"Checks Passed: <b>{d.passed_checks_count} / {d.total_checks_count}</b>  |  "
-            f"Unique Rules: <b>{d.unique_critical_rules_count}</b> critical, "
+            f"Automated Checks Clean: <b>{d.passed_checks_count} / {d.total_checks_count}</b> "
+            f"(active diagnostic rules evaluated with zero findings)  |  "
+            f"Triggered Rules: <b>{d.unique_critical_rules_count}</b> critical, "
             f"<b>{d.unique_warning_rules_count}</b> warning",
             self.styles.body,
         )
@@ -369,43 +424,63 @@ class ClientReportGenerator:
 
     def _build_roadmap_table(self) -> object:
         """Build a concise effort-vs-impact roadmap grounded in actual findings."""
+        def _lt(en: str, fr: str, ar: str) -> str:
+            val = fr if self.language == "fr" else (ar if self.language == "ar" else en)
+            return shape_bidi_text(val) if self.is_rtl else val
+
         rows = [
             [
-                Paragraph("<b>Priority</b>", self.styles.table_header),
-                Paragraph("<b>Focus Item</b>", self.styles.table_header),
-                Paragraph("<b>Count</b>", self.styles.table_header),
-                Paragraph("<b>Est. Effort</b>", self.styles.table_header),
-                Paragraph("<b>Expected Impact</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(_lt('Priority', 'Priorité', 'الأولوية'))}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(_lt('Focus Item', 'Point prioritaire', 'البند المستهدف'))}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(_lt('Count', 'Nb', 'العدد'))}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(_lt('Est. Effort', 'Effort est.', 'الجهد المتوقع'))}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(_lt('Expected Impact', 'Impact attendu', 'الأثر المتوقع'))}</b>", self.styles.table_header),
             ]
         ]
         entries: list[tuple[str, str, int, str, str]] = []
         for sev, prio_label, effort, impact in (
-            ("critical", "P1 — Immediate", "Low–Medium", "High (unblocks indexing & visitors)"),
-            ("warning", "P2 — Short Term", "Low–Medium", "Medium (improves clarity & SEO)"),
-            ("info", "P3 — Optional", "Optional", "Low / Future-proofing"),
+            (
+                "critical",
+                _lt("P1 — Immediate", "P1 — Immédiat", "P1 — فوري"),
+                _lt("Low–Medium", "Faible–Moyen", "منخفض–متوسط"),
+                _lt("High (unblocks indexing & visitors)", "Élevé (débloque l'indexation)", "مرتفع (يرفع الوصول والفهرسة)"),
+            ),
+            (
+                "warning",
+                _lt("P2 — Short Term", "P2 — Court terme", "P2 — قريب المدى"),
+                _lt("Low–Medium", "Faible–Moyen", "منخفض–متوسط"),
+                _lt("Medium (improves clarity & SEO)", "Moyen (clarté & SEO)", "متوسط (يحسّن الوضوح وSEO)"),
+            ),
+            (
+                "info",
+                _lt("P3 — Optional", "P3 — Optionnel", "P3 — اختياري"),
+                _lt("Optional", "Optionnel", "اختياري"),
+                _lt("Low / Future-proofing", "Faible / Prévention", "منخفض / تحسين مستقبلي"),
+            ),
         ):
             items = self.data.issues_by_severity.get(sev, [])
             counts: dict[str, int] = {}
             for iss in items:
                 counts[iss.code] = counts.get(iss.code, 0) + 1
             for code in sorted(counts.keys(), key=lambda c: (-counts[c], c))[:4]:
-                info = get_client_issue_knowledge(code)
-                entries.append((prio_label, info["name"], counts[code], effort, impact))
+                info = get_localized_client_issue(code, self.language, get_client_issue_knowledge(code))
+                name_val = shape_bidi_text(info["name"]) if self.is_rtl else info["name"]
+                entries.append((prio_label, name_val, counts[code], effort, impact))
 
         if not entries:
             return Paragraph(
-                "<i>No action items are required based on the reviewed pages.</i>",
-                self.styles.body_muted,
+                f"<i>{escape(_lt('No action items are required based on the reviewed pages.', 'Aucune action requise selon les pages analysées.', 'لا توجد إجراءات مطلوبة بناءً على الصفحات المفحوصة.'))}</i>",
+                self._body_muted,
             )
 
         for prio, name, cnt, eff, imp in entries:
             rows.append(
                 [
-                    Paragraph(f"<b>{escape(prio)}</b>", self.styles.table_cell),
-                    Paragraph(escape(name), self.styles.table_cell),
+                    Paragraph(f"<b>{escape(prio)}</b>", self._card_body),
+                    Paragraph(escape(name), self._card_body),
                     Paragraph(str(cnt), self.styles.table_cell),
-                    Paragraph(escape(eff), self.styles.table_cell),
-                    Paragraph(escape(imp), self.styles.table_cell),
+                    Paragraph(escape(eff), self._card_body),
+                    Paragraph(escape(imp), self._card_body),
                 ]
             )
 
@@ -419,16 +494,21 @@ class ClientReportGenerator:
                     ("INNERGRID", (0, 0), (-1, -1), 0.25, COLOR_BORDER),
                     ("ALIGN", (2, 0), (3, -1), "CENTER"),
                     ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                    ("TOPPADDING", (0, 0), (-1, -1), 4),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                    ("TOPPADDING", (0, 0), (-1, -1), 2),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
                     ("LEFTPADDING", (0, 0), (-1, -1), 6),
                     ("RIGHTPADDING", (0, 0), (-1, -1), 6),
                 ]
             )
         )
+        roadmap_title = {
+            "en": "Implementation Roadmap (Top Findings)",
+            "fr": "Feuille de route de mise en œuvre (principaux constats)",
+            "ar": "خارطة طريق التنفيذ (أبرز الملاحظات)",
+        }.get(self.language, "Implementation Roadmap (Top Findings)")
         return KeepTogether(
             [
-                Paragraph("<b>Implementation Roadmap (Top Findings)</b>", self.styles.h3),
+                Paragraph(f"<b>{escape(shape_bidi_text(roadmap_title) if self.is_rtl else roadmap_title)}</b>", self._h2),
                 Spacer(1, 3),
                 tbl,
             ]
@@ -474,50 +554,38 @@ class ClientReportGenerator:
             color = COLOR_SUCCESS
             bg = COLOR_SUCCESS_BG
         elif d.critical_issues_count == 0:
-            top_warns = self._top_issue_names("warning")
-            warn_detail = (
-                f" The main improvements to review are: {', '.join(top_warns)}."
-                if top_warns
-                else ""
+            summary_text = tr("exec_body_warn", self.language, shape=False).format(
+                pages=d.total_pages_crawled,
+                domain=d.domain,
+                warns=d.warning_issues_count,
+                affected=d.pages_with_issues_count,
             )
-            summary_text = (
-                f"We reviewed {d.total_pages_crawled} page(s) on {d.domain} and found no "
-                f"critical problems. {d.warning_issues_count} warning(s) affecting search "
-                f"presentation or visitor experience were identified across "
-                f"{d.pages_with_issues_count} page(s).{warn_detail} Start with the Priority 2 "
-                "items in the Action Plan."
-            )
-            title = "Executive Summary: No Critical Blockers — Improvements Identified"
+            title = tr("exec_title_warn", self.language, shape=False)
             color = COLOR_PRIMARY_LIGHT
             bg = COLOR_BG_CARD
         else:
-            top_crits = self._top_issue_names("critical")
-            top_warns = self._top_issue_names("warning", limit=2)
-            parts = [
-                f"We reviewed {d.total_pages_crawled} page(s) on {d.domain} and found "
-                f"{d.critical_issues_count} critical finding(s) and "
-                f"{d.warning_issues_count} warning(s) across "
-                f"{d.pages_with_issues_count} unique page(s)."
-            ]
-            if top_crits:
-                parts.append(f"Most urgent items: {', '.join(top_crits)}.")
-            if top_warns:
-                parts.append(f"Key presentation opportunities: {', '.join(top_warns)}.")
-            parts.append(
-                "Immediate next step: review Priority 1 in the Action Plan and resolve the "
-                "confirmed critical problems first."
+            summary_text = tr("exec_body_crit", self.language, shape=False).format(
+                pages=d.total_pages_crawled,
+                domain=d.domain,
+                crits=d.critical_issues_count,
+                warns=d.warning_issues_count,
+                affected=d.pages_with_issues_count,
             )
-            summary_text = " ".join(parts)
-            title = "Executive Summary: Priority Problems Require Attention"
+            title = tr("exec_title_crit", self.language, shape=False)
             color = COLOR_CRITICAL
             bg = COLOR_BG_CARD
 
-        return create_callout_box(summary_text, title=title, color=color, bg_color=bg)
+        return create_callout_box(summary_text, title=title, color=color, bg_color=bg, rtl=self.is_rtl)
 
     def _build_severity_distribution_section(self) -> object:
         """Build the visual severity bar drawing and plain-language legend."""
         elements: list[object] = []
-        elements.append(Paragraph("<b>Findings Summary (Note: One page can have multiple findings)</b>", self.styles.h3))
+        sev_title = {
+            "en": "Findings Summary (Note: One page can have multiple findings)",
+            "fr": "Résumé des constats (une page peut avoir plusieurs constats)",
+            "ar": "ملخص الملاحظات (قد تحتوي الصفحة الواحدة على أكثر من ملاحظة)",
+        }.get(self.language, "Findings Summary (Note: One page can have multiple findings)")
+        elements.append(Paragraph(f"<b>{escape(shape_bidi_text(sev_title) if self.is_rtl else sev_title)}</b>", self._h2))
         elements.append(
             create_severity_bar_drawing(
                 critical=self.data.critical_issues_count,
@@ -584,7 +652,7 @@ class ClientReportGenerator:
 
         return create_callout_box(
             "\n".join(positives),
-            title="What Is Working Well (Verified Results)",
+            title=tr("what_working_well", self.language, shape=False),
             color=COLOR_SUCCESS,
             bg_color=COLOR_SUCCESS_BG,
         )
@@ -683,16 +751,26 @@ class ClientReportGenerator:
 
             sorted_codes = sorted(grouped.keys(), key=_sort_key)
 
+            from reportlab.lib.styles import ParagraphStyle
+
+            h2_no_chain = ParagraphStyle("ClientAreaH2", parent=self._h2, keepWithNext=False)
+            area_title = (
+                tr(f"area_{cat}", self.language)
+                if self.language in ("fr", "ar")
+                else cat_info["title"]
+            )
+            area_desc = get_localized_area_desc(cat, self.language, cat_info["description"])
             section_elements: list[object] = [
-                Paragraph(f"<b>{escape(cat_info['title'])}</b>", self.styles.h2),
-                Paragraph(escape(cat_info["description"]), self.styles.body_muted),
+                Paragraph(f"<b>{escape(area_title)}</b>", h2_no_chain),
+                Paragraph(escape(shape_bidi_text(area_desc)), self._body_muted),
                 Spacer(1, 5),
             ]
 
             for code in sorted_codes:
                 iss_list = grouped[code]
                 first_iss = iss_list[0]
-                info = get_client_issue_knowledge(code, getattr(first_iss, "message", ""))
+                raw_info = get_client_issue_knowledge(code, getattr(first_iss, "message", ""))
+                info = get_localized_client_issue(code, self.language, raw_info)
                 unique_pages = {
                     getattr(i, "page_id", None)
                     for i in iss_list
@@ -704,40 +782,38 @@ class ClientReportGenerator:
                     else f"{len(iss_list)} finding(s)"
                 )
                 sev_val = getattr(first_iss, "severity", "info")
-                badge = create_badge(sev_val)
+                badge = create_badge(sev_val, language=self.language)
                 samples = self._sample_urls_for_issues(iss_list, limit=3)
 
                 is_info_or_optional = (sev_val or "").strip().lower() == "info" or info.get("kind") == "optional"
                 verify_text = (
-                    "No fix required if intentional. If you choose to make a change, "
-                    "re-run the audit to confirm."
+                    tr("verify_optional", self.language)
                     if is_info_or_optional
-                    else "After updating the affected page(s), re-run the audit "
-                    "and confirm this finding count drops to 0."
+                    else tr("verify_action", self.language)
                 )
                 details_html = (
-                    f"<b>What we found:</b> {escape(info['what'])}<br/>"
-                    f"<b>Why it matters:</b> {escape(info['why'])}<br/>"
-                    f"<b>Recommended next step:</b> {escape(info['action'])}<br/>"
-                    f"<b>How to verify:</b> {verify_text}"
+                    f"<b>{escape(tr('card_what', self.language))}</b> {escape(shape_bidi_text(info['what']))}<br/>"
+                    f"<b>{escape(tr('card_why', self.language))}</b> {escape(shape_bidi_text(info['why']))}<br/>"
+                    f"<b>{escape(tr('card_action', self.language))}</b> {escape(shape_bidi_text(info['action']))}<br/>"
+                    f"<b>{escape(tr('card_verify', self.language))}</b> {verify_text}"
                 )
                 if samples:
-                    escaped_samples = ", ".join(escape(u) for u in samples)
+                    escaped_samples = ", ".join(escape(shape_bidi_text(u)) for u in samples)
                     extra = (
                         f" (+{len(unique_pages) - len(samples)} more in Developer Report)"
                         if len(unique_pages) > len(samples)
                         else ""
                     )
-                    details_html += f"<br/><b>Example page(s):</b> {escaped_samples}{extra}"
+                    details_html += f"<br/><b>{escape(tr('card_examples', self.language))}</b> {escaped_samples}{extra}"
 
                 card_rows = [
                     [
-                        Paragraph(f"<b>{escape(info['name'])}</b>", self.styles.table_cell_bold),
+                        Paragraph(f"<b>{escape(shape_bidi_text(info['name']))}</b>", self._card_title),
                         badge,
                         Paragraph(f"<b>{affected_label}</b>", self.styles.table_cell),
                     ],
                     [
-                        Paragraph(details_html, self.styles.table_cell),
+                        Paragraph(details_html, self._card_body),
                         "",
                         "",
                     ],
@@ -760,10 +836,14 @@ class ClientReportGenerator:
                         ]
                     )
                 )
-                section_elements.append(KeepTogether([card, Spacer(1, 6)]))
+                if len(section_elements) == 3:
+                    # Pair the area heading + subtitle with the first card flatly (no nested KeepTogether).
+                    flowables.append(KeepTogether(section_elements + [card, Spacer(1, 2)]))
+                    section_elements = []
+                else:
+                    flowables.append(KeepTogether([card, Spacer(1, 2)]))
 
-            section_elements.append(Spacer(1, 6))
-            flowables.extend(section_elements)
+            flowables.append(Spacer(1, 6))
 
         return flowables
 
@@ -776,11 +856,12 @@ class ClientReportGenerator:
         for iss in items:
             counts[iss.code] = counts.get(iss.code, 0) + 1
         sorted_codes = sorted(counts.keys(), key=lambda c: (-counts[c], c))[:max_items]
+        unit = "constat(s)" if self.language == "fr" else ("ملاحظة" if self.language == "ar" else "finding(s)")
         lines: list[str] = []
         for code in sorted_codes:
-            info = get_client_issue_knowledge(code)
+            info = get_localized_client_issue(code, self.language, get_client_issue_knowledge(code))
             lines.append(
-                f"• {info['name']} ({counts[code]} finding(s)): {info['action']}"
+                f"• {info['name']} ({counts[code]} {unit}): {info['action']}"
             )
         return lines
 
@@ -790,52 +871,174 @@ class ClientReportGenerator:
 
         # Priority 1: Critical
         p1_lines = self._priority_actions_for_severity("critical")
-        p1_body = (
-            "\n".join(p1_lines)
-            if p1_lines
-            else "No actions are currently required in this priority group."
-        )
+        p1_empty = {
+            "en": "No actions are currently required in this priority group.",
+            "fr": "Aucune action immédiate requise dans cette priorité.",
+            "ar": "لا توجد حالياً إجراءات مطلوبة ضمن هذه الأولوية.",
+        }.get(self.language, "No actions are currently required in this priority group.")
+        p1_title = {
+            "en": "Priority 1 — Fix Important Problems First",
+            "fr": "Priorité 1 — Corriger d'abord les problèmes critiques",
+            "ar": "الأولوية 1 — معالجة المشاكل المهمة أولاً",
+        }.get(self.language, "Priority 1 — Fix Important Problems First")
+        p1_body = "\n".join(p1_lines) if p1_lines else p1_empty
         flowables.append(
             create_callout_box(
                 p1_body,
-                title="Priority 1 — Fix Important Problems First",
+                title=p1_title,
                 color=COLOR_CRITICAL if p1_lines else COLOR_SUCCESS,
                 bg_color=COLOR_BG_CARD if p1_lines else COLOR_SUCCESS_BG,
+                rtl=self.is_rtl,
             )
         )
-        flowables.append(Spacer(1, 10))
+        flowables.append(Spacer(1, 4))
 
         # Priority 2: Warning
         p2_lines = self._priority_actions_for_severity("warning")
-        p2_body = (
-            "\n".join(p2_lines)
-            if p2_lines
-            else "No actions are currently required in this priority group."
-        )
+        p2_body = "\n".join(p2_lines) if p2_lines else p1_empty
         flowables.append(
             create_callout_box(
                 p2_body,
-                title="Priority 2 — Improve Search Presentation and Visitor Experience",
+                title=tr("prio_2_title", self.language, shape=False),
                 color=COLOR_WARNING if p2_lines else COLOR_SUCCESS,
                 bg_color=COLOR_BG_CARD if p2_lines else COLOR_SUCCESS_BG,
+                rtl=self.is_rtl,
             )
         )
-        flowables.append(Spacer(1, 10))
+        flowables.append(Spacer(1, 4))
 
         # Priority 3: Informational (optional improvements only from actual audit)
         p3_lines = self._priority_actions_for_severity("info")
-        p3_body = (
-            "\n".join(p3_lines)
-            if p3_lines
-            else "No optional improvements were flagged in this audit."
-        )
+        p3_empty = {
+            "en": "No optional improvements were flagged in this audit.",
+            "fr": "Aucune amélioration optionnelle signalée dans cet audit.",
+            "ar": "لم تُسجَّل تحسينات اختيارية في هذا التدقيق.",
+        }.get(self.language, "No optional improvements were flagged in this audit.")
+        p3_body = "\n".join(p3_lines) if p3_lines else p3_empty
         flowables.append(
             create_callout_box(
                 p3_body,
-                title="Priority 3 — Optional Improvements and Ongoing Maintenance",
+                title=tr("prio_3_title", self.language, shape=False),
                 color=COLOR_INFO,
                 bg_color=COLOR_BG_CARD,
+                rtl=self.is_rtl,
             )
         )
 
         return flowables
+
+    def _build_keyword_opportunities_section(self) -> list[object]:
+        """Build a concise Content & Keyword Opportunities table from real extracted rows."""
+        kws = self.data.keywords or []
+        if not kws:
+            return []
+        rows = [
+            [
+                Paragraph(f"<b>{escape(tr('kw_th_term', self.language))}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(tr('kw_th_intent', self.language))}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(tr('kw_th_pages', self.language))}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(tr('kw_th_freq', self.language))}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(tr('kw_th_score', self.language))}</b>", self.styles.table_header),
+            ]
+        ]
+        for kw in kws[:12]:
+            term = str(kw.get("term") or "")
+            intent = str(kw.get("intent") or "—")
+            rows.append(
+                [
+                    Paragraph(escape(shape_bidi_text(term)), self.styles.table_cell_bold),
+                    Paragraph(escape(intent), self.styles.table_cell),
+                    Paragraph(str(kw.get("page_count", 0)), self.styles.table_cell),
+                    Paragraph(str(kw.get("frequency", 0)), self.styles.table_cell),
+                    Paragraph(f"{float(kw.get('relevance_score', 0.0)):.1f}", self.styles.table_cell),
+                ]
+            )
+        t = Table(rows, colWidths=[210.0, 105.0, 65.0, 70.0, 90.0], repeatRows=1)
+        t.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), COLOR_PRIMARY),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), COLOR_WHITE),
+                    ("GRID", (0, 0), (-1, -1), 0.5, COLOR_BORDER),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 3),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [COLOR_WHITE, COLOR_BG_CARD]),
+                ]
+            )
+        )
+        return [
+            Paragraph(f"<b>{escape(tr('kw_client_title', self.language))}</b>", self._h2),
+            Paragraph(escape(tr("kw_client_intro", self.language)), self._body_muted),
+            Spacer(1, 3),
+            t,
+        ]
+
+    def _build_rankings_and_competitors_section(self) -> list[object]:
+        """Display real SERP rankings & competitors when available, or an honest status notice."""
+        snaps = self.data.serp_snapshots or []
+        comps = self.data.competitors or []
+        title = tr("rank_title", self.language, shape=False)
+        if not snaps and not comps:
+            return [
+                create_callout_box(
+                    tr("rank_unavailable", self.language, shape=False),
+                    title=title,
+                    color=COLOR_INFO,
+                    bg_color=COLOR_BG_CARD,
+                    rtl=self.is_rtl,
+                )
+            ]
+
+        out: list[object] = [
+            Paragraph(f"<b>{escape(tr('rank_title', self.language))}</b>", self._h2),
+            Spacer(1, 2),
+        ]
+        if snaps:
+            rows = [
+                [
+                    Paragraph(f"<b>{escape(tr('rank_th_query', self.language))}</b>", self.styles.table_header),
+                    Paragraph(f"<b>{escape(tr('rank_th_pos', self.language))}</b>", self.styles.table_header),
+                    Paragraph(f"<b>{escape(tr('rank_th_domain', self.language))}</b>", self.styles.table_header),
+                    Paragraph(f"<b>{escape(tr('rank_th_url', self.language))}</b>", self.styles.table_header),
+                ]
+            ]
+            for s in snaps[:15]:
+                pos = int(s.get("position") or 0)
+                page_no = ((pos - 1) // 10) + 1 if pos > 0 else 0
+                pos_lbl = f"#{pos} (p.{page_no})" if pos > 0 else "—"
+                rows.append(
+                    [
+                        Paragraph(escape(shape_bidi_text(str(s.get("query") or ""))), self.styles.table_cell_bold),
+                        Paragraph(escape(pos_lbl), self.styles.table_cell),
+                        Paragraph(escape(str(s.get("domain") or "")), self.styles.table_cell),
+                        Paragraph(escape(str(s.get("url") or "")), self.styles.table_cell_url),
+                    ]
+                )
+            t = Table(rows, colWidths=[145.0, 80.0, 120.0, 195.0], repeatRows=1)
+            t.setStyle(
+                TableStyle(
+                    [
+                        ("BACKGROUND", (0, 0), (-1, 0), COLOR_PRIMARY),
+                        ("TEXTCOLOR", (0, 0), (-1, 0), COLOR_WHITE),
+                        ("GRID", (0, 0), (-1, -1), 0.5, COLOR_BORDER),
+                        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                        ("TOPPADDING", (0, 0), (-1, -1), 3),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [COLOR_WHITE, COLOR_BG_CARD]),
+                    ]
+                )
+            )
+            out.append(t)
+        elif comps:
+            comp_domains = ", ".join(str(c.get("domain") or "") for c in comps[:8] if c.get("domain"))
+            out.append(
+                create_callout_box(
+                    f"{tr('rank_unavailable', self.language, shape=False)} | Known competitor domain(s): {comp_domains}",
+                    title=title,
+                    color=COLOR_INFO,
+                    bg_color=COLOR_BG_CARD,
+                    rtl=self.is_rtl,
+                )
+            )
+        return out

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useEngine } from './hooks/useEngine.ts'
 import { saveReportFile } from './api/engine.ts'
-import type { ReportType, ProjectSummary, AuditRunSummary, CrawlConfig } from './api/engine.ts'
+import type { ReportType, ReportLanguage, ProjectSummary, AuditRunSummary, CrawlConfig } from './api/engine.ts'
 import seoTopAuditIcon from './assets/seo-top-audit-icon.png'
 import { SiteAuditWorkspace } from './components/SiteAudit/SiteAuditWorkspace.tsx'
 import { CompareWorkspace } from './components/Compare/CompareWorkspace.tsx'
@@ -20,9 +20,31 @@ function App() {
   const [detailsAuditRunId, setDetailsAuditRunId] = useState<string | null>(null)
   const [selectedReportAuditId, setSelectedReportAuditId] = useState<string | null>(null)
   const [reportTypeChoice, setReportTypeChoice] = useState<ReportType>('client')
+  const [reportLanguage, setReportLanguage] = useState<ReportLanguage>(() => {
+    const saved = window.localStorage.getItem('seo_top_audit_report_lang')
+    return saved === 'fr' || saved === 'ar' ? saved : 'en'
+  })
   const [openReportError, setOpenReportError] = useState<string | null>(null)
   const [savedReportNotice, setSavedReportNotice] = useState<string | null>(null)
   const [reportsFilterStatus, setReportsFilterStatus] = useState<'all' | 'eligible'>('all')
+
+  // Light / Dark Mode Theme State (persisted locally)
+  const [theme, setTheme] = useState<'dark' | 'light'>(() => {
+    try {
+      return localStorage.getItem('seo_top_audit_theme') === 'light' ? 'light' : 'dark'
+    } catch {
+      return 'dark'
+    }
+  })
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme)
+    try {
+      localStorage.setItem('seo_top_audit_theme', theme)
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [theme])
 
   // Screaming Frog Crawl Configuration State
   const [showCrawlSettingsModal, setShowCrawlSettingsModal] = useState<boolean>(false)
@@ -383,12 +405,12 @@ function App() {
     }
   }
 
-  async function handleGenerateReport(auditRunId: string, type: ReportType) {
+  async function handleGenerateReport(auditRunId: string, type: ReportType, lang: ReportLanguage = reportLanguage) {
     setOpenReportError(null)
     setSelectedReportAuditId(auditRunId)
     setReportTypeChoice(type)
     try {
-      await generateReport(auditRunId, type)
+      await generateReport(auditRunId, type, undefined, lang)
     } catch (err: unknown) {
       console.warn('Report generation failed:', err)
     }
@@ -599,14 +621,20 @@ function App() {
                 : 'Offline'}
             </span>
           </div>
-          <div className="user-profile">
+          <button
+            type="button"
+            className="user-profile"
+            onClick={() => setShowCrawlSettingsModal(true)}
+            title="Open Workspace & Crawl Settings"
+            style={{ width: '100%', textAlign: 'left', background: 'transparent', border: 'none', cursor: 'pointer', color: 'inherit' }}
+          >
             <div className="avatar">A</div>
             <div>
               <strong>Administrator</strong>
-              <span>Local workspace</span>
+              <span>Local workspace · Settings</span>
             </div>
             <span className="profile-menu">•••</span>
-          </div>
+          </button>
           <div className="version">SEO Audit v0.1.0</div>
         </div>
       </aside>
@@ -649,7 +677,24 @@ function App() {
               ></span>
               LOCAL MODE
             </span>
-            <button className="settings-button" title="Settings">⚙</button>
+            <button
+              type="button"
+              className="settings-button"
+              onClick={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
+              title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              aria-label={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            >
+              {theme === 'dark' ? '☀' : '☾'}
+            </button>
+            <button
+              type="button"
+              className="settings-button"
+              onClick={() => setShowCrawlSettingsModal(true)}
+              title="Settings"
+              aria-label="Settings"
+            >
+              ⚙
+            </button>
           </div>
         </header>
 
@@ -1616,22 +1661,41 @@ function App() {
                     <div className="report-disclaimer">
                       PDF reports are generated on demand from local SQLite audit data and open in your default system PDF reader.
                     </div>
-                    <button
-                      className="btn-primary report-generate-main-btn"
-                      disabled={isGeneratingReport || !isAuditEligibleForReport(activeReportAudit.status) || initStatus !== 'ready'}
-                      onClick={() => void handleGenerateReport(activeReportAudit.id, reportTypeChoice)}
-                    >
-                      {isGeneratingReport && generatingAuditId === activeReportAudit.id ? (
-                        <>
-                          <span className="status-dot active-pulse" style={{ marginRight: '6px' }} />
-                          Generating {reportTypeChoice === 'client' ? 'Client' : 'Developer'} PDF...
-                        </>
-                      ) : (
-                        <>
-                          Generate {reportTypeChoice === 'client' ? 'Client' : 'Developer'} PDF <span>→</span>
-                        </>
-                      )}
-                    </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                      <select
+                        className="filter-select"
+                        aria-label="PDF report language"
+                        title="Select PDF report language"
+                        value={reportLanguage}
+                        disabled={isGeneratingReport}
+                        onChange={(e) => {
+                          const next = e.target.value as ReportLanguage
+                          setReportLanguage(next)
+                          window.localStorage.setItem('seo_top_audit_report_lang', next)
+                        }}
+                        style={{ minWidth: '112px' }}
+                      >
+                        <option value="en">EN · English</option>
+                        <option value="fr">FR · Français</option>
+                        <option value="ar">AR · العربية</option>
+                      </select>
+                      <button
+                        className="btn-primary report-generate-main-btn"
+                        disabled={isGeneratingReport || !isAuditEligibleForReport(activeReportAudit.status) || initStatus !== 'ready'}
+                        onClick={() => void handleGenerateReport(activeReportAudit.id, reportTypeChoice, reportLanguage)}
+                      >
+                        {isGeneratingReport && generatingAuditId === activeReportAudit.id ? (
+                          <>
+                            <span className="status-dot active-pulse" style={{ marginRight: '6px' }} />
+                            Generating {reportTypeChoice === 'client' ? 'Client' : 'Developer'} PDF...
+                          </>
+                        ) : (
+                          <>
+                            Generate {reportTypeChoice === 'client' ? 'Client' : 'Developer'} PDF <span>→</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 </div>
               ) : null}

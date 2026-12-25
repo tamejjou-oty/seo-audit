@@ -1,6 +1,6 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { compareAuditRuns, exportComparison } from './engine.ts';
+import { compareAuditRuns, exportComparison, unwrapAckData } from './engine.ts';
 
 describe('Crawl Comparison API validation', () => {
   test('compareAuditRuns rejects empty run IDs', async () => {
@@ -25,5 +25,21 @@ describe('Crawl Comparison API validation', () => {
       () => exportComparison('', 'run-2', 'pdf'),
       /MISSING_FIELD/
     );
+  });
+
+  test('unwrapAckData unwraps NDJSON ack envelopes and passes raw payloads through', () => {
+    const wrapped = {
+      type: 'ack',
+      request_id: 'r1',
+      action: 'discover_keywords',
+      status: 'ok',
+      data: { total_keywords: 40, items: [{ term: 'seo' }] },
+    };
+    const unwrapped = unwrapAckData<{ total_keywords: number; items: Array<{ term: string }> }>(wrapped);
+    assert.equal(unwrapped.total_keywords, 40);
+    assert.equal(unwrapped.items[0].term, 'seo');
+
+    const raw = { total_keywords: 2, items: [] };
+    assert.deepEqual(unwrapAckData(raw), raw);
   });
 });

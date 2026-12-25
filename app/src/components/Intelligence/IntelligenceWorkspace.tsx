@@ -102,13 +102,14 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
         country: country.trim() || undefined,
         language: language.trim() || undefined,
       })
-      setKeywords(res.items)
+      const items = Array.isArray(res?.items) ? res.items : []
+      setKeywords(items)
       setKwMeta({
-        total: res.total_keywords,
-        note: res.provenance_note,
-        cannibalized: res.cannibalized_count,
+        total: Number(res?.total_keywords ?? items.length),
+        note: res?.provenance_note,
+        cannibalized: Number(res?.cannibalized_count ?? 0),
       })
-      setNotice(`Discovered ${res.total_keywords} keyword(s) locally from ${res.pages_analyzed} page(s).`)
+      setNotice(`Discovered ${Number(res?.total_keywords ?? items.length)} keyword(s) locally from ${Number(res?.pages_analyzed ?? 0)} page(s).`)
     })
 
   const handleLoadKeywords = () =>
@@ -118,8 +119,9 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
         auditRunId: selectedRun.id,
         search: searchTerm.trim() || undefined,
       })
-      setKeywords(res.items)
-      setKwMeta((prev) => ({ ...prev, total: res.total }))
+      const items = Array.isArray(res?.items) ? res.items : []
+      setKeywords(items)
+      setKwMeta((prev) => ({ ...prev, total: Number(res?.total ?? items.length) }))
     })
 
   const handleExportKeywords = (fmt: 'csv' | 'json' | 'xlsx') =>

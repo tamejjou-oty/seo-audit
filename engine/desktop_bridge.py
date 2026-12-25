@@ -1589,6 +1589,8 @@ class DesktopBridge:
 
         raw_type = cmd.get("report_type", "client")
         output_path = cmd.get("output_path")
+        raw_lang = str(cmd.get("language") or "en").strip().lower()
+        report_lang = raw_lang if raw_lang in ("en", "fr", "ar") else "en"
 
         self.emit_ack(request_id, "generate_report", "generating", audit_run_id=audit_run_id)
 
@@ -1598,11 +1600,11 @@ class DesktopBridge:
                 r_type = ReportType(str(raw_type).lower())
                 if r_type == ReportType.CLIENT:
                     result = generate_client_report(
-                        self.db, audit_run_id, output_path=output_path
+                        self.db, audit_run_id, output_path=output_path, language=report_lang
                     )
                 else:
                     result = generate_developer_report(
-                        self.db, audit_run_id, output_path=output_path
+                        self.db, audit_run_id, output_path=output_path, language=report_lang
                     )
 
                 self.emit_event({
@@ -1610,6 +1612,7 @@ class DesktopBridge:
                     "request_id": request_id,
                     "audit_run_id": audit_run_id,
                     "report_type": r_type.value,
+                    "language": report_lang,
                     "output_path": str(result.pdf_path),
                     "page_count": result.page_count,
                     "domain": result.domain,

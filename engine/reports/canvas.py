@@ -11,6 +11,8 @@ from typing import Any
 from reportlab.lib.colors import HexColor
 from reportlab.pdfgen import canvas
 
+from engine.reports.bidi import ensure_unicode_fonts
+
 COLOR_HEADER_RULE = HexColor("#e2e8f0")
 COLOR_HEADER_TEXT = HexColor("#64748b")
 COLOR_FOOTER_TEXT = HexColor("#94a3b8")
@@ -53,11 +55,12 @@ class ReportNumberedCanvas(canvas.Canvas):
         margin_right = page_width - 36.0
 
         self.saveState()
+        font_reg, _ = ensure_unicode_fonts()
 
         # Running header (Pages 2+)
         if page_num > 1:
             header_y = page_height - 28.0
-            self.setFont("Helvetica", 7.5)
+            self.setFont(font_reg, 7.5)
             self.setFillColor(COLOR_HEADER_TEXT)
 
             header_left = f"SEO TOP AUDIT  |  {self.domain}" if self.domain else "SEO TOP AUDIT"
@@ -75,7 +78,7 @@ class ReportNumberedCanvas(canvas.Canvas):
         self.setLineWidth(0.5)
         self.line(margin_left, footer_y + 8.0, margin_right, footer_y + 8.0)
 
-        self.setFont("Helvetica", 7.5)
+        self.setFont(font_reg, 7.5)
         self.setFillColor(COLOR_FOOTER_TEXT)
         self.drawString(margin_left, footer_y, "SEO TOP AUDIT  —  Confidential")
 

@@ -13,6 +13,20 @@ from xml.sax.saxutils import escape
 from reportlab.platypus import KeepTogether, PageBreak, Paragraph, Spacer, Table, TableStyle
 
 from engine.analyzer.rules._helpers import has_http_or_network_error
+from engine.reports.bidi import shape_bidi_text
+from engine.reports.i18n import normalize_report_language, tr
+from engine.reports.i18n_kb import get_dev_steps
+from engine.reports.intelligence_sections import (
+    build_backlinks_section,
+    build_competitor_comparison_section,
+    build_keyword_performance_section,
+    build_module_coverage_matrix,
+)
+from engine.reports.snapshot_sections import (
+    build_diagnostics_block,
+    build_homepage_snapshot_block,
+    build_keyword_usage_matrix,
+)
 from engine.reports.components import (
     create_badge,
     create_header_banner,
@@ -40,8 +54,9 @@ if TYPE_CHECKING:
 class DeveloperReportGenerator:
     """Generates the Technical Developer Audit Report flowables."""
 
-    def __init__(self, data: AuditReportData) -> None:
+    def __init__(self, data: AuditReportData, language: str = "en") -> None:
         self.data = data
+        self.language = normalize_report_language(language)
         self.styles = ReportStyles.get_instance()
 
     def build_flowables(self) -> list[object]:
@@ -51,10 +66,11 @@ class DeveloperReportGenerator:
         # 1. Header Banner & Audit Identification Card
         flowables.extend(
             create_header_banner(
-                report_title="SEO TECHNICAL AUDIT & DEVELOPER REPORT",
+                report_title=tr("dev_doc_title", self.language, shape=False),
                 domain=self.data.domain,
                 audit_date=self.data.audit_date,
                 project_name=self.data.project.name if self.data.project else "Default Project",
+                language=self.language,
             )
         )
         flowables.append(self._build_audit_identification_table())
@@ -63,8 +79,8 @@ class DeveloperReportGenerator:
         flowables.append(Spacer(1, 10))
 
         # 2. Executive Metrics & Crawl Execution Matrix
-        flowables.append(Paragraph("<b>1. Audit Metrics & Crawl Matrix</b>", self.styles.h1))
-        flowables.append(create_kpi_summary_grid(self.data))
+        flowables.append(Paragraph(f"<b>{escape(tr('dev_sec_1', self.language))}</b>", self.styles.h1))
+        flowables.append(create_kpi_summary_grid(self.data, language=self.language))
         flowables.append(Spacer(1, 8))
 
         flowables.append(self._build_crawl_matrix_table())
@@ -78,18 +94,26 @@ class DeveloperReportGenerator:
             flowables.append(Spacer(1, 10))
 
         # 3. Diagnostic Issue Inventory (with P0-P3 Priority & Canonical URL Groups)
-        flowables.append(Paragraph("<b>2. Diagnostic Issue Inventory</b>", self.styles.h1))
+        flowables.append(Paragraph(f"<b>{escape(tr('dev_sec_2', self.language))}</b>", self.styles.h1))
         flowables.append(self._build_issue_inventory_table())
         flowables.append(Spacer(1, 10))
 
         # Prioritized Developer Action Plan
         flowables.append(self._build_developer_action_plan_table())
-        flowables.append(Spacer(1, 14))
+        snap_dev = build_homepage_snapshot_block(self.data, self.language, include_full_social=True)
+        if snap_dev:
+            flowables.append(Spacer(1, 8))
+            flowables.extend(snap_dev)
+        diag_dev = build_diagnostics_block(self.data, self.language)
+        if diag_dev:
+            flowables.append(Spacer(1, 8))
+            flowables.extend(diag_dev)
+        flowables.append(Spacer(1, 8))
 
         # 4. Detailed Technical Findings with Repair Guidance
         flowables.append(PageBreak())
         flowables.append(
-            Paragraph("<b>3. Detailed Technical Findings & Repair Guidance</b>", self.styles.h1)
+            Paragraph(f"<b>{escape(tr('dev_sec_3', self.language))}</b>", self.styles.h1)
         )
         flowables.append(
             Paragraph(
@@ -102,13 +126,29 @@ class DeveloperReportGenerator:
         flowables.append(Spacer(1, 8))
 
         flowables.extend(self._build_detailed_findings())
-        flowables.append(Spacer(1, 14))
+        flowables.append(Spacer(1, 8))
 
         # 5. Technical Appendices
         flowables.append(PageBreak())
-        flowables.append(Paragraph("<b>4. Technical Appendices</b>", self.styles.h1))
+        flowables.append(Paragraph(f"<b>{escape(tr('dev_sec_4', self.language))}</b>", self.styles.h1))
         flowables.extend(self._build_technical_appendices())
-        flowables.append(Spacer(1, 14))
+        kw_dev = self._build_keyword_intelligence_section()
+        if kw_dev:
+            flowables.append(Spacer(1, 8))
+            flowables.extend(kw_dev)
+        kw_mat_dev = build_keyword_usage_matrix(self.data, self.language)
+        if kw_mat_dev:
+            flowables.append(Spacer(1, 8))
+            flowables.extend(kw_mat_dev)
+        flowables.append(Spacer(1, 8))
+        flowables.extend(build_keyword_performance_section(self.data, self.language, developer_mode=True))
+        flowables.append(Spacer(1, 8))
+        flowables.extend(build_competitor_comparison_section(self.data, self.language, developer_mode=True))
+        flowables.append(Spacer(1, 8))
+        flowables.extend(build_backlinks_section(self.data, self.language, developer_mode=True))
+        flowables.append(Spacer(1, 8))
+        flowables.extend(build_module_coverage_matrix(self.data, self.language))
+        flowables.append(Spacer(1, 8))
 
         # 6. Validation, Manual Verification & Audit Limitations
         render_art = next(
@@ -141,7 +181,7 @@ class DeveloperReportGenerator:
                 "manifest, and security headers).<br/>"
             )
         flowables.append(
-            Paragraph("<b>5. Validation, Manual Verification & Limitations</b>", self.styles.h1)
+            Paragraph(f"<b>{escape(tr('dev_sec_5', self.language))}</b>", self.styles.h1)
         )
         flowables.append(
             Paragraph(
@@ -318,7 +358,7 @@ class DeveloperReportGenerator:
                 first_iss = iss_list[0]
                 knowledge = get_issue_knowledge(code)
                 sev_lower = getattr(first_iss, "severity", "warning").lower()
-                badge = create_badge(sev_lower)
+                badge = create_badge(sev_lower, language=self.language)
                 uniq_count = len({self._canonical_key_for_issue(x) for x in iss_list})
                 if sev_lower == "critical":
                     status_lbl = "Confirmed"
@@ -346,7 +386,7 @@ class DeveloperReportGenerator:
                     ]
                 )
 
-        t = Table(rows, colWidths=[112.0, 160.0, 74.0, 62.0, 66.0, 66.0])  # Sum = 540 pt
+        t = Table(rows, colWidths=[140.0, 142.0, 72.0, 62.0, 66.0, 58.0], repeatRows=1)  # Sum = 540 pt
         t.setStyle(
             TableStyle(
                 [
@@ -410,7 +450,7 @@ class DeveloperReportGenerator:
                 # Heading with Code and Severity
                 heading_text = f"<b>{escape(knowledge['name'])}</b>  [<code>{escape(code)}</code>]"
                 section.append(Paragraph(heading_text, self.styles.h2))
-                section.append(create_badge(sev))
+                section.append(create_badge(sev, language=self.language))
                 section.append(Spacer(1, 4))
 
                 # Technical Impact & Repair Guidance
@@ -422,15 +462,21 @@ class DeveloperReportGenerator:
                 )
                 section.append(impact_p)
                 section.append(guidance_p)
+                steps = get_dev_steps(code)
+                if steps:
+                    steps_html = f"<b>{escape(tr('dev_steps_heading', self.language))}</b><br/>" + "<br/>".join(
+                        escape(s) for s in steps
+                    )
+                    section.append(Paragraph(steps_html, self.styles.body_muted))
                 section.append(Spacer(1, 4))
 
                 # Table of affected URLs with evidence
                 evidence_rows: list[list[object]] = [
                     [
-                        Paragraph("<b>Affected URL</b>", self.styles.table_header),
-                        Paragraph("<b>Measured</b>", self.styles.table_header),
-                        Paragraph("<b>Expected</b>", self.styles.table_header),
-                        Paragraph("<b>Technical Context / Details</b>", self.styles.table_header),
+                        Paragraph(f"<b>{escape(tr('th_url', self.language))}</b>", self.styles.table_header),
+                        Paragraph(f"<b>{escape(tr('th_measured', self.language))}</b>", self.styles.table_header),
+                        Paragraph(f"<b>{escape(tr('th_expected', self.language))}</b>", self.styles.table_header),
+                        Paragraph(f"<b>{escape(tr('th_context', self.language))}</b>", self.styles.table_header),
                     ]
                 ]
 
@@ -474,14 +520,21 @@ class DeveloperReportGenerator:
                     measured, expected, context = extract_evidence(getattr(iss, "details", {}))
                     if expected == "-" and "expected" in knowledge:
                         expected = knowledge["expected"]
+                    if measured == "-":
+                        if code == "h1_missing":
+                            measured = "0 H1 tags"
+                        elif code == "sitemap_missing_indexable_page":
+                            measured = "Not in sitemap"
+                        else:
+                            measured = "Not available"
 
                     evidence_rows.append(
                         [
                             format_url_paragraph(url_str),
-                            Paragraph(escape(measured), self.styles.table_cell),
-                            Paragraph(escape(expected), self.styles.table_cell),
+                            Paragraph(escape(shape_bidi_text(measured)), self.styles.table_cell),
+                            Paragraph(escape(shape_bidi_text(expected)), self.styles.table_cell),
                             Paragraph(
-                                escape(context or getattr(iss, "message", "-")),
+                                escape(shape_bidi_text(context or getattr(iss, "message", "-"))),
                                 self.styles.table_cell,
                             ),
                         ]
@@ -504,7 +557,7 @@ class DeveloperReportGenerator:
                     )
 
                 ev_table = Table(
-                    evidence_rows, colWidths=[150.0, 80.0, 110.0, 200.0]
+                    evidence_rows, colWidths=[150.0, 82.0, 108.0, 200.0], repeatRows=1
                 )  # Sum = 540 pt
                 ev_table.setStyle(
                     TableStyle(
@@ -520,9 +573,11 @@ class DeveloperReportGenerator:
                     )
                 )
 
-                section.append(ev_table)
-                section.append(Spacer(1, 10))
+                # Keep heading/badge/guidance together with the start of the table,
+                # but allow long tables to flow naturally across pages without giant gaps.
                 flowables.append(KeepTogether(section))
+                flowables.append(ev_table)
+                flowables.append(Spacer(1, 10))
 
         return flowables
 
@@ -784,7 +839,9 @@ class DeveloperReportGenerator:
             t_country = getattr(cfg, "target_country", None) if cfg is not None else None
             t_lang = getattr(cfg, "target_language", None) if cfg is not None else None
         target_label = (
-            f"{str(t_country).upper() if t_country else '—'} / {str(t_lang).lower() if t_lang else '—'}"
+            f"{str(t_country).upper() if t_country else 'Not set'} / {str(t_lang).lower() if t_lang else 'Not set'}"
+            if (t_country or t_lang)
+            else "Not configured"
         )
         render_art = next((a for a in self.data.site_artifacts if a.artifact_type == "rendering_info"), None)
         js_mode = (
@@ -824,7 +881,7 @@ class DeveloperReportGenerator:
                 Paragraph(escape("Template-Adjusted (Linear, De-duplicated)"), self.styles.table_cell),
             ],
         ]
-        t = Table(rows, colWidths=[95.0, 215.0, 95.0, 135.0])
+        t = Table(rows, colWidths=[92.0, 196.0, 88.0, 164.0])
         t.setStyle(
             TableStyle(
                 [
@@ -841,10 +898,11 @@ class DeveloperReportGenerator:
 
     def _build_table_of_contents(self) -> Paragraph:
         return Paragraph(
-            "<b>Contents:</b>  1. Audit Metrics &amp; Crawl Matrix  ·  "
+            f"<b>{escape(tr('dev_toc_contents', self.language))}</b>  "
+            "1. Audit Metrics &amp; Crawl Matrix  ·  "
             "2. Diagnostic Issue Inventory &amp; Developer Action Plan  ·  "
             "3. Detailed Technical Findings &amp; Repair Guidance  ·  "
-            "4. Technical Appendices (A–M)  ·  "
+            "4. Technical Appendices (A–H)  ·  "
             "5. Validation, Manual Verification &amp; Limitations",
             self.styles.body_muted,
         )
@@ -947,8 +1005,8 @@ class DeveloperReportGenerator:
         render_art = next((a for a in self.data.site_artifacts if a.artifact_type == "rendering_info"), None)
         render_parsed = render_art.parsed if render_art and isinstance(render_art.parsed, dict) else {}
 
-        # Appendix F: Broken Image Verification & Heavy Assets (> 100 KB)
-        out.append(Paragraph("<b>Appendix F: Broken Image Verification &amp; Heavy Assets</b>", self.styles.h2))
+        # Appendix D: Broken Image Verification & Heavy Assets (> 100 KB)
+        out.append(Paragraph("<b>Appendix D: Broken Image Verification &amp; Heavy Assets</b>", self.styles.h2))
         broken_imgs = render_parsed.get("broken_images") or []
         if not broken_imgs:
             out.append(Paragraph("No verified broken image URLs (HTTP 4xx/5xx) detected in probed images.", self.styles.body_muted))
@@ -991,8 +1049,8 @@ class DeveloperReportGenerator:
             out.append(th)
         out.append(Spacer(1, 8))
 
-        # Appendix G: Robots.txt, Sitemap, Blocked Subresources & llms.txt Summary
-        out.append(Paragraph("<b>Appendix G: Robots.txt, Sitemap &amp; Optional llms.txt</b>", self.styles.h2))
+        # Appendix E: Robots.txt, Sitemap, Blocked Subresources & llms.txt Summary
+        out.append(Paragraph("<b>Appendix E: Robots.txt, Sitemap &amp; Optional llms.txt</b>", self.styles.h2))
         site_arts = [a for a in self.data.site_artifacts if a.artifact_type in ("robots_txt", "sitemap", "llms_txt")]
         if not site_arts:
             out.append(Paragraph("No site-level artifacts recorded for this audit.", self.styles.body_muted))
@@ -1035,8 +1093,8 @@ class DeveloperReportGenerator:
             out.append(tb)
         out.append(Spacer(1, 8))
 
-        # Appendix K: Accessibility Measurements
-        out.append(Paragraph("<b>Appendix K: Structural Accessibility Findings</b>", self.styles.h2))
+        # Appendix F: Accessibility Measurements
+        out.append(Paragraph("<b>Appendix F: Structural Accessibility Findings</b>", self.styles.h2))
         a11y_issues = self.data.issues_by_category.get("accessibility", [])
         if not a11y_issues:
             out.append(Paragraph("No structural HTML accessibility defects detected (static scan does not claim full WCAG compliance).", self.styles.body_muted))
@@ -1047,15 +1105,15 @@ class DeveloperReportGenerator:
                 rows.append([
                     Paragraph(escape(iss.code), self.styles.table_cell_code),
                     format_url_paragraph(url),
-                    Paragraph(escape(iss.message), self.styles.table_cell),
+                    Paragraph(escape(shape_bidi_text(iss.message)), self.styles.table_cell),
                 ])
             tk = Table(rows, colWidths=[135.0, 225.0, 180.0], repeatRows=1)
             tk.setStyle(self._default_table_style())
             out.append(tk)
         out.append(Spacer(1, 8))
 
-        # Appendix L: JavaScript Rendering Telemetry
-        out.append(Paragraph("<b>Appendix L: JavaScript Rendering Coverage</b>", self.styles.h2))
+        # Appendix G: JavaScript Rendering Telemetry
+        out.append(Paragraph("<b>Appendix G: JavaScript Rendering Coverage</b>", self.styles.h2))
         if not render_parsed.get("enabled"):
             out.append(Paragraph("JavaScript rendering was disabled for this audit (standard static HTTP crawl).", self.styles.body_muted))
         else:
@@ -1070,8 +1128,8 @@ class DeveloperReportGenerator:
             )
         out.append(Spacer(1, 8))
 
-        # Appendix M: Measurement Limitations
-        out.append(Paragraph("<b>Appendix M: Measurement Limitations &amp; Unverified Checks</b>", self.styles.h2))
+        # Appendix H: Measurement Limitations
+        out.append(Paragraph("<b>Appendix H: Measurement Limitations &amp; Unverified Checks</b>", self.styles.h2))
         out.append(
             Paragraph(
                 "Not measured by this local audit engine (requires external or full-paint tools): "
@@ -1082,6 +1140,44 @@ class DeveloperReportGenerator:
             )
         )
         return out
+
+    def _build_keyword_intelligence_section(self) -> list[object]:
+        """Build a technical Keyword Intelligence table grounded strictly in extracted SQLite rows."""
+        kws = self.data.keywords or []
+        if not kws:
+            return []
+        rows = [
+            [
+                Paragraph(f"<b>{escape(tr('kw_th_term', self.language))}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(tr('kw_th_cluster', self.language))}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(tr('kw_th_intent', self.language))}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(tr('kw_th_pages', self.language))}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(tr('kw_th_freq', self.language))}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(tr('kw_th_score', self.language))}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(tr('kw_th_cannib', self.language))}</b>", self.styles.table_header),
+            ]
+        ]
+        for kw in kws[:25]:
+            cannib_lbl = tr("yes_label", self.language) if kw.get("is_cannibalized") else tr("no_label", self.language)
+            rows.append(
+                [
+                    Paragraph(escape(shape_bidi_text(str(kw.get("term") or ""))), self.styles.table_cell_bold),
+                    Paragraph(escape(shape_bidi_text(str(kw.get("cluster") or "—"))), self.styles.table_cell),
+                    Paragraph(escape(str(kw.get("intent") or "—")), self.styles.table_cell),
+                    Paragraph(str(kw.get("page_count", 0)), self.styles.table_cell),
+                    Paragraph(str(kw.get("frequency", 0)), self.styles.table_cell),
+                    Paragraph(f"{float(kw.get('relevance_score', 0.0)):.1f}", self.styles.table_cell),
+                    Paragraph(escape(cannib_lbl), self.styles.table_cell),
+                ]
+            )
+        t = Table(rows, colWidths=[145.0, 95.0, 80.0, 48.0, 48.0, 62.0, 62.0], repeatRows=1)
+        t.setStyle(self._default_table_style())
+        return [
+            Paragraph(f"<b>{escape(tr('kw_dev_title', self.language))}</b>", self.styles.h2),
+            Paragraph(escape(tr("kw_origin_note", self.language)), self.styles.body_muted),
+            Spacer(1, 3),
+            t,
+        ]
 
     def _default_table_style(self) -> TableStyle:
         return TableStyle(
