@@ -66,7 +66,6 @@ class CmsDetectionRule(BaseRule):
             # Check response headers
             headers_lower = {k.lower(): v.lower() for k, v in page.headers.items()}
             server = headers_lower.get("server", "")
-            powered = headers_lower.get("x-powered-by", "")
 
             # Check subresources
             subs = context.subresources_by_page_id.get(page.id, []) if page.id is not None else []
@@ -322,22 +321,31 @@ class FacetedNavigationRule(BaseRule):
             if meta is None:
                 continue
 
-            # If noindexed, it's already properly restricted
-            if "noindex" in {d.strip().lower() for d in meta.robots_directives}:
+            # If noindexed via meta robots or HTTP X-Robots-Tag, it's already properly restricted
+            meta_directives = {d.strip().lower() for d in meta.robots_directives}
+            if "noindex" in meta_directives or "none" in meta_directives:
+                continue
+
+            x_robots_noindex = False
+            for hk, hv in page.headers.items():
+                if hk.lower() == "x-robots-tag":
+                    hv_low = str(hv).lower()
+                    if "noindex" in hv_low or "none" in hv_low:
+                        x_robots_noindex = True
+                        break
+            if x_robots_noindex:
                 continue
 
             # If canonical points to the clean base category (without faceted params), it's restricted
             clean_base_url = urllib.parse.urlunsplit(
                 (parsed.scheme, parsed.netloc, parsed.path, "", "")
             )
-            canonical = meta.canonical_url or ""
-            canonical_clean = urllib.parse.urlsplit(canonical)
-            canonical_base = urllib.parse.urlunsplit(
-                (canonical_clean.scheme, canonical_clean.netloc, canonical_clean.path, "", "")
-            )
+            canonical = (meta.canonical_url or "").strip()
+            canonical_resolved = urllib.parse.urljoin(page.url, canonical) if canonical else ""
+            canonical_clean = urllib.parse.urlsplit(canonical_resolved)
 
-            # If canonical is missing or still contains faceted query, flag issue
-            if not canonical or canonical == page.url or canonical_clean.query:
+            # If canonical is missing, points to the same faceted URL, or still contains query params, flag issue
+            if not canonical or canonical_resolved == page.url or canonical_clean.query:
                 findings.append(
                     Finding(
                         code=self.code,

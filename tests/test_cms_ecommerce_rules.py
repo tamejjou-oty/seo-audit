@@ -202,3 +202,67 @@ def test_faceted_navigation_rule() -> None:
     assert len(findings) == 1
     assert findings[0].code == "faceted_navigation_unrestricted"
     assert findings[0].details["recommended_canonical"] == "https://example.com/shop"
+
+
+def test_faceted_navigation_respects_x_robots_tag_and_relative_canonical() -> None:
+    page_xrobots = PageRecord(
+        id=1,
+        audit_run_id="run-1",
+        url="https://example.com/shop?sort=price_desc",
+        final_url="https://example.com/shop?sort=price_desc",
+        status_code=200,
+        is_html=True,
+        success=True,
+        headers={"X-Robots-Tag": "noindex, follow"},
+    )
+    meta_xrobots = PageSeoMetadata(
+        page_id=1,
+        audit_run_id="run-1",
+        canonical_url="https://example.com/shop?sort=price_desc",
+    )
+    page_rel_canon = PageRecord(
+        id=2,
+        audit_run_id="run-1",
+        url="https://example.com/shop?filter_brand=acme",
+        final_url="https://example.com/shop?filter_brand=acme",
+        status_code=200,
+        is_html=True,
+        success=True,
+    )
+    meta_rel_canon = PageSeoMetadata(
+        page_id=2,
+        audit_run_id="run-1",
+        canonical_url="/shop",
+    )
+
+    context = AuditAnalysisContext(
+        audit_run_id="run-1",
+        pages=[page_xrobots, page_rel_canon],
+        metadata_by_page_id={1: meta_xrobots, 2: meta_rel_canon},
+    )
+    findings = FacetedNavigationRule().analyze(context)
+    assert findings == []
+
+
+def test_faceted_navigation_respects_meta_none_directive() -> None:
+    page = PageRecord(
+        id=1,
+        audit_run_id="run-1",
+        url="https://example.com/shop?filter_size=xl",
+        final_url="https://example.com/shop?filter_size=xl",
+        status_code=200,
+        is_html=True,
+        success=True,
+    )
+    meta = PageSeoMetadata(
+        page_id=1,
+        audit_run_id="run-1",
+        robots_directives=["none"],
+    )
+    context = AuditAnalysisContext(
+        audit_run_id="run-1",
+        pages=[page],
+        metadata_by_page_id={1: meta},
+    )
+    findings = FacetedNavigationRule().analyze(context)
+    assert findings == []
