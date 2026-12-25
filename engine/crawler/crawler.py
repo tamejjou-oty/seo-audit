@@ -111,6 +111,8 @@ class CrawlConfig:
     render_js: bool = False
     max_js_renders: int = 25
     max_image_checks: int = 1000
+    target_country: str | None = None
+    target_language: str | None = None
 
     def __post_init__(self) -> None:
         """Validate configuration parameters."""
@@ -128,6 +130,26 @@ class CrawlConfig:
             raise ValueError(f"max_retries must be non-negative, got {self.max_retries}")
         if self.max_image_checks < 0:
             raise ValueError(f"max_image_checks must be non-negative, got {self.max_image_checks}")
+        if self.target_country is not None:
+            cc = str(self.target_country).strip().upper()
+            if not cc:
+                self.target_country = None
+            elif len(cc) != 2 or not cc.isalpha():
+                raise ValueError(
+                    f"target_country must be ISO 3166-1 alpha-2 code (e.g. 'US', 'FR', 'MA'), got {self.target_country!r}"
+                )
+            else:
+                self.target_country = cc
+        if self.target_language is not None:
+            lc = str(self.target_language).strip().lower()
+            if not lc:
+                self.target_language = None
+            elif len(lc) != 2 or not lc.isalpha():
+                raise ValueError(
+                    f"target_language must be ISO 639-1 code (e.g. 'en', 'fr', 'ar'), got {self.target_language!r}"
+                )
+            else:
+                self.target_language = lc
 
 
 @dataclass(slots=True)

@@ -1418,6 +1418,16 @@ class DesktopBridge:
                 avoid_url_traps=bool(raw_config.get("avoid_url_traps", True)),
                 render_js=bool(raw_config.get("render_js", False)),
                 max_js_renders=max(0, int(raw_config.get("max_js_renders", 25))),
+                target_country=(
+                    str(raw_config.get("target_country")).strip().upper()
+                    if raw_config.get("target_country")
+                    else None
+                ),
+                target_language=(
+                    str(raw_config.get("target_language")).strip().lower()
+                    if raw_config.get("target_language")
+                    else None
+                ),
             )
         except Exception as cfg_err:
             self._clear_preflight_state(cancellation_token, request_id)
@@ -2142,6 +2152,290 @@ class DesktopBridge:
         except Exception as exc:
             logger.exception("Failed to export comparison %s vs %s (%s): %s", previous_run_id, current_run_id, fmt, exc)
             self.emit_error(request_id, "EXPORT_FAILED", f"Comparison export failed: {exc}")
+
+    # -----------------------------------------------------------------------
+    # Intelligence Suite Handlers (Phases 06-14)
+    # -----------------------------------------------------------------------
+
+    def _require_db(self, request_id: str) -> bool:
+        if self.db is None:
+            self.emit_error(request_id, "NOT_INITIALIZED", "Database not initialized. Call init first.")
+            return False
+        return True
+
+    def _handle_discover_keywords(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        audit_run_id = str(cmd.get("audit_run_id") or "").strip()
+        if not audit_run_id:
+            self.emit_error(request_id, "MISSING_FIELD", "Missing 'audit_run_id'.")
+            return
+        try:
+            from engine.intelligence import discover_keywords
+
+            res = discover_keywords(
+                self.db,
+                audit_run_id,
+                seed_keywords=cmd.get("seed_keywords") if isinstance(cmd.get("seed_keywords"), list) else None,
+                country=cmd.get("country"),
+                language=cmd.get("language"),
+                max_keywords=int(cmd.get("max_keywords", 200)),
+                persist=bool(cmd.get("persist", True)),
+            )
+            self.emit_ack(request_id, "discover_keywords", "ok", audit_run_id=audit_run_id, data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "INTELLIGENCE_ERROR", f"Keyword discovery failed: {exc}")
+
+    def _handle_list_keywords(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        audit_run_id = str(cmd.get("audit_run_id") or "").strip()
+        if not audit_run_id:
+            self.emit_error(request_id, "MISSING_FIELD", "Missing 'audit_run_id'.")
+            return
+        try:
+            from engine.intelligence import list_keywords
+
+            res = list_keywords(
+                self.db,
+                audit_run_id,
+                search=cmd.get("search"),
+                intent=cmd.get("intent"),
+                origin=cmd.get("origin"),
+                cluster=cmd.get("cluster"),
+                cannibalized_only=bool(cmd.get("cannibalized_only", False)),
+                limit=int(cmd.get("limit", 200)),
+                offset=int(cmd.get("offset", 0)),
+            )
+            self.emit_ack(request_id, "list_keywords", "ok", audit_run_id=audit_run_id, data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "INTELLIGENCE_ERROR", f"Listing keywords failed: {exc}")
+
+    def _handle_export_keywords(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        audit_run_id = str(cmd.get("audit_run_id") or "").strip()
+        if not audit_run_id:
+            self.emit_error(request_id, "MISSING_FIELD", "Missing 'audit_run_id'.")
+            return
+        try:
+            from engine.intelligence import export_keywords
+
+            fmt = str(cmd.get("format") or "csv").strip().lower()
+            out_file = export_keywords(self.db, audit_run_id, fmt=fmt, output_path=cmd.get("output_path"))
+            self.emit_ack(
+                request_id,
+                "export_keywords",
+                "ok",
+                audit_run_id=audit_run_id,
+                data={"output_path": str(out_file), "format": fmt, "file_size_bytes": out_file.stat().st_size},
+            )
+        except Exception as exc:
+            self.emit_error(request_id, "EXPORT_FAILED", f"Keyword export failed: {exc}")
+
+    def _handle_import_keyword_metrics(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        audit_run_id = str(cmd.get("audit_run_id") or "").strip()
+        records = cmd.get("records")
+        if not audit_run_id or not isinstance(records, list):
+            self.emit_error(request_id, "INVALID_PARAMETER", "Provide 'audit_run_id' and list 'records'.")
+            return
+        try:
+            from engine.intelligence import import_keyword_metrics
+
+            res = import_keyword_metrics(
+                self.db,
+                audit_run_id,
+                records,
+                source=str(cmd.get("source") or "imported_csv"),
+                country=cmd.get("country"),
+                language=cmd.get("language"),
+            )
+            self.emit_ack(request_id, "import_keyword_metrics", "ok", audit_run_id=audit_run_id, data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "INTELLIGENCE_ERROR", f"Keyword metrics import failed: {exc}")
+
+    def _handle_import_serp_snapshots(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        project_id = str(cmd.get("project_id") or "").strip()
+        snapshots = cmd.get("snapshots")
+        if not project_id or not isinstance(snapshots, list):
+            self.emit_error(request_id, "INVALID_PARAMETER", "Provide 'project_id' and list 'snapshots'.")
+            return
+        try:
+            from engine.intelligence import import_serp_snapshots
+
+            res = import_serp_snapshots(
+                self.db,
+                project_id,
+                snapshots,
+                audit_run_id=cmd.get("audit_run_id"),
+                source=str(cmd.get("source") or "imported_serp"),
+            )
+            self.emit_ack(request_id, "import_serp_snapshots", "ok", data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "INTELLIGENCE_ERROR", f"SERP import failed: {exc}")
+
+    def _handle_analyze_serp(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        project_id = str(cmd.get("project_id") or "").strip()
+        target_domain = str(cmd.get("target_domain") or "").strip()
+        if not project_id or not target_domain:
+            self.emit_error(request_id, "MISSING_FIELD", "Provide 'project_id' and 'target_domain'.")
+            return
+        try:
+            from engine.intelligence import analyze_serp
+
+            res = analyze_serp(self.db, project_id, target_domain, keyword=cmd.get("keyword"))
+            self.emit_ack(request_id, "analyze_serp", "ok", data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "INTELLIGENCE_ERROR", f"SERP analysis failed: {exc}")
+
+    def _handle_compute_organic_visibility(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        audit_run_id = str(cmd.get("audit_run_id") or "").strip()
+        target_domain = str(cmd.get("target_domain") or "").strip()
+        if not audit_run_id or not target_domain:
+            self.emit_error(request_id, "MISSING_FIELD", "Provide 'audit_run_id' and 'target_domain'.")
+            return
+        try:
+            from engine.intelligence import compute_organic_visibility
+
+            res = compute_organic_visibility(self.db, audit_run_id, target_domain)
+            self.emit_ack(request_id, "compute_organic_visibility", "ok", audit_run_id=audit_run_id, data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "INTELLIGENCE_ERROR", f"Visibility calculation failed: {exc}")
+
+    def _handle_add_competitor(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        project_id = str(cmd.get("project_id") or "").strip()
+        domain = str(cmd.get("domain") or "").strip()
+        if not project_id or not domain:
+            self.emit_error(request_id, "MISSING_FIELD", "Provide 'project_id' and 'domain'.")
+            return
+        try:
+            from engine.intelligence import add_competitor
+
+            res = add_competitor(
+                self.db,
+                project_id,
+                domain,
+                audit_run_id=cmd.get("audit_run_id"),
+                source=str(cmd.get("source") or "manual"),
+            )
+            self.emit_ack(request_id, "add_competitor", "ok", data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "INTELLIGENCE_ERROR", f"Add competitor failed: {exc}")
+
+    def _handle_analyze_competitors(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        project_id = str(cmd.get("project_id") or "").strip()
+        audit_run_id = str(cmd.get("audit_run_id") or "").strip()
+        if not project_id or not audit_run_id:
+            self.emit_error(request_id, "MISSING_FIELD", "Provide 'project_id' and 'audit_run_id'.")
+            return
+        try:
+            from engine.intelligence import analyze_competitors
+
+            res = analyze_competitors(self.db, project_id, audit_run_id)
+            self.emit_ack(request_id, "analyze_competitors", "ok", audit_run_id=audit_run_id, data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "INTELLIGENCE_ERROR", f"Competitor analysis failed: {exc}")
+
+    def _handle_analyze_keyword_gap(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        project_id = str(cmd.get("project_id") or "").strip()
+        audit_run_id = str(cmd.get("audit_run_id") or "").strip()
+        if not project_id or not audit_run_id:
+            self.emit_error(request_id, "MISSING_FIELD", "Provide 'project_id' and 'audit_run_id'.")
+            return
+        try:
+            from engine.intelligence import analyze_keyword_gap
+
+            res = analyze_keyword_gap(self.db, project_id, audit_run_id)
+            self.emit_ack(request_id, "analyze_keyword_gap", "ok", audit_run_id=audit_run_id, data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "INTELLIGENCE_ERROR", f"Keyword gap analysis failed: {exc}")
+
+    def _handle_import_backlinks(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        project_id = str(cmd.get("project_id") or "").strip()
+        records = cmd.get("records")
+        if not project_id or not isinstance(records, list):
+            self.emit_error(request_id, "INVALID_PARAMETER", "Provide 'project_id' and list 'records'.")
+            return
+        try:
+            from engine.intelligence import import_backlinks
+
+            res = import_backlinks(self.db, project_id, records, source=str(cmd.get("source") or "imported_dataset"))
+            self.emit_ack(request_id, "import_backlinks", "ok", data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "INTELLIGENCE_ERROR", f"Backlink import failed: {exc}")
+
+    def _handle_analyze_backlinks(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        project_id = str(cmd.get("project_id") or "").strip()
+        if not project_id:
+            self.emit_error(request_id, "MISSING_FIELD", "Provide 'project_id'.")
+            return
+        try:
+            from engine.intelligence import analyze_backlinks
+
+            res = analyze_backlinks(self.db, project_id)
+            self.emit_ack(request_id, "analyze_backlinks", "ok", data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "INTELLIGENCE_ERROR", f"Backlink analysis failed: {exc}")
+
+    def _handle_build_seo_strategy(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        audit_run_id = str(cmd.get("audit_run_id") or "").strip()
+        if not audit_run_id:
+            self.emit_error(request_id, "MISSING_FIELD", "Provide 'audit_run_id'.")
+            return
+        try:
+            from engine.intelligence import build_seo_strategy
+
+            res = build_seo_strategy(self.db, audit_run_id)
+            self.emit_ack(request_id, "build_seo_strategy", "ok", audit_run_id=audit_run_id, data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "INTELLIGENCE_ERROR", f"SEO strategy failed: {exc}")
+
+    def _handle_optimize_page_content(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        audit_run_id = str(cmd.get("audit_run_id") or "").strip()
+        page_id = cmd.get("page_id")
+        if not audit_run_id or page_id is None:
+            self.emit_error(request_id, "MISSING_FIELD", "Provide 'audit_run_id' and 'page_id'.")
+            return
+        try:
+            from engine.intelligence import optimize_page_content
+
+            res = optimize_page_content(
+                self.db,
+                audit_run_id,
+                int(page_id),
+                target_keyword=cmd.get("target_keyword"),
+            )
+            self.emit_ack(request_id, "optimize_page_content", "ok", audit_run_id=audit_run_id, data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "INTELLIGENCE_ERROR", f"Content optimization failed: {exc}")
+
+    def _handle_check_ollama_status(self, request_id: str, cmd: dict[str, Any]) -> None:
+        from engine.intelligence import check_ollama_status
+
+        res = check_ollama_status(base_url=str(cmd.get("base_url") or "http://localhost:11434"))
+        self.emit_ack(request_id, "check_ollama_status", "ok", data=res)
 
 
 def crawl_config_default_ua() -> str:

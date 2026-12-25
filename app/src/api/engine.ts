@@ -34,6 +34,8 @@ export interface CrawlConfig {
   avoid_url_traps?: boolean;
   render_js?: boolean;
   max_js_renders?: number;
+  target_country?: string | null;
+  target_language?: string | null;
 }
 
 // ---------------------------------------------------------------------------

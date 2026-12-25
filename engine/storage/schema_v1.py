@@ -217,8 +217,9 @@ def _get_all_migrations() -> tuple[Migration, ...]:
     from engine.storage.schema_v2 import MIGRATION_V2
     from engine.storage.schema_v3 import MIGRATION_V3
     from engine.storage.schema_v4 import MIGRATION_V4
+    from engine.storage.schema_v5 import MIGRATION_V5
 
-    return (MIGRATION_V1, MIGRATION_V2, MIGRATION_V3, MIGRATION_V4)
+    return (MIGRATION_V1, MIGRATION_V2, MIGRATION_V3, MIGRATION_V4, MIGRATION_V5)
 
 
 ALL_MIGRATIONS: Final[tuple[Migration, ...]] = _get_all_migrations()
