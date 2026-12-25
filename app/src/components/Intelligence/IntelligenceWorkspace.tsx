@@ -183,20 +183,47 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
       setOllamaInfo({ available: Boolean(ol.available), models: ol.models ?? [], error: ol.error })
     })
 
-  const parseJsonArray = (raw: string, label: string): Array<Record<string, unknown>> => {
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) throw new Error(`${label} must be a JSON array.`)
-    return parsed as Array<Record<string, unknown>>
+  const parseRecordsInput = (raw: string, label: string): Array<Record<string, unknown>> => {
+    const trimmed = raw.trim()
+    if (!trimmed) return []
+    if (trimmed.startsWith('[')) {
+      const parsed = JSON.parse(trimmed)
+      if (!Array.isArray(parsed)) throw new Error(`${label} must be a JSON array.`)
+      return parsed as Array<Record<string, unknown>>
+    }
+    // RFC-4180-style CSV fallback (header row + data rows)
+    const lines = trimmed.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+    if (lines.length < 2) throw new Error(`${label}: provide a JSON array or CSV with header + at least 1 row.`)
+    const splitCsv = (line: string): string[] => {
+      const out: string[] = []
+      let cur = ''
+      let inQ = false
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i]
+        if (ch === '"') { inQ = !inQ } else if (ch === ',' && !inQ) { out.push(cur.trim()); cur = '' } else { cur += ch }
+      }
+      out.push(cur.trim())
+      return out
+    }
+    const headers = splitCsv(lines[0]).map((h) => h.toLowerCase())
+    return lines.slice(1).map((line) => {
+      const vals = splitCsv(line)
+      const obj: Record<string, unknown> = {}
+      headers.forEach((h, idx) => {
+        if (h) obj[h] = vals[idx] ?? ''
+      })
+      return obj
+    })
   }
 
   const handleImportMetrics = () =>
     runAction(async () => {
       if (!selectedRun || !metricsImportJson.trim()) return
-      const records = parseJsonArray(metricsImportJson, 'Metrics JSON')
+      const records = parseRecordsInput(metricsImportJson, 'Metrics import')
       const res = await importKeywordMetrics({
         auditRunId: selectedRun.id,
         records,
-        source: 'ui_json_import',
+        source: 'ui_import',
         country: country.trim() || undefined,
         language: language.trim() || undefined,
       })
@@ -208,12 +235,12 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
   const handleImportSerp = () =>
     runAction(async () => {
       if (!selectedRun || !serpImportJson.trim()) return
-      const snapshots = parseJsonArray(serpImportJson, 'SERP JSON')
+      const snapshots = parseRecordsInput(serpImportJson, 'SERP import')
       const res = await importSerpSnapshots({
         projectId: selectedRun.project_id,
         auditRunId: selectedRun.id,
         snapshots,
-        source: 'ui_json_import',
+        source: 'ui_import',
       })
       setSerpImportJson('')
       setNotice(`Imported ${res.inserted_snapshots} SERP snapshot(s).`)
@@ -223,11 +250,11 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
   const handleImportBacklinks = () =>
     runAction(async () => {
       if (!selectedRun || !backlinkImportJson.trim()) return
-      const records = parseJsonArray(backlinkImportJson, 'Backlinks JSON')
+      const records = parseRecordsInput(backlinkImportJson, 'Backlinks import')
       const res = await importBacklinks({
         projectId: selectedRun.project_id,
         records,
-        source: 'ui_json_import',
+        source: 'ui_import',
       })
       setBacklinkImportJson('')
       setNotice(`Imported ${res.imported_backlinks} backlink record(s).`)
@@ -352,7 +379,7 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
             </table>
           )}
           <div style={{ marginTop: 14 }}>
-            <div className="intel-subtitle" style={{ marginBottom: 6 }}>Import Keyword Metrics (JSON array)</div>
+            <div className="intel-subtitle" style={{ marginBottom: 6 }}>Import Keyword Metrics (CSV or JSON array)</div>
             <div className="intel-controls">
               <textarea
                 rows={2}
@@ -450,7 +477,7 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
             </div>
           )}
           <div style={{ marginTop: 14 }}>
-            <div className="intel-subtitle" style={{ marginBottom: 6 }}>Import SERP Snapshots (JSON array)</div>
+            <div className="intel-subtitle" style={{ marginBottom: 6 }}>Import SERP Snapshots (CSV or JSON array)</div>
             <div className="intel-controls">
               <textarea
                 rows={2}
@@ -527,7 +554,7 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
             </>
           )}
           <div style={{ marginTop: 14 }}>
-            <div className="intel-subtitle" style={{ marginBottom: 6 }}>Import External Backlinks (JSON array)</div>
+            <div className="intel-subtitle" style={{ marginBottom: 6 }}>Import External Backlinks (CSV or JSON array)</div>
             <div className="intel-controls">
               <textarea
                 rows={2}
@@ -571,7 +598,7 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
             </table>
           )}
           <div style={{ marginTop: 14 }}>
-            <div className="intel-subtitle" style={{ marginBottom: 6 }}>Import Keyword Metrics (JSON array)</div>
+            <div className="intel-subtitle" style={{ marginBottom: 6 }}>Import Keyword Metrics (CSV or JSON array)</div>
             <div className="intel-controls">
               <textarea
                 rows={2}

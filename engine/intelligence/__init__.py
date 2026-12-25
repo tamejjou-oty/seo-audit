@@ -21,6 +21,7 @@ from engine.intelligence.keywords import (
     list_keywords,
 )
 from engine.intelligence.multilingual import (
+    cluster_keywords_by_language,
     detect_languages,
     extract_page_keywords,
     normalize_for_match,
@@ -43,6 +44,7 @@ __all__ = [
     "analyze_serp",
     "build_seo_strategy",
     "check_ollama_status",
+    "cluster_keywords_by_language",
     "compute_organic_visibility",
     "detect_extractor_capabilities",
     "detect_languages",

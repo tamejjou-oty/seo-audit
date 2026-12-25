@@ -388,3 +388,83 @@ def extract_page_keywords(
             "on-page occurrence only — NOT Google search demand."
         ),
     }
+
+
+def cluster_keywords_by_language(
+    keyword_items: list[dict[str, Any]],
+    *,
+    similarity_threshold: float = 0.58,
+) -> dict[str, Any]:
+    """Group keywords into separate topic clusters per language (en, fr, ar).
+
+    Never merges different language spaces into one undifferentiated cluster.
+    Distinguishes exact normalized matches from fuzzy/token similarity.
+    """
+    from difflib import SequenceMatcher
+
+    by_lang: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for it in keyword_items:
+        lang = str(it.get("language") or "en").lower()[:2]
+        if lang not in ("en", "fr", "ar"):
+            lang = "other"
+        by_lang[lang].append(it)
+
+    clusters_out: list[dict[str, Any]] = []
+    for lang, items in sorted(by_lang.items()):
+        lang_clusters: list[dict[str, Any]] = []
+        for it in items:
+            raw_kw = str(it.get("keyword") or it.get("term") or "").strip()
+            if not raw_kw:
+                continue
+            norm = normalize_for_match(raw_kw, lang)
+            norm_tokens = set(norm.split())
+            best_idx = -1
+            best_sim = 0.0
+            match_type = "exact"
+            for idx, cl in enumerate(lang_clusters):
+                rep_norm = cl["_rep_norm"]
+                if norm == rep_norm:
+                    best_idx, best_sim, match_type = idx, 1.0, "exact"
+                    break
+                rep_tokens = set(rep_norm.split())
+                jacc = len(norm_tokens & rep_tokens) / max(1, len(norm_tokens | rep_tokens))
+                seq = SequenceMatcher(None, norm, rep_norm).ratio()
+                sim = max(jacc, seq)
+                if sim > best_sim:
+                    best_sim = sim
+                    best_idx = idx
+                    match_type = "token_similarity" if jacc >= seq else "fuzzy_similarity"
+
+            if best_idx >= 0 and best_sim >= similarity_threshold:
+                cl = lang_clusters[best_idx]
+                cl["members"].append(raw_kw)
+                cl["match_types"].add(match_type)
+                url = it.get("page_url")
+                if url:
+                    cl["source_pages"].add(str(url))
+            else:
+                src_pages = {str(it["page_url"])} if it.get("page_url") else set()
+                lang_clusters.append({
+                    "language": lang,
+                    "representative": raw_kw,
+                    "_rep_norm": norm,
+                    "members": [raw_kw],
+                    "match_types": {"representative"},
+                    "source_pages": src_pages,
+                })
+
+        for cl in lang_clusters:
+            clusters_out.append({
+                "language": cl["language"],
+                "representative": cl["representative"],
+                "size": len(cl["members"]),
+                "members": cl["members"],
+                "match_types": sorted(cl["match_types"]),
+                "source_pages": sorted(cl["source_pages"]),
+            })
+
+    return {
+        "total_clusters": len(clusters_out),
+        "languages": sorted(by_lang.keys()),
+        "clusters": sorted(clusters_out, key=lambda c: (-c["size"], c["language"], c["representative"])),
+    }
