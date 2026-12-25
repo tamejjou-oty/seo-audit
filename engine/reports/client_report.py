@@ -80,9 +80,18 @@ class ClientReportGenerator:
             )
         )
         render_info = self._parse_crawl_mode_summary()
+        cfg = getattr(self.data.audit_run, "config", None)
+        t_country = cfg.get("target_country") if isinstance(cfg, dict) else getattr(cfg, "target_country", None)
+        t_lang = cfg.get("target_language") if isinstance(cfg, dict) else getattr(cfg, "target_language", None)
+        target_parts = []
+        if t_country:
+            target_parts.append(f"Country: {escape(str(t_country).upper())}")
+        if t_lang:
+            target_parts.append(f"Language: {escape(str(t_lang).lower())}")
+        target_suffix = f"  |  <b>Target:</b> {', '.join(target_parts)}" if target_parts else ""
         flowables.append(
             Paragraph(
-                f"<b>Crawl Mode:</b> {escape(render_info)}  |  "
+                f"<b>Crawl Mode:</b> {escape(render_info)}{target_suffix}  |  "
                 f"<b>Audit Run:</b> <code>{escape(str(self.data.audit_run.id)[:8])}</code>",
                 self.styles.body_muted,
             )

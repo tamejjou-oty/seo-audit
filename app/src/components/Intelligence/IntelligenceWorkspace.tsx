@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { AuditRunSummary, KeywordItem } from '../../api/engine.ts'
+import type { AuditRunSummary, KeywordItem, PageItemRecord } from '../../api/engine.ts'
 import {
   addCompetitor,
   analyzeBacklinks,
@@ -11,11 +11,17 @@ import {
   computeOrganicVisibility,
   discoverKeywords,
   exportKeywords,
+  extractPageKeywords,
+  importBacklinks,
+  importKeywordMetrics,
+  importSerpSnapshots,
   listKeywords,
+  listPages,
+  optimizePageContent,
 } from '../../api/engine.ts'
 import './IntelligenceWorkspace.css'
 
-type IntelTab = 'keywords' | 'serp' | 'competitors' | 'gap' | 'backlinks' | 'strategy'
+type IntelTab = 'keywords' | 'page_optimizer' | 'serp' | 'competitors' | 'gap' | 'backlinks' | 'strategy'
 
 interface IntelligenceWorkspaceProps {
   auditRuns: AuditRunSummary[]
@@ -48,6 +54,18 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
   const [backlinkResult, setBacklinkResult] = useState<Record<string, unknown> | null>(null)
   const [strategyResult, setStrategyResult] = useState<Record<string, unknown> | null>(null)
   const [ollamaInfo, setOllamaInfo] = useState<{ available: boolean; models: string[]; error?: string } | null>(null)
+
+  // Import JSON states (Phases 07, 08, 12)
+  const [metricsImportJson, setMetricsImportJson] = useState('')
+  const [serpImportJson, setSerpImportJson] = useState('')
+  const [backlinkImportJson, setBacklinkImportJson] = useState('')
+
+  // Page Optimizer & Multilingual Extraction state (Phase 14 + Multilingual NLP)
+  const [pagesList, setPagesList] = useState<PageItemRecord[]>([])
+  const [selectedPageId, setSelectedPageId] = useState<number | ''>('')
+  const [targetKwInput, setTargetKwInput] = useState('')
+  const [pageOptResult, setPageOptResult] = useState<Record<string, unknown> | null>(null)
+  const [pageKwResult, setPageKwResult] = useState<Record<string, unknown> | null>(null)
 
   const selectedRun = completedRuns.find((r) => r.id === selectedRunId) ?? completedRuns[0]
   const domainFromUrl = (url?: string) => {
@@ -165,6 +183,78 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
       setOllamaInfo({ available: Boolean(ol.available), models: ol.models ?? [], error: ol.error })
     })
 
+  const parseJsonArray = (raw: string, label: string): Array<Record<string, unknown>> => {
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) throw new Error(`${label} must be a JSON array.`)
+    return parsed as Array<Record<string, unknown>>
+  }
+
+  const handleImportMetrics = () =>
+    runAction(async () => {
+      if (!selectedRun || !metricsImportJson.trim()) return
+      const records = parseJsonArray(metricsImportJson, 'Metrics JSON')
+      const res = await importKeywordMetrics({
+        auditRunId: selectedRun.id,
+        records,
+        source: 'ui_json_import',
+        country: country.trim() || undefined,
+        language: language.trim() || undefined,
+      })
+      setMetricsImportJson('')
+      setNotice(`Imported ${res.imported_metrics} metric row(s) (${res.created_keywords} new keyword(s)).`)
+      await handleLoadKeywords()
+    })
+
+  const handleImportSerp = () =>
+    runAction(async () => {
+      if (!selectedRun || !serpImportJson.trim()) return
+      const snapshots = parseJsonArray(serpImportJson, 'SERP JSON')
+      const res = await importSerpSnapshots({
+        projectId: selectedRun.project_id,
+        auditRunId: selectedRun.id,
+        snapshots,
+        source: 'ui_json_import',
+      })
+      setSerpImportJson('')
+      setNotice(`Imported ${res.inserted_snapshots} SERP snapshot(s).`)
+      await handleLoadSerpVisibility()
+    })
+
+  const handleImportBacklinks = () =>
+    runAction(async () => {
+      if (!selectedRun || !backlinkImportJson.trim()) return
+      const records = parseJsonArray(backlinkImportJson, 'Backlinks JSON')
+      const res = await importBacklinks({
+        projectId: selectedRun.project_id,
+        records,
+        source: 'ui_json_import',
+      })
+      setBacklinkImportJson('')
+      setNotice(`Imported ${res.imported_backlinks} backlink record(s).`)
+      await handleLoadBacklinks()
+    })
+
+  const handleLoadPages = () =>
+    runAction(async () => {
+      if (!selectedRun) return
+      const res = await listPages(selectedRun.id, { limit: 200 })
+      const items = res.data.pages
+      setPagesList(items)
+      if (items.length && !selectedPageId && items[0].id != null) setSelectedPageId(items[0].id)
+    })
+
+  const handleAnalyzeSelectedPage = () =>
+    runAction(async () => {
+      if (!selectedRun || !selectedPageId) return
+      const pid = Number(selectedPageId)
+      const [opt, kws] = await Promise.all([
+        optimizePageContent(selectedRun.id, pid, targetKwInput.trim() || undefined),
+        extractPageKeywords(selectedRun.id, pid, 50),
+      ])
+      setPageOptResult(opt)
+      setPageKwResult(kws)
+    })
+
   if (!completedRuns.length) {
     return (
       <div className="intel-workspace">
@@ -200,6 +290,7 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
       <div className="intel-tabs" role="tablist">
         {([
           ['keywords', 'Keywords & Metrics'],
+          ['page_optimizer', 'Page Optimizer (en/fr/ar)'],
           ['serp', 'SERP & Visibility'],
           ['competitors', 'Competitors'],
           ['gap', 'Keyword Gap'],
@@ -260,6 +351,82 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
               </tbody>
             </table>
           )}
+          <div style={{ marginTop: 14 }}>
+            <div className="intel-subtitle" style={{ marginBottom: 6 }}>Import Keyword Metrics (JSON array)</div>
+            <div className="intel-controls">
+              <textarea
+                rows={2}
+                placeholder='[{"keyword":"example","search_volume":500,"keyword_difficulty":35,"cpc":1.2}]'
+                value={metricsImportJson}
+                onChange={(e) => setMetricsImportJson(e.target.value)}
+                style={{ width: '100%', background: '#0d1117', color: '#e6edf3', border: '1px solid #30363d', borderRadius: 6, padding: 8, fontSize: 12 }}
+              />
+              <button className="intel-btn secondary" disabled={busy || !metricsImportJson.trim()} onClick={handleImportMetrics}>
+                Import Metrics JSON
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'page_optimizer' && (
+        <div className="intel-card">
+          <div className="intel-controls" style={{ marginBottom: 12 }}>
+            <button className="intel-btn secondary" disabled={busy} onClick={handleLoadPages}>Load Pages</button>
+            <select
+              value={selectedPageId}
+              onChange={(e) => setSelectedPageId(e.target.value ? Number(e.target.value) : '')}
+              aria-label="Select page to optimize"
+            >
+              <option value="">Select a page…</option>
+              {pagesList.map((p) => (
+                <option key={p.id ?? p.url} value={p.id ?? ''}>{p.url}</option>
+              ))}
+            </select>
+            <input
+              placeholder="Target keyword (optional)"
+              value={targetKwInput}
+              onChange={(e) => setTargetKwInput(e.target.value)}
+              style={{ minWidth: 180 }}
+            />
+            <button className="intel-btn" disabled={busy || !selectedPageId} onClick={handleAnalyzeSelectedPage}>
+              Analyze Page &amp; Extract Keywords
+            </button>
+          </div>
+          {pageOptResult && (
+            <div style={{ marginBottom: 12 }}>
+              <div className="intel-note" style={{ marginBottom: 8 }}>
+                <strong>Recommendations ({Array.isArray(pageOptResult.recommendations) ? pageOptResult.recommendations.length : 0})</strong> — rule-based checks; original crawled content is never modified.
+              </div>
+              <ul style={{ margin: '0 0 12px 18px', fontSize: 13 }}>
+                {(pageOptResult.recommendations as string[] ?? []).map((r, i) => <li key={i}>{r}</li>)}
+              </ul>
+            </div>
+          )}
+          {pageKwResult && Array.isArray(pageKwResult.keywords) && (
+            <>
+              <div className="intel-note" style={{ marginBottom: 8 }}>
+                <strong>Detected Language:</strong> {String((pageKwResult.language_analysis as Record<string, unknown>)?.primary ?? 'unknown')}
+                {(pageKwResult.language_analysis as Record<string, unknown>)?.is_mixed ? ' (mixed language)' : ''}
+                {' '}— Body tokens: {String(pageKwResult.total_body_tokens ?? 0)}
+              </div>
+              <table className="intel-table">
+                <thead><tr><th>Keyword</th><th>Lang</th><th>Freq</th><th>Density %</th><th>Prominence</th><th>Locations</th></tr></thead>
+                <tbody>
+                  {(pageKwResult.keywords as Array<Record<string, unknown>>).slice(0, 40).map((kw, i) => (
+                    <tr key={i}>
+                      <td>{String(kw.keyword ?? '')}</td>
+                      <td><span className="intel-badge">{String(kw.language ?? '')}</span></td>
+                      <td>{String(kw.frequency ?? 0)}</td>
+                      <td>{String(kw.density_percent ?? 0)}%</td>
+                      <td>{String(kw.prominence_score ?? 0)}</td>
+                      <td>{Array.isArray(kw.locations) ? kw.locations.join(', ') : ''}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
         </div>
       )}
 
@@ -282,6 +449,21 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
               <div className="intel-kpi"><div className="intel-kpi-label">Est. Monthly Traffic</div><div className="intel-kpi-val">{visResult.estimated_monthly_traffic == null ? 'unavailable' : String(visResult.estimated_monthly_traffic)}</div></div>
             </div>
           )}
+          <div style={{ marginTop: 14 }}>
+            <div className="intel-subtitle" style={{ marginBottom: 6 }}>Import SERP Snapshots (JSON array)</div>
+            <div className="intel-controls">
+              <textarea
+                rows={2}
+                placeholder='[{"keyword":"example","position":2,"url":"https://example.com/","title":"Example"}]'
+                value={serpImportJson}
+                onChange={(e) => setSerpImportJson(e.target.value)}
+                style={{ width: '100%', background: '#0d1117', color: '#e6edf3', border: '1px solid #30363d', borderRadius: 6, padding: 8, fontSize: 12 }}
+              />
+              <button className="intel-btn secondary" disabled={busy || !serpImportJson.trim()} onClick={handleImportSerp}>
+                Import SERP JSON
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -344,6 +526,21 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
               </div>
             </>
           )}
+          <div style={{ marginTop: 14 }}>
+            <div className="intel-subtitle" style={{ marginBottom: 6 }}>Import External Backlinks (JSON array)</div>
+            <div className="intel-controls">
+              <textarea
+                rows={2}
+                placeholder='[{"source_url":"https://blog.example/post","target_url":"https://yoursite.com/","anchor_text":"brand"}]'
+                value={backlinkImportJson}
+                onChange={(e) => setBacklinkImportJson(e.target.value)}
+                style={{ width: '100%', background: '#0d1117', color: '#e6edf3', border: '1px solid #30363d', borderRadius: 6, padding: 8, fontSize: 12 }}
+              />
+              <button className="intel-btn secondary" disabled={busy || !backlinkImportJson.trim()} onClick={handleImportBacklinks}>
+                Import Backlinks JSON
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -372,6 +569,82 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
                 ))}
               </tbody>
             </table>
+          )}
+          <div style={{ marginTop: 14 }}>
+            <div className="intel-subtitle" style={{ marginBottom: 6 }}>Import Keyword Metrics (JSON array)</div>
+            <div className="intel-controls">
+              <textarea
+                rows={2}
+                placeholder='[{"keyword":"example","search_volume":500,"keyword_difficulty":35,"cpc":1.2}]'
+                value={metricsImportJson}
+                onChange={(e) => setMetricsImportJson(e.target.value)}
+                style={{ width: '100%', background: '#0d1117', color: '#e6edf3', border: '1px solid #30363d', borderRadius: 6, padding: 8, fontSize: 12 }}
+              />
+              <button className="intel-btn secondary" disabled={busy || !metricsImportJson.trim()} onClick={handleImportMetrics}>
+                Import Metrics JSON
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeTab === 'page_optimizer' && (
+        <div className="intel-card">
+          <div className="intel-controls" style={{ marginBottom: 12 }}>
+            <button className="intel-btn secondary" disabled={busy} onClick={handleLoadPages}>Load Pages</button>
+            <select
+              value={selectedPageId}
+              onChange={(e) => setSelectedPageId(e.target.value ? Number(e.target.value) : '')}
+              aria-label="Select page to optimize"
+            >
+              <option value="">Select a page…</option>
+              {pagesList.map((p) => (
+                <option key={p.id ?? p.url} value={p.id ?? ''}>{p.url}</option>
+              ))}
+            </select>
+            <input
+              placeholder="Target keyword (optional)"
+              value={targetKwInput}
+              onChange={(e) => setTargetKwInput(e.target.value)}
+              style={{ minWidth: 180 }}
+            />
+            <button className="intel-btn" disabled={busy || !selectedPageId} onClick={handleAnalyzeSelectedPage}>
+              Analyze Page &amp; Extract Keywords
+            </button>
+          </div>
+          {pageOptResult && (
+            <div style={{ marginBottom: 12 }}>
+              <div className="intel-note" style={{ marginBottom: 8 }}>
+                <strong>Recommendations ({Array.isArray(pageOptResult.recommendations) ? pageOptResult.recommendations.length : 0})</strong> — rule-based checks; original crawled content is never modified.
+              </div>
+              <ul style={{ margin: '0 0 12px 18px', fontSize: 13 }}>
+                {(pageOptResult.recommendations as string[] ?? []).map((r, i) => <li key={i}>{r}</li>)}
+              </ul>
+            </div>
+          )}
+          {pageKwResult && Array.isArray(pageKwResult.keywords) && (
+            <>
+              <div className="intel-note" style={{ marginBottom: 8 }}>
+                <strong>Detected Language:</strong> {String((pageKwResult.language_analysis as Record<string, unknown>)?.primary ?? 'unknown')}
+                {(pageKwResult.language_analysis as Record<string, unknown>)?.is_mixed ? ' (mixed language)' : ''}
+                {' '}— Body tokens: {String(pageKwResult.total_body_tokens ?? 0)}
+              </div>
+              <table className="intel-table">
+                <thead><tr><th>Keyword</th><th>Lang</th><th>Freq</th><th>Density %</th><th>Prominence</th><th>Locations</th></tr></thead>
+                <tbody>
+                  {(pageKwResult.keywords as Array<Record<string, unknown>>).slice(0, 40).map((kw, i) => (
+                    <tr key={i}>
+                      <td>{String(kw.keyword ?? '')}</td>
+                      <td><span className="intel-badge">{String(kw.language ?? '')}</span></td>
+                      <td>{String(kw.frequency ?? 0)}</td>
+                      <td>{String(kw.density_percent ?? 0)}%</td>
+                      <td>{String(kw.prominence_score ?? 0)}</td>
+                      <td>{Array.isArray(kw.locations) ? kw.locations.join(', ') : ''}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
           )}
         </div>
       )}

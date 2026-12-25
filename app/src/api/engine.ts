@@ -1693,3 +1693,57 @@ export async function checkOllamaStatus(
 ): Promise<{ available: boolean; base_url: string; models: string[]; error?: string }> {
   return invoke('check_ollama_status', { baseUrl });
 }
+
+export async function importKeywordMetrics(params: {
+  auditRunId: string;
+  records: Array<Record<string, unknown>>;
+  source?: string;
+  country?: string;
+  language?: string;
+}): Promise<{ audit_run_id: string; imported_metrics: number; created_keywords: number; source: string }> {
+  return invoke('import_keyword_metrics', {
+    auditRunId: params.auditRunId.trim(),
+    records: params.records,
+    source: params.source,
+    country: params.country,
+    language: params.language,
+  });
+}
+
+export async function importSerpSnapshots(params: {
+  projectId: string;
+  snapshots: Array<Record<string, unknown>>;
+  auditRunId?: string;
+  source?: string;
+}): Promise<{ project_id: string; inserted_snapshots: number; source: string }> {
+  return invoke('import_serp_snapshots', {
+    projectId: params.projectId.trim(),
+    snapshots: params.snapshots,
+    auditRunId: params.auditRunId,
+    source: params.source,
+  });
+}
+
+export async function importBacklinks(params: {
+  projectId: string;
+  records: Array<Record<string, unknown>>;
+  source?: string;
+}): Promise<{ project_id: string; imported_backlinks: number; source: string }> {
+  return invoke('import_backlinks', {
+    projectId: params.projectId.trim(),
+    records: params.records,
+    source: params.source,
+  });
+}
+
+export async function extractPageKeywords(
+  auditRunId: string,
+  pageId: number,
+  maxKeywords?: number
+): Promise<Record<string, unknown>> {
+  return invoke('extract_page_keywords', {
+    auditRunId: auditRunId.trim(),
+    pageId,
+    maxKeywords,
+  });
+}

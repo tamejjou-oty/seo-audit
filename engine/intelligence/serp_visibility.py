@@ -44,6 +44,15 @@ def import_serp_snapshots(
     source: str = "imported_serp",
 ) -> dict[str, Any]:
     """Persist externally observed/imported SERP snapshots (Phase 08)."""
+    default_country = None
+    default_language = None
+    if audit_run_id:
+        run = AuditRunRepository(db).get_audit_run_by_id(audit_run_id)
+        if run is not None:
+            cfg = run.config
+            default_country = cfg.get("target_country") if isinstance(cfg, dict) else getattr(cfg, "target_country", None)
+            default_language = cfg.get("target_language") if isinstance(cfg, dict) else getattr(cfg, "target_language", None)
+
     now_iso = datetime.now(timezone.utc).isoformat()
     inserted = 0
     with db.transaction() as conn:
@@ -66,8 +75,8 @@ def import_serp_snapshots(
                     audit_run_id,
                     project_id,
                     kw,
-                    snap.get("country"),
-                    snap.get("language"),
+                    snap.get("country") or default_country,
+                    snap.get("language") or default_language,
                     int(pos),
                     url,
                     dom,

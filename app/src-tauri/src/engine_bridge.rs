@@ -1717,6 +1717,22 @@ pub async fn check_ollama_status(
     state.send_command_async("check_ollama_status", payload, Duration::from_secs(10)).await
 }
 
+#[tauri::command]
+pub async fn extract_page_keywords(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    audit_run_id: String,
+    page_id: i64,
+    max_keywords: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("audit_run_id".to_string(), serde_json::json!(audit_run_id.trim()));
+    payload.insert("page_id".to_string(), serde_json::json!(page_id));
+    if let Some(mk) = max_keywords {
+        payload.insert("max_keywords".to_string(), serde_json::json!(mk));
+    }
+    state.send_command_async("extract_page_keywords", payload, Duration::from_secs(30)).await
+}
+
 pub fn build_delete_audit_run_payload(audit_run_id: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let trimmed = audit_run_id.trim();
     if trimmed.is_empty() {

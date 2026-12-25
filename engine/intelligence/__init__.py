@@ -20,6 +20,11 @@ from engine.intelligence.keywords import (
     import_keyword_metrics,
     list_keywords,
 )
+from engine.intelligence.multilingual import (
+    detect_languages,
+    extract_page_keywords,
+    normalize_for_match,
+)
 from engine.intelligence.serp_visibility import (
     add_competitor,
     analyze_competitors,
@@ -40,13 +45,16 @@ __all__ = [
     "check_ollama_status",
     "compute_organic_visibility",
     "detect_extractor_capabilities",
+    "detect_languages",
     "discover_keywords",
     "export_keywords",
+    "extract_page_keywords",
     "import_backlinks",
     "import_keyword_metrics",
     "import_serp_snapshots",
     "list_competitors",
     "list_keywords",
+    "normalize_for_match",
     "optimize_page_content",
     "suggest_with_ollama",
 ]

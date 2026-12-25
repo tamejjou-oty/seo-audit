@@ -2437,6 +2437,27 @@ class DesktopBridge:
         res = check_ollama_status(base_url=str(cmd.get("base_url") or "http://localhost:11434"))
         self.emit_ack(request_id, "check_ollama_status", "ok", data=res)
 
+    def _handle_extract_page_keywords(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        audit_run_id = str(cmd.get("audit_run_id") or "").strip()
+        page_id = cmd.get("page_id")
+        if not audit_run_id or page_id is None:
+            self.emit_error(request_id, "MISSING_FIELD", "Provide 'audit_run_id' and 'page_id'.")
+            return
+        try:
+            from engine.intelligence import extract_page_keywords
+
+            res = extract_page_keywords(
+                self.db,
+                audit_run_id,
+                int(page_id),
+                max_keywords=int(cmd.get("max_keywords", 60)),
+            )
+            self.emit_ack(request_id, "extract_page_keywords", "ok", audit_run_id=audit_run_id, data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "INTELLIGENCE_ERROR", f"Page keyword extraction failed: {exc}")
+
 
 def crawl_config_default_ua() -> str:
     """Return default User-Agent string from crawler module."""

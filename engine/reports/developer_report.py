@@ -776,9 +776,16 @@ class DeveloperReportGenerator:
         if isinstance(cfg, dict):
             max_pages_val = cfg.get("max_pages", "—")
             max_depth_val = cfg.get("max_depth", "—")
+            t_country = cfg.get("target_country")
+            t_lang = cfg.get("target_language")
         else:
             max_pages_val = getattr(cfg, "max_pages", "—") if cfg is not None else "—"
             max_depth_val = getattr(cfg, "max_depth", "—") if cfg is not None else "—"
+            t_country = getattr(cfg, "target_country", None) if cfg is not None else None
+            t_lang = getattr(cfg, "target_language", None) if cfg is not None else None
+        target_label = (
+            f"{str(t_country).upper() if t_country else '—'} / {str(t_lang).lower() if t_lang else '—'}"
+        )
         render_art = next((a for a in self.data.site_artifacts if a.artifact_type == "rendering_info"), None)
         js_mode = (
             f"JS Rendering ON ({render_art.parsed.get('backend', 'local')})"
@@ -809,6 +816,12 @@ class DeveloperReportGenerator:
                     escape(f"{max_pages_val} / {max_depth_val}"),
                     self.styles.table_cell,
                 ),
+            ],
+            [
+                Paragraph("<b>Target Country / Lang</b>", self.styles.table_cell_bold),
+                Paragraph(escape(target_label), self.styles.table_cell),
+                Paragraph("<b>Primary Score Method</b>", self.styles.table_cell_bold),
+                Paragraph(escape("compute_template_adjusted_score"), self.styles.table_cell_code),
             ],
         ]
         t = Table(rows, colWidths=[95.0, 215.0, 95.0, 135.0])
