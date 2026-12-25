@@ -294,9 +294,9 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
     <div className="intel-workspace">
       <div className="intel-header">
         <div>
-          <h2>SEO Intelligence Suite (Phases 06–14)</h2>
+          <h2>SEO Intelligence</h2>
           <p className="intel-subtitle">
-            Local-first keyword discovery, SERP visibility, competitors, keyword gap, backlinks, and strategy — zero fabricated metrics.
+            Local-first keyword research, search visibility, competitor analysis, backlink tracking, content optimization, and prioritized SEO strategy.
           </p>
         </div>
         <div className="intel-controls">
@@ -316,13 +316,13 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
 
       <div className="intel-tabs" role="tablist">
         {([
-          ['keywords', 'Keywords & Metrics'],
-          ['page_optimizer', 'Page Optimizer (en/fr/ar)'],
-          ['serp', 'SERP & Visibility'],
-          ['competitors', 'Competitors'],
-          ['gap', 'Keyword Gap'],
-          ['backlinks', 'Backlinks'],
-          ['strategy', 'Strategy & Local AI'],
+          ['keywords', 'Keyword Research'],
+          ['page_optimizer', 'Content Optimization'],
+          ['serp', 'Search Visibility'],
+          ['competitors', 'Competitor Analysis'],
+          ['gap', 'Keyword Opportunities'],
+          ['backlinks', 'Backlink Analysis'],
+          ['strategy', 'SEO Strategy'],
         ] as [IntelTab, string][]).map(([id, label]) => (
           <button
             key={id}
@@ -389,7 +389,7 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
                 style={{ width: '100%', background: '#0d1117', color: '#e6edf3', border: '1px solid #30363d', borderRadius: 6, padding: 8, fontSize: 12 }}
               />
               <button className="intel-btn secondary" disabled={busy || !metricsImportJson.trim()} onClick={handleImportMetrics}>
-                Import Metrics JSON
+                Import Metrics (CSV / JSON)
               </button>
             </div>
           </div>
@@ -487,7 +487,7 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
                 style={{ width: '100%', background: '#0d1117', color: '#e6edf3', border: '1px solid #30363d', borderRadius: 6, padding: 8, fontSize: 12 }}
               />
               <button className="intel-btn secondary" disabled={busy || !serpImportJson.trim()} onClick={handleImportSerp}>
-                Import SERP JSON
+                Import SERP Data (CSV / JSON)
               </button>
             </div>
           </div>
@@ -564,7 +564,7 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
                 style={{ width: '100%', background: '#0d1117', color: '#e6edf3', border: '1px solid #30363d', borderRadius: 6, padding: 8, fontSize: 12 }}
               />
               <button className="intel-btn secondary" disabled={busy || !backlinkImportJson.trim()} onClick={handleImportBacklinks}>
-                Import Backlinks JSON
+                Import Backlinks (CSV / JSON)
               </button>
             </div>
           </div>
@@ -596,82 +596,6 @@ export function IntelligenceWorkspace({ auditRuns }: IntelligenceWorkspaceProps)
                 ))}
               </tbody>
             </table>
-          )}
-          <div style={{ marginTop: 14 }}>
-            <div className="intel-subtitle" style={{ marginBottom: 6 }}>Import Keyword Metrics (CSV or JSON array)</div>
-            <div className="intel-controls">
-              <textarea
-                rows={2}
-                placeholder='[{"keyword":"example","search_volume":500,"keyword_difficulty":35,"cpc":1.2}]'
-                value={metricsImportJson}
-                onChange={(e) => setMetricsImportJson(e.target.value)}
-                style={{ width: '100%', background: '#0d1117', color: '#e6edf3', border: '1px solid #30363d', borderRadius: 6, padding: 8, fontSize: 12 }}
-              />
-              <button className="intel-btn secondary" disabled={busy || !metricsImportJson.trim()} onClick={handleImportMetrics}>
-                Import Metrics JSON
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {activeTab === 'page_optimizer' && (
-        <div className="intel-card">
-          <div className="intel-controls" style={{ marginBottom: 12 }}>
-            <button className="intel-btn secondary" disabled={busy} onClick={handleLoadPages}>Load Pages</button>
-            <select
-              value={selectedPageId}
-              onChange={(e) => setSelectedPageId(e.target.value ? Number(e.target.value) : '')}
-              aria-label="Select page to optimize"
-            >
-              <option value="">Select a page…</option>
-              {pagesList.map((p) => (
-                <option key={p.id ?? p.url} value={p.id ?? ''}>{p.url}</option>
-              ))}
-            </select>
-            <input
-              placeholder="Target keyword (optional)"
-              value={targetKwInput}
-              onChange={(e) => setTargetKwInput(e.target.value)}
-              style={{ minWidth: 180 }}
-            />
-            <button className="intel-btn" disabled={busy || !selectedPageId} onClick={handleAnalyzeSelectedPage}>
-              Analyze Page &amp; Extract Keywords
-            </button>
-          </div>
-          {pageOptResult && (
-            <div style={{ marginBottom: 12 }}>
-              <div className="intel-note" style={{ marginBottom: 8 }}>
-                <strong>Recommendations ({Array.isArray(pageOptResult.recommendations) ? pageOptResult.recommendations.length : 0})</strong> — rule-based checks; original crawled content is never modified.
-              </div>
-              <ul style={{ margin: '0 0 12px 18px', fontSize: 13 }}>
-                {(pageOptResult.recommendations as string[] ?? []).map((r, i) => <li key={i}>{r}</li>)}
-              </ul>
-            </div>
-          )}
-          {pageKwResult && Array.isArray(pageKwResult.keywords) && (
-            <>
-              <div className="intel-note" style={{ marginBottom: 8 }}>
-                <strong>Detected Language:</strong> {String((pageKwResult.language_analysis as Record<string, unknown>)?.primary ?? 'unknown')}
-                {(pageKwResult.language_analysis as Record<string, unknown>)?.is_mixed ? ' (mixed language)' : ''}
-                {' '}— Body tokens: {String(pageKwResult.total_body_tokens ?? 0)}
-              </div>
-              <table className="intel-table">
-                <thead><tr><th>Keyword</th><th>Lang</th><th>Freq</th><th>Density %</th><th>Prominence</th><th>Locations</th></tr></thead>
-                <tbody>
-                  {(pageKwResult.keywords as Array<Record<string, unknown>>).slice(0, 40).map((kw, i) => (
-                    <tr key={i}>
-                      <td>{String(kw.keyword ?? '')}</td>
-                      <td><span className="intel-badge">{String(kw.language ?? '')}</span></td>
-                      <td>{String(kw.frequency ?? 0)}</td>
-                      <td>{String(kw.density_percent ?? 0)}%</td>
-                      <td>{String(kw.prominence_score ?? 0)}</td>
-                      <td>{Array.isArray(kw.locations) ? kw.locations.join(', ') : ''}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </>
           )}
         </div>
       )}

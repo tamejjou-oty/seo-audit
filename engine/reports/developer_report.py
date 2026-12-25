@@ -820,8 +820,8 @@ class DeveloperReportGenerator:
             [
                 Paragraph("<b>Target Country / Lang</b>", self.styles.table_cell_bold),
                 Paragraph(escape(target_label), self.styles.table_cell),
-                Paragraph("<b>Primary Score Method</b>", self.styles.table_cell_bold),
-                Paragraph(escape("compute_template_adjusted_score"), self.styles.table_cell_code),
+                Paragraph("<b>Scoring Method</b>", self.styles.table_cell_bold),
+                Paragraph(escape("Template-Adjusted (Linear, De-duplicated)"), self.styles.table_cell),
             ],
         ]
         t = Table(rows, colWidths=[95.0, 215.0, 95.0, 135.0])

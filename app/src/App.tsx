@@ -703,7 +703,7 @@ function App() {
                         ? 'Initializing...'
                         : (
                           <>
-                            Start Audit <span>→</span>
+                            Analyze Website <span>→</span>
                           </>
                         )}
                     </button>
