@@ -39,7 +39,23 @@ if TYPE_CHECKING:
     from engine.reports.data_loader import AuditReportData
 
 
-_BRAND_ICON_PATH = Path(__file__).resolve().parents[2] / "app" / "src" / "assets" / "seo-top-audit-icon.png"
+import sys
+
+
+def _resolve_brand_icon_path() -> Path:
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidate = Path(meipass) / "app" / "src" / "assets" / "seo-top-audit-icon.png"
+            if candidate.exists():
+                return candidate
+        exe_candidate = Path(sys.executable).resolve().parent / "assets" / "seo-top-audit-icon.png"
+        if exe_candidate.exists():
+            return exe_candidate
+    return Path(__file__).resolve().parents[2] / "app" / "src" / "assets" / "seo-top-audit-icon.png"
+
+
+_BRAND_ICON_PATH = _resolve_brand_icon_path()
 
 
 def create_header_banner(

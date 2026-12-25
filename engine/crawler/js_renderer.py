@@ -22,12 +22,32 @@ from typing import Final
 
 logger = logging.getLogger(__name__)
 
-# Cap concurrent headless browser renders to prevent RAM spikes on large crawls.
+# Serialize headless browser renders by default (1 at a time) so short-lived
+# Chrome processes do not contend on Windows profile locks or CPU/RAM and cascade timeouts.
 DEFAULT_MAX_CONCURRENT_RENDERS: Final[int] = max(
     1,
-    int(os.environ.get("SEO_AUDIT_MAX_JS_CONCURRENCY", "2") or "2"),
+    int(os.environ.get("SEO_AUDIT_MAX_JS_CONCURRENCY", "1") or "1"),
 )
 _RENDER_SEMAPHORE = threading.BoundedSemaphore(DEFAULT_MAX_CONCURRENT_RENDERS)
+
+
+def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
+    """Terminate a timed-out browser subprocess and all of its child processes."""
+    if sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=5.0,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0x0800_0000),
+            )
+            return
+        except Exception:
+            pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
 
 # Resource types blocked during Playwright rendering (heavy, non-SEO assets).
 BLOCKED_RESOURCE_TYPES: Final[frozenset[str]] = frozenset({"image", "media", "font"})
@@ -187,38 +207,57 @@ def render_url_locally(
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-extensions",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-sync",
+            "--disable-default-apps",
+            "--mute-audio",
             "--blink-settings=imagesEnabled=false",
             "--js-flags=--max-old-space-size=512",
             f"--virtual-time-budget={max(1000, int(virtual_time_budget_ms))}",
             "--dump-dom",
             url,
         ]
-        kwargs: dict[str, object] = {
-            "capture_output": True,
+        popen_kwargs: dict[str, object] = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.PIPE,
             "text": True,
             "encoding": "utf-8",
             "errors": "replace",
-            "timeout": max(5.0, float(timeout_seconds)),
         }
         if sys.platform == "win32":
-            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x0800_0000)
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x0800_0000)
 
+        proc: subprocess.Popen[str] | None = None
         try:
-            proc = subprocess.run(cmd, **kwargs)  # type: ignore[arg-type]
-            if proc.returncode != 0 and not (proc.stdout or "").strip():
+            proc = subprocess.Popen(cmd, **popen_kwargs)  # type: ignore[arg-type]
+            stdout_html, stderr_text = proc.communicate(timeout=max(5.0, float(timeout_seconds)))
+            stdout_html = stdout_html or ""
+            if not stdout_html.strip():
+                err_msg = (
+                    (stderr_text or "").strip()[:500]
+                    if proc.returncode != 0
+                    else "Local browser returned empty DOM output."
+                )
                 return RenderedPageResult(
                     url=url,
                     success=False,
                     backend=caps.backend_name,
-                    error=(proc.stderr or f"Browser exited with code {proc.returncode}").strip()[:500],
+                    error=err_msg or f"Browser exited with code {proc.returncode}",
                 )
             return RenderedPageResult(
                 url=url,
                 success=True,
                 backend=caps.backend_name,
-                html=proc.stdout or "",
+                html=stdout_html,
             )
         except subprocess.TimeoutExpired:
+            if proc is not None:
+                _kill_process_tree(proc)
+                try:
+                    proc.communicate(timeout=3.0)
+                except Exception:
+                    pass
             return RenderedPageResult(
                 url=url,
                 success=False,
@@ -226,6 +265,8 @@ def render_url_locally(
                 error=f"Local browser render timed out after {timeout_seconds:.1f}s.",
             )
         except Exception as exc:
+            if proc is not None and proc.poll() is None:
+                _kill_process_tree(proc)
             return RenderedPageResult(
                 url=url,
                 success=False,

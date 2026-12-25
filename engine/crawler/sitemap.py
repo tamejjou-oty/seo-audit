@@ -180,11 +180,13 @@ class SitemapDiscovery:
         self,
         robots_txt: str | None = None,
         sitemaps_override: Sequence[str] | None = None,
+        cancellation_token: object | None = None,
     ) -> SitemapResult:
         """Discover all sitemaps and extract all internal page URLs."""
         errors: list[str] = []
         sitemap_queue: list[str] = []
         visited_sitemaps: set[str] = set()
+        found_sitemaps: list[str] = []
         discovered_pages: list[str] = []
         discovered_set: set[str] = set()
 
@@ -211,6 +213,8 @@ class SitemapDiscovery:
 
         # 3. Process sitemaps queue with depth/count bounding
         while sitemap_queue and len(visited_sitemaps) < self.max_sitemaps:
+            if cancellation_token is not None and getattr(cancellation_token, "is_cancelled", False):
+                break
             current_sitemap = sitemap_queue.pop(0)
             if current_sitemap in visited_sitemaps:
                 continue
@@ -221,6 +225,7 @@ class SitemapDiscovery:
                 if not resp.is_success or not resp.content:
                     continue
 
+                found_sitemaps.append(current_sitemap)
                 entries = parse_sitemap_xml(resp.content)
                 for entry in entries:
                     if entry.is_index:
@@ -250,7 +255,7 @@ class SitemapDiscovery:
                 errors.append(f"Failed to fetch or parse sitemap {current_sitemap}: {exc}")
 
         return SitemapResult(
-            sitemap_urls_found=list(visited_sitemaps),
+            sitemap_urls_found=found_sitemaps,
             discovered_page_urls=discovered_pages,
             errors=errors,
         )

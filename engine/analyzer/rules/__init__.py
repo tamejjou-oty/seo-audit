@@ -111,6 +111,12 @@ from engine.analyzer.rules.security import (
     MixedContentRule,
     SecurityHeadersRule,
 )
+from engine.analyzer.rules.sf_parity import (
+    BlockedResourceRobotsRule,
+    ContentDuplicateExactRule,
+    ImageHeavyFileRule,
+    TitleDuplicateBrandSuffixRule,
+)
 from engine.analyzer.rules.sitemap_hreflang_extra import (
     HreflangMissingSelfReferenceRule,
     SitemapContainsNoindexRule,
@@ -236,6 +242,11 @@ ALL_RULES: Final[tuple[BaseRule, ...]] = (
     AriaReferenceMissingIdRule(),
     LinkWithoutAccessibleNameRule(),
     BrokenImageRule(),
+    # Screaming Frog Parity Checks
+    TitleDuplicateBrandSuffixRule(),
+    ImageHeavyFileRule(),
+    BlockedResourceRobotsRule(),
+    ContentDuplicateExactRule(),
 )
 
 __all__ = [
@@ -243,6 +254,7 @@ __all__ = [
     "AiCrawlersBlockedRule",
     "AriaReferenceMissingIdRule",
     "BaseRule",
+    "BlockedResourceRobotsRule",
     "BrokenImageRule",
     "BrokenInternalLinkRule",
     "CanonicalConflictingRule",
@@ -257,6 +269,7 @@ __all__ = [
     "CategoryCanonicalRule",
     "CharsetMissingRule",
     "CmsDetectionRule",
+    "ContentDuplicateExactRule",
     "DeepClickDepthRule",
     "DuplicateH1Rule",
     "EmptyAnchorTextRule",
@@ -277,6 +290,7 @@ __all__ = [
     "HreflangTargetNonIndexableRule",
     "HttpErrorStatusRule",
     "ImageEmptyAltRule",
+    "ImageHeavyFileRule",
     "ImageMissingAltRule",
     "ImageMissingDimensionsRule",
     "ImageOversizedRule",
@@ -320,6 +334,7 @@ __all__ = [
     "StructuredDataMissingRule",
     "TemporaryRedirectRule",
     "ThinContentRule",
+    "TitleDuplicateBrandSuffixRule",
     "TitleDuplicateRule",
     "TitleEmptyRule",
     "TitleLengthRule",

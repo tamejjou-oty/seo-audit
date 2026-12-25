@@ -305,6 +305,172 @@ export interface ExportDataAck extends AckEvent {
   data: ExportDataResult;
 }
 
+// ---------------------------------------------------------------------------
+// Crawl Comparison Models
+// ---------------------------------------------------------------------------
+
+export type ComparisonExportFormat = 'json' | 'csv' | 'pdf';
+
+export type ComparisonComparabilityStatus =
+  | 'comparable'
+  | 'cross_mode'
+  | 'partial_rendering'
+  | 'mixed_ruleset'
+  | 'unverified_ruleset';
+
+export type ComparisonIssueClassification =
+  | 'VERIFIED_FIXED'
+  | 'POSSIBLY_FIXED'
+  | 'NEW'
+  | 'POSSIBLY_NEW'
+  | 'PERSISTENT';
+
+export interface ComparisonComparability {
+  status: ComparisonComparabilityStatus;
+  is_mode_compatible: boolean;
+  is_ruleset_compatible: boolean;
+  is_fully_comparable: boolean;
+  reasons: string[];
+  previous_mode: string;
+  current_mode: string;
+  previous_rendered_pages: number;
+  previous_fallback_pages: number;
+  current_rendered_pages: number;
+  current_fallback_pages: number;
+  previous_ruleset_version: string | null;
+  current_ruleset_version: string | null;
+}
+
+export interface ComparisonRunSummary {
+  id: string;
+  domain: string;
+  seed_url: string;
+  status: string;
+  started_at: string;
+  completed_at: string | null;
+  crawl_mode: string;
+  rendered_pages?: number;
+  fallback_pages?: number;
+  ruleset_version?: string | null;
+  pages_crawled: number;
+  health_score: number | null;
+  total_issues: number;
+  critical_issues: number;
+  warning_issues: number;
+  info_issues: number;
+}
+
+export interface ComparisonPageSnapshot {
+  url: string;
+  final_url: string;
+  normalized_url: string;
+  status_code: number | null;
+  title: string;
+  meta_description: string;
+  h1: string;
+  h1_count: number;
+  canonical_url: string;
+  robots_directives: string;
+  indexability: string;
+  indexability_status: string;
+  word_count: number;
+  internal_inlinks: number;
+  internal_outlinks: number;
+  structured_data_count: number;
+  structured_data_types: string[];
+}
+
+export interface ComparisonPageDiff {
+  url: string;
+  normalized_url: string;
+  change_type: 'new' | 'removed' | 'changed' | 'unchanged';
+  changed_fields: string[];
+  previous: ComparisonPageSnapshot | null;
+  current: ComparisonPageSnapshot | null;
+  word_count_delta: number;
+  internal_inlinks_delta: number;
+  internal_outlinks_delta: number;
+}
+
+export interface ComparisonIssueDiff {
+  change_type: 'fixed' | 'new' | 'persistent';
+  classification: ComparisonIssueClassification;
+  is_uncertain: boolean;
+  certainty_reason: string;
+  code: string;
+  name: string;
+  category: string;
+  severity: string;
+  url: string;
+  previous_url?: string;
+  current_url?: string;
+  previous_value?: string;
+  current_value?: string;
+  applicable_rule?: string;
+  rule_threshold?: string;
+  validation_status?: 'satisfied' | 'violated' | 'unverified';
+  previous_evidence: string;
+  current_evidence: string;
+  explanation: string;
+}
+
+export interface ComparisonResult {
+  domain: string;
+  comparability: ComparisonComparability;
+  previous_run: ComparisonRunSummary;
+  current_run: ComparisonRunSummary;
+  health_score: {
+    previous: number | null;
+    current: number | null;
+    delta_points: number | null;
+    direction: 'improved' | 'regressed' | 'unchanged' | 'unavailable';
+    display_direction: 'improved' | 'regressed' | 'unchanged' | 'unavailable' | 'not_comparable';
+    mode_compatible: boolean;
+    is_comparable: boolean;
+    warning: string | null;
+  };
+  summary: {
+    new_pages: number;
+    removed_pages: number;
+    changed_pages: number;
+    unchanged_pages: number;
+    fixed_issues: number;
+    new_issues: number;
+    persistent_issues: number;
+    confirmed_fixed_issues: number;
+    verified_fixed_issues?: number;
+    reclassified_persistent_issues?: number;
+    possibly_fixed_issues: number;
+    confirmed_new_issues: number;
+    possibly_new_issues: number;
+    uncertain_issues: number;
+    total_compared_pages: number;
+    total_compared_issues: number;
+  };
+  pages: ComparisonPageDiff[];
+  issues: ComparisonIssueDiff[];
+}
+
+export interface CompareAuditRunsAck extends AckEvent {
+  action: 'compare_audit_runs';
+  status: 'ok';
+  audit_run_id: string;
+  data: ComparisonResult;
+}
+
+export interface ExportComparisonData {
+  output_path: string;
+  format: ComparisonExportFormat;
+  file_size_bytes: number;
+}
+
+export interface ExportComparisonAck extends AckEvent {
+  action: 'export_comparison';
+  status: 'ok';
+  audit_run_id: string;
+  data: ExportComparisonData;
+}
+
 export interface DeleteProjectData {
   deleted: boolean;
   project_id: string;
@@ -548,6 +714,8 @@ export type EngineEvent =
   | GetPageDetailsAck
   | ListLinksAck
   | ExportDataAck
+  | CompareAuditRunsAck
+  | ExportComparisonAck
   | DeleteProjectAck
   | DeleteAuditRunAck
   | ProgressEvent
@@ -1229,6 +1397,63 @@ export async function deleteAuditRun(auditRunId: string): Promise<DeleteAuditRun
     throw new Error('MISSING_FIELD: auditRunId cannot be empty');
   }
   return invoke<DeleteAuditRunAck>('delete_audit_run', { auditRunId: trimmedId });
+}
+
+/**
+ * Compares two persisted audit runs read-only and returns structured page & issue diffs.
+ */
+export async function compareAuditRuns(
+  previousRunId: string,
+  currentRunId: string,
+  allowCrossDomain = false
+): Promise<CompareAuditRunsAck> {
+  const prev = previousRunId.trim();
+  const curr = currentRunId.trim();
+  if (!prev || !curr) {
+    throw new Error('MISSING_FIELD: Both previousRunId and currentRunId are required');
+  }
+  if (prev === curr) {
+    throw new Error('SAME_AUDIT_RUN: Cannot compare a crawl run with itself');
+  }
+  return invoke<CompareAuditRunsAck>('compare_audit_runs', {
+    previousRunId: prev,
+    currentRunId: curr,
+    allowCrossDomain,
+  });
+}
+
+/**
+ * Exports a crawl comparison between two audit runs to JSON, CSV, or PDF.
+ */
+export async function exportComparison(
+  previousRunId: string,
+  currentRunId: string,
+  format: ComparisonExportFormat,
+  outputPath?: string
+): Promise<ExportComparisonAck> {
+  const prev = previousRunId.trim();
+  const curr = currentRunId.trim();
+  if (!prev || !curr) {
+    throw new Error('MISSING_FIELD: Both previousRunId and currentRunId are required');
+  }
+  if (prev === curr) {
+    throw new Error('SAME_AUDIT_RUN: Cannot compare a crawl run with itself');
+  }
+  const cleanFormat = format.trim().toLowerCase() as ComparisonExportFormat;
+  if (!['json', 'csv', 'pdf'].includes(cleanFormat)) {
+    throw new Error(
+      `INVALID_PARAMETER: format must be 'json', 'csv', or 'pdf', got '${format}'`
+    );
+  }
+  const args: Record<string, unknown> = {
+    previousRunId: prev,
+    currentRunId: curr,
+    format: cleanFormat,
+  };
+  if (outputPath && outputPath.trim().length > 0) {
+    args.outputPath = outputPath.trim();
+  }
+  return invoke<ExportComparisonAck>('export_comparison', args);
 }
 
 // ---------------------------------------------------------------------------

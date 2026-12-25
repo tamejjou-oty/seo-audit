@@ -801,6 +801,34 @@ ISSUE_CLIENT_KNOWLEDGE: dict[str, dict[str, str]] = {
         "action": "Fix the image file path, restore the missing file, or remove the broken image reference.",
         "kind": "confirmed_issue",
     },
+    "title_duplicate_brand_suffix": {
+        "name": "Repeated Brand Name in Page Title",
+        "what": "One or more page titles repeat your brand name twice at the end (e.g. '| Brand | Brand').",
+        "why": "Repeated text wastes valuable title space in search results and looks unpolished to visitors.",
+        "action": "Update the page title template so the brand name appears only once.",
+        "kind": "improvement",
+    },
+    "image_heavy_file": {
+        "name": "Large Image Files Slowing Page Load",
+        "what": "One or more image files are larger than 100 KB.",
+        "why": "Heavy images slow down page loading, especially on mobile connections.",
+        "action": "Compress and resize the affected images (WebP/AVIF) to match their displayed size.",
+        "kind": "improvement",
+    },
+    "resource_blocked_by_robots": {
+        "name": "Blocked Image or File (robots.txt)",
+        "what": "A file referenced on a page is blocked from search engine crawling by robots.txt.",
+        "why": "If this block is intentional (like a private API), no action is needed. If it is a public image, search engines may not see it.",
+        "action": "Review the rule in robots.txt and confirm the block is intentional.",
+        "kind": "optional",
+    },
+    "content_duplicate_exact": {
+        "name": "Identical Content on Multiple Pages",
+        "what": "Two or more indexable pages contain the exact same text.",
+        "why": "Duplicate pages can confuse search engines about which version should appear in results.",
+        "action": "Make each page's content unique or point duplicates to one preferred page.",
+        "kind": "improvement",
+    },
 }
 
 
@@ -1635,6 +1663,30 @@ ISSUE_TECHNICAL_KNOWLEDGE: dict[str, dict[str, str]] = {
         "guidance": "Verify the image URL path, restore the missing asset on the server/CDN, or remove the broken <img> tag.",
         "expected": "All referenced image URLs return HTTP 200 OK",
     },
+    "title_duplicate_brand_suffix": {
+        "name": "Duplicate Brand Suffix in Title",
+        "impact": "Repeated trailing brand segments (e.g. '| ZULLAD | ZULLAD') waste SERP pixel width and indicate a double title template.",
+        "guidance": "Fix the framework/CMS title template (e.g. Next.js metadata `title.template`) or remove the manual suffix from page-level titles.",
+        "expected": "Brand name appears at most once in <title>",
+    },
+    "image_heavy_file": {
+        "name": "Heavy Image File (> 100 KB)",
+        "impact": "Large image payloads slow LCP, consume mobile bandwidth, and can waste bytes when intrinsic dimensions are small.",
+        "guidance": "Re-encode as optimized WebP/AVIF, resize to displayed dimensions, and ensure Next.js/CDN image optimization is active.",
+        "expected": "Image payload <= 100 KB",
+    },
+    "resource_blocked_by_robots": {
+        "name": "Subresource Blocked by robots.txt",
+        "impact": "Crawlers cannot fetch blocked subresources during rendering. Intentional private API blocks are normal; blocked public assets can impair indexing.",
+        "guidance": "Verify the matched Disallow line in robots.txt and add an Allow rule if the asset must be rendered by search engines.",
+        "expected": "Public rendering assets allowed by robots.txt",
+    },
+    "content_duplicate_exact": {
+        "name": "Exact Duplicate Page Content (MD5)",
+        "impact": "Multiple indexable URLs returning identical normalized body text dilute ranking signals and risk canonical confusion.",
+        "guidance": "Consolidate duplicates via 301 redirect, rel='canonical', or unique page copy.",
+        "expected": "Unique body content hash per indexable URL",
+    },
 }
 
 
@@ -1739,6 +1791,21 @@ def extract_evidence(details: dict[str, Any]) -> tuple[str, str, str]:
         measured = f"{details['hops_count']} hops"
         expected = "1 direct hop"
 
+    # Screaming Frog parity evidence
+    if "size_kb" in details:
+        dims_str = f" ({details['dimensions']})" if details.get("dimensions") else ""
+        measured = f"{details['size_kb']} KB{dims_str}"
+        expected = f"<= {details.get('max_kb', 100.0)} KB"
+    elif "matched_robots_line" in details:
+        measured = str(details.get("matched_robots_line") or "Disallowed")
+        expected = "Allowed (if public asset)"
+    elif "content_hash" in details:
+        measured = f"MD5 {str(details['content_hash'])[:10]}..."
+        expected = "Unique MD5 hash"
+    elif "duplicate_segment" in details:
+        measured = f"Repeated '{details['duplicate_segment']}'"
+        expected = "Single brand suffix"
+
     # Additional context
     context_parts: list[str] = []
     if "canonical_url" in details and details["canonical_url"]:
@@ -1757,6 +1824,14 @@ def extract_evidence(details: dict[str, Any]) -> tuple[str, str, str]:
         context_parts.append(f"Error: {err_val}")
     if "anchor_text" in details and details["anchor_text"]:
         context_parts.append(f"Anchor: '{details['anchor_text']}'")
+    if details.get("image_url"):
+        context_parts.append(f"Image: {details['image_url']}")
+    if details.get("resource_url"):
+        context_parts.append(f"Resource: {details['resource_url']}")
+    if details.get("content_type"):
+        context_parts.append(f"Type: {details['content_type']}")
+    if details.get("small_dimension_bloat"):
+        context_parts.append("Oversized bytes for small dimensions")
 
     context = " | ".join(context_parts)
     return measured, expected, context

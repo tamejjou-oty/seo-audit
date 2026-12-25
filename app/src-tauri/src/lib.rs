@@ -39,6 +39,8 @@ pub fn run() {
       engine_bridge::get_page_details,
       engine_bridge::list_links,
       engine_bridge::export_data,
+      engine_bridge::compare_audit_runs,
+      engine_bridge::export_comparison,
       engine_bridge::delete_project,
       engine_bridge::delete_audit_run,
     ])

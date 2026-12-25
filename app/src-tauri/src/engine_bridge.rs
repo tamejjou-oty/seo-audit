@@ -1357,6 +1357,70 @@ pub async fn delete_project(
     state.send_command_async("delete_project", payload, Duration::from_secs(15)).await
 }
 
+#[tauri::command]
+pub async fn compare_audit_runs(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    previous_run_id: String,
+    current_run_id: String,
+    allow_cross_domain: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let prev = previous_run_id.trim();
+    let curr = current_run_id.trim();
+    if prev.is_empty() || curr.is_empty() {
+        return Err("MISSING_FIELD: Both previous_run_id and current_run_id are required".to_string());
+    }
+    if prev == curr {
+        return Err("SAME_AUDIT_RUN: Cannot compare a crawl run with itself".to_string());
+    }
+    let mut payload = serde_json::Map::new();
+    payload.insert("previous_run_id".to_string(), serde_json::json!(prev));
+    payload.insert("current_run_id".to_string(), serde_json::json!(curr));
+    if let Some(acd) = allow_cross_domain {
+        payload.insert("allow_cross_domain".to_string(), serde_json::json!(acd));
+    }
+    state
+        .send_command_async("compare_audit_runs", payload, Duration::from_secs(30))
+        .await
+}
+
+#[tauri::command]
+pub async fn export_comparison(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    previous_run_id: String,
+    current_run_id: String,
+    format: String,
+    output_path: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let prev = previous_run_id.trim();
+    let curr = current_run_id.trim();
+    if prev.is_empty() || curr.is_empty() {
+        return Err("MISSING_FIELD: Both previous_run_id and current_run_id are required".to_string());
+    }
+    if prev == curr {
+        return Err("SAME_AUDIT_RUN: Cannot compare a crawl run with itself".to_string());
+    }
+    let fmt = format.trim().to_lowercase();
+    if fmt != "json" && fmt != "csv" && fmt != "pdf" {
+        return Err(format!(
+            "INVALID_PARAMETER: format must be 'json', 'csv', or 'pdf', got '{}'",
+            format
+        ));
+    }
+    let mut payload = serde_json::Map::new();
+    payload.insert("previous_run_id".to_string(), serde_json::json!(prev));
+    payload.insert("current_run_id".to_string(), serde_json::json!(curr));
+    payload.insert("format".to_string(), serde_json::json!(fmt));
+    if let Some(op) = output_path {
+        let trimmed_op = op.trim();
+        if !trimmed_op.is_empty() {
+            payload.insert("output_path".to_string(), serde_json::json!(trimmed_op));
+        }
+    }
+    state
+        .send_command_async("export_comparison", payload, Duration::from_secs(45))
+        .await
+}
+
 pub fn build_delete_audit_run_payload(audit_run_id: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let trimmed = audit_run_id.trim();
     if trimmed.is_empty() {

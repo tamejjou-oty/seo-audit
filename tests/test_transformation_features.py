@@ -196,7 +196,7 @@ def _setup_enriched_db(tmp_path: Path) -> tuple[DatabaseManager, str]:
 
 def test_rule_registry_and_knowledge_base_full_parity() -> None:
     codes = [r.code for r in ALL_RULES]
-    assert len(codes) == len(set(codes)) == 90
+    assert len(codes) == len(set(codes)) == 94
     assert set(codes).issubset(set(ISSUE_TECHNICAL_KNOWLEDGE))
     assert set(codes).issubset(set(ISSUE_CLIENT_KNOWLEDGE))
 

@@ -110,6 +110,7 @@ class CrawlConfig:
     fetch_site_artifacts: bool = True
     render_js: bool = False
     max_js_renders: int = 25
+    max_image_checks: int = 1000
 
     def __post_init__(self) -> None:
         """Validate configuration parameters."""
@@ -125,6 +126,8 @@ class CrawlConfig:
             raise ValueError(f"request_delay must be non-negative, got {self.request_delay}")
         if self.max_retries < 0:
             raise ValueError(f"max_retries must be non-negative, got {self.max_retries}")
+        if self.max_image_checks < 0:
+            raise ValueError(f"max_image_checks must be non-negative, got {self.max_image_checks}")
 
 
 @dataclass(slots=True)
@@ -264,6 +267,7 @@ class Crawler:
         # Thread-safe single-flight robots.txt cache
         self._robots_lock = threading.Lock()
         self._robots_cache: dict[str, urllib.robotparser.RobotFileParser] = {}
+        self._robots_raw_cache: dict[str, str] = {}
         self._robots_fetching: dict[str, threading.Event] = {}
         self._site_artifacts_lock = threading.Lock()
         self._site_artifacts: list[dict[str, Any]] = []
@@ -364,17 +368,22 @@ class Crawler:
 
         # RFC 9309: 2xx Success
         if resp.status_code == 200:
+            raw_robots = resp.text or ""
+            origin_key = self._get_robots_cache_key(robots_url)
+            if origin_key:
+                with self._robots_lock:
+                    self._robots_raw_cache[origin_key] = raw_robots
             self._record_site_artifact(
                 artifact_type="robots_txt",
                 url=robots_url,
                 status_code=resp.status_code,
                 content_type=resp.headers.get("content-type", "") if resp.headers else "",
-                content=resp.text or "",
-                parsed=self._parse_robots_ai_summary(resp.text or ""),
+                content=raw_robots,
+                parsed=self._parse_robots_ai_summary(raw_robots),
             )
-            if resp.text:
+            if raw_robots:
                 rp = urllib.robotparser.RobotFileParser()
-                rp.parse(resp.text.splitlines())
+                rp.parse(raw_robots.splitlines())
                 return rp
             return allow_rp
 
@@ -438,12 +447,92 @@ class Crawler:
                     return disallow_rp
                 event.wait(timeout=min(self.config.timeout, 5.0))
 
+    @staticmethod
+    def _match_robots_disallow_line(robots_text: str, url: str, user_agent: str = "*") -> str | None:
+        """Return 'Line:N <pattern>' for the winning RFC 9309 Disallow rule, or None if allowed."""
+        from engine.crawler.robots import evaluate_robots_rule
+
+        allowed, matched_line = evaluate_robots_rule(robots_text, user_agent, url)
+        return None if allowed else matched_line
+
+    @staticmethod
+    def _parse_image_dimensions(data: bytes, content_type: str = "") -> str:
+        """Parse intrinsic image dimensions (WxH) from header bytes using pure stdlib."""
+        import struct
+
+        if not data or len(data) < 10:
+            return ""
+        # PNG
+        if data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) >= 24:
+            w, h = struct.unpack(">II", data[16:24])
+            return f"{w}x{h}" if w > 0 and h > 0 else ""
+        # GIF
+        if data[:6] in (b"GIF87a", b"GIF89a") and len(data) >= 10:
+            w, h = struct.unpack("<HH", data[6:10])
+            return f"{w}x{h}" if w > 0 and h > 0 else ""
+        # WebP
+        if len(data) >= 30 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+            chunk = data[12:16]
+            if chunk == b"VP8X" and len(data) >= 30:
+                w = int.from_bytes(data[24:27], "little") + 1
+                h = int.from_bytes(data[27:30], "little") + 1
+                return f"{w}x{h}" if w > 0 and h > 0 else ""
+            if chunk == b"VP8 " and len(data) >= 30:
+                w = struct.unpack("<H", data[26:28])[0] & 0x3FFF
+                h = struct.unpack("<H", data[28:30])[0] & 0x3FFF
+                return f"{w}x{h}" if w > 0 and h > 0 else ""
+            if chunk == b"VP8L" and len(data) >= 25:
+                bits = struct.unpack("<I", data[21:25])[0]
+                w = (bits & 0x3FFF) + 1
+                h = ((bits >> 14) & 0x3FFF) + 1
+                return f"{w}x{h}" if w > 0 and h > 0 else ""
+        # JPEG (SOF0..SOF3, SOF5..SOF7, SOF9..SOF11, SOF13..SOF15)
+        if data[:2] == b"\xff\xd8":
+            i = 2
+            n = len(data)
+            while i + 9 < n:
+                if data[i] != 0xFF:
+                    i += 1
+                    continue
+                marker = data[i + 1]
+                if marker in (0xD8, 0xD9, 0x01) or (0xD0 <= marker <= 0xD7):
+                    i += 2
+                    continue
+                if marker in (
+                    0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+                    0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF,
+                ):
+                    h, w = struct.unpack(">HH", data[i + 5 : i + 9])
+                    return f"{w}x{h}" if w > 0 and h > 0 else ""
+                if i + 4 > n:
+                    break
+                seg_len = struct.unpack(">H", data[i + 2 : i + 4])[0]
+                if seg_len < 2:
+                    break
+                i += 2 + seg_len
+        return ""
+
     def _is_allowed_by_robots(self, url: str) -> bool:
         """Check whether fetching url is allowed by the host's robots.txt under RFC 9309."""
         if not self.config.respect_robots_txt:
             return True
 
         rp = self._get_robots_parser(url)
+        # Preserve RFC 9309 network/5xx disallow-all and 4xx allow-all parser states.
+        if getattr(rp, "disallow_all", False):
+            return False
+        if getattr(rp, "allow_all", False):
+            return True
+
+        cache_key = self._get_robots_cache_key(url)
+        with self._robots_lock:
+            raw_robots = self._robots_raw_cache.get(cache_key)
+        if raw_robots is not None:
+            from engine.crawler.robots import evaluate_robots_rule
+
+            allowed, _matched = evaluate_robots_rule(raw_robots, self._robot_user_agent, url)
+            return allowed
+
         return rp.can_fetch(self._robot_user_agent, url)
 
     def _is_url_excluded(self, url: str) -> bool:
@@ -657,7 +746,7 @@ class Crawler:
 
                 rendered = render_url_locally(
                     resp.final_url,
-                    timeout_seconds=min(float(self.config.timeout), 15.0),
+                    timeout_seconds=max(float(self.config.timeout), 45.0),
                     virtual_time_budget_ms=5000,
                 )
                 with self._js_render_lock:
@@ -818,7 +907,11 @@ class Crawler:
                 )
 
         # Discover XML sitemaps if configured and not resuming
-        if not is_resumed and getattr(self.config, "discover_sitemaps", True):
+        if (
+            not is_resumed
+            and not self.cancellation_token.is_cancelled
+            and getattr(self.config, "discover_sitemaps", True)
+        ):
             try:
                 from engine.crawler.sitemap import SitemapDiscovery
 
@@ -829,40 +922,51 @@ class Crawler:
                     max_urls=max(100, self.config.max_pages * 5),
                 )
                 rp = self._get_robots_parser(norm_seed)
-                sitemaps_override = rp.site_maps() if rp is not None else None
-                sitemap_res = sitemap_discovery.discover_and_parse(sitemaps_override=sitemaps_override)
-                stats.sitemaps_discovered = sitemap_res.sitemap_urls_found
-                self._record_site_artifact(
-                    artifact_type="sitemap",
-                    url=sitemap_res.sitemap_urls_found[0] if sitemap_res.sitemap_urls_found else f"{self._get_robots_cache_key(norm_seed)}/sitemap.xml",
-                    status_code=200 if sitemap_res.sitemap_urls_found else 404,
-                    content_type="application/xml" if sitemap_res.sitemap_urls_found else "",
-                    content="",
-                    parsed={
-                        "sitemaps_found": list(sitemap_res.sitemap_urls_found),
-                        "discovered_url_count": len(sitemap_res.discovered_page_urls),
-                        "discovered_urls": list(sitemap_res.discovered_page_urls)[:5000],
-                    },
-                )
-                sm_to_persist: list[tuple[str, int]] = []
-                for sm_url in sitemap_res.discovered_page_urls:
-                    if getattr(self.config, "strip_tracking", True):
-                        sm_url = strip_tracking_params(sm_url)
-                    if getattr(self.config, "avoid_url_traps", True) and is_url_trap(sm_url):
-                        continue
-                    if sm_url not in discovered_urls:
-                        discovered_urls.add(sm_url)
-                        current_level.append((sm_url, 1))
-                        sm_to_persist.append((sm_url, 1))
-                if self.queue_repo is not None and self.audit_run_id is not None and sm_to_persist:
-                    self.queue_repo.enqueue_urls(
-                        self.audit_run_id, sm_to_persist, initial_status="queued"
+                if not self.cancellation_token.is_cancelled:
+                    sitemaps_override = rp.site_maps() if rp is not None else None
+                    sitemap_res = sitemap_discovery.discover_and_parse(
+                        sitemaps_override=sitemaps_override,
+                        cancellation_token=self.cancellation_token,
                     )
+                else:
+                    sitemap_res = None
+                if sitemap_res is not None and not self.cancellation_token.is_cancelled:
+                    stats.sitemaps_discovered = sitemap_res.sitemap_urls_found
+                    self._record_site_artifact(
+                        artifact_type="sitemap",
+                        url=sitemap_res.sitemap_urls_found[0] if sitemap_res.sitemap_urls_found else f"{self._get_robots_cache_key(norm_seed)}/sitemap.xml",
+                        status_code=200 if sitemap_res.sitemap_urls_found else 404,
+                        content_type="application/xml" if sitemap_res.sitemap_urls_found else "",
+                        content="",
+                        parsed={
+                            "sitemaps_found": list(sitemap_res.sitemap_urls_found),
+                            "discovered_url_count": len(sitemap_res.discovered_page_urls),
+                            "discovered_urls": list(sitemap_res.discovered_page_urls)[:5000],
+                        },
+                    )
+                    sm_to_persist: list[tuple[str, int]] = []
+                    for sm_url in sitemap_res.discovered_page_urls:
+                        if getattr(self.config, "strip_tracking", True):
+                            sm_url = strip_tracking_params(sm_url)
+                        if getattr(self.config, "avoid_url_traps", True) and is_url_trap(sm_url):
+                            continue
+                        if sm_url not in discovered_urls:
+                            discovered_urls.add(sm_url)
+                            current_level.append((sm_url, 1))
+                            sm_to_persist.append((sm_url, 1))
+                    if self.queue_repo is not None and self.audit_run_id is not None and sm_to_persist:
+                        self.queue_repo.enqueue_urls(
+                            self.audit_run_id, sm_to_persist, initial_status="queued"
+                        )
             except Exception as sm_err:
                 logger.debug("Sitemap discovery encountered an error: %s", sm_err)
 
         # Fetch optional site-level AI/GEO artifact (/llms.txt) when enabled
-        if not is_resumed and getattr(self.config, "fetch_site_artifacts", True):
+        if (
+            not is_resumed
+            and not self.cancellation_token.is_cancelled
+            and getattr(self.config, "fetch_site_artifacts", True)
+        ):
             self._fetch_llms_txt_artifact(norm_seed)
             if getattr(self.config, "render_js", False):
                 from engine.crawler.js_renderer import detect_renderer_capabilities
@@ -987,34 +1091,200 @@ class Crawler:
         stats.duration_seconds = round(stats.end_time - start_time, 2)
         stats.urls_discovered = len(discovered_urls)
 
-        # Verify unique crawled image URLs (capped, fast timeout, same-origin or external)
+        # Verify unique crawled image URLs (configurable limit, bounded concurrency, explicit error classification)
         broken_images: list[dict[str, Any]] = []
+        image_check_errors: list[dict[str, Any]] = []
+        image_metadata: list[dict[str, Any]] = []
+        blocked_resources: list[dict[str, Any]] = []
+        unique_images: list[tuple[str, str]] = []
+        images_skipped_cap = 0
+        images_checked = 0
         if getattr(self.config, "fetch_site_artifacts", True) and self._image_sources:
             seen_imgs: set[str] = set()
-            to_check: list[tuple[str, str]] = []
             for img_url, src_url in self._image_sources:
                 if img_url not in seen_imgs:
                     seen_imgs.add(img_url)
-                    to_check.append((img_url, src_url))
-                    if len(to_check) >= 400:
-                        break
-            for img_url, src_url in to_check:
-                if self.cancellation_token.is_cancelled:
-                    break
-                try:
-                    img_resp = self.http_client.get(img_url, timeout=min(self.config.timeout, 5.0))
-                    if img_resp.status_code is not None and img_resp.status_code >= 400:
-                        broken_images.append(
+                    unique_images.append((img_url, src_url))
+
+            # Check robots.txt blocks for same-origin image/subresource URLs before probing
+            seed_origin = self._get_robots_cache_key(norm_seed)
+            probe_candidates: list[tuple[str, str]] = []
+            for img_url, src_url in unique_images:
+                img_origin = self._get_robots_cache_key(img_url)
+                if self.config.respect_robots_txt and img_origin and img_origin == seed_origin:
+                    if not self._is_allowed_by_robots(img_url):
+                        raw_robots = self._robots_raw_cache.get(img_origin, "")
+                        matched_line = self._match_robots_disallow_line(raw_robots, img_url) or ""
+                        blocked_resources.append(
                             {
-                                "image_url": img_url,
+                                "resource_url": img_url,
                                 "source_url": src_url,
-                                "status_code": img_resp.status_code,
+                                "matched_robots_line": matched_line,
                             }
                         )
-                except Exception:
-                    pass
+                        continue
+                probe_candidates.append((img_url, src_url))
 
-        if getattr(self.config, "render_js", False) or self._a11y_by_url or broken_images:
+            img_cap = max(0, int(getattr(self.config, "max_image_checks", 1000)))
+            if img_cap > 0 and len(probe_candidates) > img_cap:
+                to_check = probe_candidates[:img_cap]
+                images_skipped_cap = len(probe_candidates) - img_cap
+            else:
+                to_check = probe_candidates
+
+            img_timeout = min(self.config.timeout, 5.0)
+            img_workers = min(4, max(1, self.config.concurrency), max(1, len(to_check)))
+
+            def _classify_img_exc(exc: Exception) -> str:
+                msg = str(exc).lower()
+                if isinstance(exc, TimeoutError) or "timeout" in msg or "timed out" in msg:
+                    return "timeout"
+                if "name resolution" in msg or "getaddrinfo" in msg or "nodename" in msg or "dns" in msg:
+                    return "dns_error"
+                if isinstance(exc, ConnectionError) or "connection" in msg or "refused" in msg:
+                    return "connection_error"
+                return "network_error"
+
+            def _probe_image(item: tuple[str, str]) -> dict[str, Any]:
+                i_url, s_url = item
+                try:
+                    img_resp = self.http_client.get(i_url, timeout=img_timeout)
+                    if img_resp.status_code is not None and img_resp.status_code >= 400:
+                        return {
+                            "image_url": i_url,
+                            "source_url": s_url,
+                            "status_code": img_resp.status_code,
+                            "error_type": "http_error",
+                            "error": img_resp.error,
+                        }
+                    if img_resp.status_code is None and img_resp.error:
+                        err_text = (img_resp.error or "").lower()
+                        e_type = (
+                            "timeout"
+                            if "timeout" in err_text or "timed out" in err_text
+                            else "dns_error"
+                            if "getaddrinfo" in err_text or "name resolution" in err_text or "dns" in err_text
+                            else (img_resp.error_type or "network_error").lower()
+                        )
+                        return {
+                            "image_url": i_url,
+                            "source_url": s_url,
+                            "status_code": None,
+                            "error_type": e_type,
+                            "error": img_resp.error,
+                        }
+                    raw_body = img_resp.content or b""
+                    c_type = (img_resp.content_type or "").lower()
+                    cl_header = img_resp.get_header("content-length") if hasattr(img_resp, "get_header") else None
+                    size_bytes = len(raw_body)
+                    if size_bytes == 0 and cl_header:
+                        try:
+                            size_bytes = int(cl_header)
+                        except (TypeError, ValueError):
+                            size_bytes = 0
+                    dims = self._parse_image_dimensions(raw_body, c_type)
+                    return {
+                        "image_url": i_url,
+                        "source_url": s_url,
+                        "status_code": img_resp.status_code,
+                        "error_type": None,
+                        "error": None,
+                        "content_type": c_type,
+                        "size_bytes": size_bytes,
+                        "dimensions": dims,
+                    }
+                except Exception as exc:
+                    return {
+                        "image_url": i_url,
+                        "source_url": s_url,
+                        "status_code": None,
+                        "error_type": _classify_img_exc(exc),
+                        "error": str(exc),
+                    }
+
+            if to_check and not self.cancellation_token.is_cancelled:
+                if img_workers == 1:
+                    probe_results = []
+                    for item in to_check:
+                        if self.cancellation_token.is_cancelled:
+                            break
+                        probe_results.append(_probe_image(item))
+                else:
+                    probe_results = []
+                    with ThreadPoolExecutor(max_workers=img_workers) as img_exec:
+                        futs = [img_exec.submit(_probe_image, item) for item in to_check]
+                        for fut in as_completed(futs):
+                            if self.cancellation_token.is_cancelled:
+                                for f in futs:
+                                    f.cancel()
+                                img_exec.shutdown(wait=False, cancel_futures=True)
+                                break
+                            probe_results.append(fut.result())
+
+                images_checked = len(probe_results)
+                for res in probe_results:
+                    st_code = res.get("status_code")
+                    err_type = res.get("error_type")
+                    i_url = res["image_url"]
+                    s_url = res["source_url"]
+                    if st_code is not None and st_code >= 400:
+                        broken_images.append(
+                            {
+                                "image_url": i_url,
+                                "source_url": s_url,
+                                "status_code": st_code,
+                            }
+                        )
+                    elif err_type is not None:
+                        err_msg = res.get("error")
+                        image_check_errors.append(
+                            {
+                                "image_url": i_url,
+                                "source_url": s_url,
+                                "error_type": err_type,
+                                "error": err_msg or err_type,
+                            }
+                        )
+                        logger.warning(
+                            "Image check failed (%s) for %s (page %s): %s",
+                            err_type,
+                            i_url,
+                            s_url,
+                            err_msg,
+                        )
+                    else:
+                        image_metadata.append(
+                            {
+                                "image_url": i_url,
+                                "source_url": s_url,
+                                "status_code": st_code,
+                                "content_type": res.get("content_type", ""),
+                                "size_bytes": int(res.get("size_bytes") or 0),
+                                "dimensions": res.get("dimensions", ""),
+                            }
+                        )
+
+        image_verification_summary = {
+            "unique_images_found": len(unique_images),
+            "images_checked": images_checked,
+            "images_skipped_cap": images_skipped_cap,
+            "max_image_checks": max(0, int(getattr(self.config, "max_image_checks", 1000))),
+            "broken_count": len(broken_images),
+            "blocked_robots_count": len(blocked_resources),
+            "heavy_count_100kb": sum(1 for m in image_metadata if int(m.get("size_bytes") or 0) > 102_400),
+            "network_error_count": len(image_check_errors),
+            "timeout_count": sum(1 for e in image_check_errors if e.get("error_type") == "timeout"),
+            "dns_error_count": sum(1 for e in image_check_errors if e.get("error_type") == "dns_error"),
+        }
+
+        if (
+            getattr(self.config, "render_js", False)
+            or self._a11y_by_url
+            or broken_images
+            or image_check_errors
+            or unique_images
+            or blocked_resources
+        ):
             from engine.crawler.js_renderer import detect_renderer_capabilities
 
             caps = detect_renderer_capabilities()
@@ -1036,6 +1306,10 @@ class Crawler:
                         "skipped_cap_pages": self._js_skipped_cap_count,
                         "a11y_by_url": dict(self._a11y_by_url),
                         "broken_images": broken_images,
+                        "image_check_errors": image_check_errors,
+                        "image_metadata": image_metadata,
+                        "blocked_resources": blocked_resources,
+                        "image_verification": image_verification_summary,
                     },
                 )
 
@@ -1099,6 +1373,7 @@ class Crawler:
                         max_retries=max_ret,
                     )
                     if retried:
+                        visited_urls.discard(page.url)
                         next_level.append((page.url, d))
                 except Exception:
                     pass

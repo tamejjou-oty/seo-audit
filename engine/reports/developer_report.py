@@ -19,7 +19,7 @@ from engine.reports.components import (
     create_kpi_summary_grid,
     format_url_paragraph,
 )
-from engine.reports.data_loader import classify_page_status
+from engine.reports.data_loader import classify_indexability, classify_page_status
 from engine.reports.knowledge_base import (
     extract_evidence,
     get_issue_knowledge,
@@ -111,6 +111,35 @@ class DeveloperReportGenerator:
         flowables.append(Spacer(1, 14))
 
         # 6. Validation, Manual Verification & Audit Limitations
+        render_art = next(
+            (a for a in self.data.site_artifacts if a.artifact_type == "rendering_info"),
+            None,
+        )
+        render_stats = render_art.parsed if render_art and isinstance(render_art.parsed, dict) else {}
+        cfg_map = getattr(self.data.audit_run, "config", None) or {}
+        js_enabled = bool(
+            render_stats.get("enabled")
+            or (isinstance(cfg_map, dict) and cfg_map.get("render_js"))
+        )
+        if js_enabled:
+            rendered_n = render_stats.get("rendered_pages", 0)
+            fallback_n = render_stats.get("fallback_pages", 0)
+            backend_name = render_stats.get("backend") or "local headless browser"
+            manual_verif_text = (
+                f"<b>Manual Verification Required:</b> This audit used JavaScript rendering "
+                f"({escape(str(backend_name))}: {rendered_n} page(s) rendered, {fallback_n} static fallback(s)). "
+                "Manually review any static fallback pages, robots-blocked URLs (if intentionally excluded), "
+                "and business appropriateness of optional recommendations (structured data, web manifest, "
+                "and security headers).<br/>"
+            )
+        else:
+            manual_verif_text = (
+                "<b>Manual Verification Required:</b> This crawler evaluated raw HTTP responses "
+                "and static HTML without executing client-side JavaScript. Manually review "
+                "JS-rendered content, robots-blocked URLs (if intentionally excluded), and "
+                "business appropriateness of optional recommendations (structured data, web "
+                "manifest, and security headers).<br/>"
+            )
         flowables.append(
             Paragraph("<b>5. Validation, Manual Verification & Limitations</b>", self.styles.h1)
         )
@@ -121,12 +150,8 @@ class DeveloperReportGenerator:
                 "and Health Score against this baseline. Verify fixed 3xx/4xx/5xx responses "
                 "directly with HTTP headers (e.g., <code>curl -IL</code>) and confirm canonical "
                 "targets return direct 200 OK responses without intermediate hops.<br/>"
-                "<b>Manual Verification Required:</b> This crawler evaluates raw HTTP responses "
-                "and static HTML without executing client-side JavaScript. Manually review "
-                "JS-rendered content, robots-blocked URLs (if intentionally excluded), and "
-                "business appropriateness of optional recommendations (structured data, web "
-                "manifest, and security headers).<br/>"
-                "<b>Audit Limitations:</b> Findings reflect observable conditions at crawl time. "
+                + manual_verif_text
+                + "<b>Audit Limitations:</b> Findings reflect observable conditions at crawl time. "
                 "Core Web Vitals (LCP, INP, CLS) and real-user metrics are not measured by this "
                 "local crawler.",
                 self.styles.body,
@@ -208,8 +233,12 @@ class DeveloperReportGenerator:
             [
                 Paragraph("<b>Discovered Hyperlinks:</b>", self.styles.table_cell_bold),
                 Paragraph(str(len(d.links)), self.styles.table_cell),
-                Paragraph("", self.styles.table_cell),
-                Paragraph("", self.styles.table_cell),
+                Paragraph("<b>Indexable / Non-Indexable:</b>", self.styles.table_cell_bold),
+                Paragraph(
+                    f"{sum(1 for p in d.pages if classify_indexability(p, d.metadata.get(p.id) if p.id is not None else None)[0] == 'Indexable')} / "
+                    f"{sum(1 for p in d.pages if classify_indexability(p, d.metadata.get(p.id) if p.id is not None else None)[0] != 'Indexable')}",
+                    self.styles.table_cell,
+                ),
             ],
         ]
 
@@ -229,6 +258,25 @@ class DeveloperReportGenerator:
         )
         return t
 
+    def _canonical_key_for_issue(self, iss: object) -> str:
+        """Resolve canonical URL group key for deduplicating parameterized aliases."""
+        page_id = getattr(iss, "page_id", None)
+        if page_id is not None:
+            meta = self.data.metadata.get(page_id)
+            if meta is not None:
+                canon = (getattr(meta, "canonical_url", None) or "").strip()
+                if canon:
+                    return canon
+            page_rec = self.data.pages_by_id.get(page_id)
+            if page_rec is not None:
+                return page_rec.url
+        details = getattr(iss, "details", {}) or {}
+        if isinstance(details, dict):
+            u = details.get("url") or details.get("source_url")
+            if u:
+                return str(u)
+        return str(id(iss))
+
     def _build_issue_inventory_table(self) -> Table:
         """Construct high-level inventory of all distinct detected issues."""
         rows: list[list[object]] = [
@@ -237,7 +285,8 @@ class DeveloperReportGenerator:
                 Paragraph("<b>Diagnostic Issue Name</b>", self.styles.table_header),
                 Paragraph("<b>Category</b>", self.styles.table_header),
                 Paragraph("<b>Severity</b>", self.styles.table_header),
-                Paragraph("<b>Occurrences</b>", self.styles.table_header),
+                Paragraph("<b>Status</b>", self.styles.table_header),
+                Paragraph("<b>Raw / Unique</b>", self.styles.table_header),
             ]
         ]
 
@@ -250,7 +299,8 @@ class DeveloperReportGenerator:
                     ),
                     Paragraph("-", self.styles.table_cell),
                     Paragraph("CLEAN", self.styles.table_cell_bold),
-                    Paragraph("0", self.styles.table_cell),
+                    Paragraph("—", self.styles.table_cell),
+                    Paragraph("0 / 0", self.styles.table_cell),
                 ]
             )
         else:
@@ -267,7 +317,20 @@ class DeveloperReportGenerator:
                 iss_list = self.data.issues_by_code[code]
                 first_iss = iss_list[0]
                 knowledge = get_issue_knowledge(code)
-                badge = create_badge(getattr(first_iss, "severity", "warning"))
+                sev_lower = getattr(first_iss, "severity", "warning").lower()
+                badge = create_badge(sev_lower)
+                uniq_count = len({self._canonical_key_for_issue(x) for x in iss_list})
+                if sev_lower == "critical":
+                    status_lbl = "Confirmed"
+                elif sev_lower == "warning":
+                    status_lbl = "Review"
+                else:
+                    status_lbl = "Optional / Info"
+                count_lbl = (
+                    f"{len(iss_list)} / {uniq_count}"
+                    if uniq_count != len(iss_list)
+                    else str(len(iss_list))
+                )
 
                 rows.append(
                     [
@@ -278,17 +341,18 @@ class DeveloperReportGenerator:
                             self.styles.table_cell,
                         ),
                         badge,
-                        Paragraph(str(len(iss_list)), self.styles.table_cell),
+                        Paragraph(status_lbl, self.styles.table_cell),
+                        Paragraph(count_lbl, self.styles.table_cell),
                     ]
                 )
 
-        t = Table(rows, colWidths=[120.0, 180.0, 90.0, 75.0, 75.0])  # Sum = 540 pt
+        t = Table(rows, colWidths=[112.0, 160.0, 74.0, 62.0, 66.0, 66.0])  # Sum = 540 pt
         t.setStyle(
             TableStyle(
                 [
                     ("BACKGROUND", (0, 0), (-1, 0), COLOR_PRIMARY),
                     ("TEXTCOLOR", (0, 0), (-1, 0), COLOR_WHITE),
-                    ("ALIGN", (3, 0), (4, -1), "CENTER"),
+                    ("ALIGN", (3, 0), (5, -1), "CENTER"),
                     ("GRID", (0, 0), (-1, -1), 0.5, COLOR_BORDER),
                     ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                     ("TOPPADDING", (0, 0), (-1, -1), 3),
@@ -424,10 +488,15 @@ class DeveloperReportGenerator:
                     )
 
                 if len(iss_list) > 25:
-                    trunc_msg = f"<i>... and {len(iss_list) - 25} more pages (truncated)</i>"
+                    uniq_n = len({self._canonical_key_for_issue(x) for x in iss_list})
+                    extra_msg = (
+                        f"<i>... +{len(iss_list) - 25} additional URL occurrence(s) "
+                        f"({uniq_n} unique canonical URL(s) total). Full list preserved in "
+                        f"the audit database and CSV/XLSX/JSON/HTML exports.</i>"
+                    )
                     evidence_rows.append(
                         [
-                            Paragraph(trunc_msg, self.styles.table_cell_bold),
+                            Paragraph(extra_msg, self.styles.table_cell_bold),
                             Paragraph("-", self.styles.table_cell),
                             Paragraph("-", self.styles.table_cell),
                             Paragraph("-", self.styles.table_cell),
@@ -513,10 +582,53 @@ class DeveloperReportGenerator:
 
         flowables.append(Spacer(1, 10))
 
-        # Appendix B: Redirects & Canonical Configurations
+        # Appendix B: Redirects & Canonical / Indexability Audit
         flowables.append(
-            Paragraph("<b>Appendix B: Redirect & Canonical Audit</b>", self.styles.h2)
+            Paragraph("<b>Appendix B: Redirect, Canonical &amp; Indexability Audit</b>", self.styles.h2)
         )
+        non_indexable_rows = [
+            [
+                Paragraph("<b>URL</b>", self.styles.table_header),
+                Paragraph("<b>Indexability</b>", self.styles.table_header),
+                Paragraph("<b>Status</b>", self.styles.table_header),
+                Paragraph("<b>Canonical Target</b>", self.styles.table_header),
+            ]
+        ]
+        non_idx_pages = []
+        for p in d.pages:
+            meta = d.metadata.get(p.id) if p.id is not None else None
+            idx_lbl, idx_status = classify_indexability(p, meta)
+            if idx_lbl != "Indexable":
+                canon_t = (getattr(meta, "canonical_url", None) or "—") if meta else "—"
+                non_idx_pages.append((p.url, idx_lbl, idx_status, canon_t))
+        if non_idx_pages:
+            for u, idx_lbl, idx_status, canon_t in non_idx_pages[:40]:
+                non_indexable_rows.append(
+                    [
+                        format_url_paragraph(u),
+                        Paragraph(escape(idx_lbl), self.styles.table_cell_bold),
+                        Paragraph(escape(idx_status or "—"), self.styles.table_cell),
+                        format_url_paragraph(canon_t) if canon_t != "—" else Paragraph("—", self.styles.table_cell),
+                    ]
+                )
+            t_idx = Table(non_indexable_rows, colWidths=[195.0, 75.0, 95.0, 175.0], repeatRows=1)
+            t_idx.setStyle(self._default_table_style())
+            flowables.append(
+                Paragraph(
+                    f"<b>Non-Indexable URLs ({len(non_idx_pages)} total; "
+                    f"{len(d.pages) - len(non_idx_pages)} Indexable):</b>",
+                    self.styles.body_muted,
+                )
+            )
+            flowables.append(t_idx)
+            flowables.append(Spacer(1, 6))
+        else:
+            flowables.append(
+                Paragraph(
+                    f"All {len(d.pages)} crawled URL(s) are Indexable.",
+                    self.styles.body_muted,
+                )
+            )
         redir_pages = [p for p in d.pages if p.is_redirect or p.redirect_count > 0]
         if not redir_pages:
             flowables.append(
@@ -779,7 +891,7 @@ class DeveloperReportGenerator:
                 Paragraph("<b>Verification Method</b>", self.styles.table_header),
             ]
         ]
-        entries: list[tuple[int, str, str, str, int, str]] = []
+        entries: list[tuple[int, str, str, str, int, str, str]] = []
         prio_order = {"P0": 0, "P1": 1, "P2": 2, "P3": 3, "INFO": 4}
         for code, iss_list in self.data.issues_by_code.items():
             first = iss_list[0]
@@ -787,23 +899,26 @@ class DeveloperReportGenerator:
             if prio == "INFO":
                 continue
             unique_pages = {i.page_id for i in iss_list if i.page_id is not None}
+            raw_cnt = len(unique_pages) or len(iss_list)
+            uniq_canon = len({self._canonical_key_for_issue(x) for x in iss_list})
+            cnt_label = f"{raw_cnt} ({uniq_canon} uniq)" if uniq_canon != raw_cnt else str(raw_cnt)
             owner = self._owner_role(getattr(first, "category", ""), code)
             verify = "Re-run audit and verify 0 occurrences" if prio in ("P0", "P1") else "Confirm on next scheduled audit"
-            entries.append((prio_order.get(prio, 4), prio, code, owner, len(unique_pages) or len(iss_list), verify))
+            entries.append((prio_order.get(prio, 4), prio, code, owner, raw_cnt, cnt_label, verify))
         entries.sort(key=lambda x: (x[0], -x[4], x[2]))
         if not entries:
             return Paragraph("<i>No P0–P3 developer actions required from this audit.</i>", self.styles.body_muted)
-        for _, prio, code, owner, cnt, verify in entries[:25]:
+        for _, prio, code, owner, _cnt, cnt_label, verify in entries[:25]:
             rows.append(
                 [
                     Paragraph(f"<b>{prio}</b>", self.styles.table_cell),
                     Paragraph(escape(code), self.styles.table_cell_code),
                     Paragraph(escape(owner), self.styles.table_cell),
-                    Paragraph(str(cnt), self.styles.table_cell),
+                    Paragraph(escape(cnt_label), self.styles.table_cell),
                     Paragraph(escape(verify), self.styles.table_cell),
                 ]
             )
-        t = Table(rows, colWidths=[50.0, 155.0, 95.0, 45.0, 195.0], repeatRows=1)
+        t = Table(rows, colWidths=[45.0, 150.0, 85.0, 75.0, 185.0], repeatRows=1)
         t.setStyle(self._default_table_style())
         return KeepTogether(
             [
@@ -819,8 +934,8 @@ class DeveloperReportGenerator:
         render_art = next((a for a in self.data.site_artifacts if a.artifact_type == "rendering_info"), None)
         render_parsed = render_art.parsed if render_art and isinstance(render_art.parsed, dict) else {}
 
-        # Appendix F: Broken Image Verification
-        out.append(Paragraph("<b>Appendix F: Broken Image Verification</b>", self.styles.h2))
+        # Appendix F: Broken Image Verification & Heavy Assets (> 100 KB)
+        out.append(Paragraph("<b>Appendix F: Broken Image Verification &amp; Heavy Assets</b>", self.styles.h2))
         broken_imgs = render_parsed.get("broken_images") or []
         if not broken_imgs:
             out.append(Paragraph("No verified broken image URLs (HTTP 4xx/5xx) detected in probed images.", self.styles.body_muted))
@@ -835,9 +950,35 @@ class DeveloperReportGenerator:
             tf = Table(rows, colWidths=[55.0, 250.0, 235.0], repeatRows=1)
             tf.setStyle(self._default_table_style())
             out.append(tf)
+        image_meta = render_parsed.get("image_metadata") or []
+        heavy_imgs = sorted(
+            [m for m in image_meta if isinstance(m, dict) and int(m.get("size_bytes") or 0) > 102_400],
+            key=lambda x: int(x.get("size_bytes") or 0),
+            reverse=True,
+        )
+        if heavy_imgs:
+            out.append(Spacer(1, 6))
+            out.append(Paragraph(f"<b>Heavy Image Assets (&gt; 100 KB, {len(heavy_imgs)} total):</b>", self.styles.body_muted))
+            h_rows = [[
+                Paragraph("<b>Size (KB)</b>", self.styles.table_header),
+                Paragraph("<b>Dims</b>", self.styles.table_header),
+                Paragraph("<b>Type</b>", self.styles.table_header),
+                Paragraph("<b>Image URL</b>", self.styles.table_header),
+            ]]
+            for m in heavy_imgs[:30]:
+                sz_kb = round(int(m.get("size_bytes") or 0) / 1024.0, 1)
+                h_rows.append([
+                    Paragraph(f"<b>{sz_kb}</b>", self.styles.table_cell),
+                    Paragraph(escape(str(m.get("dimensions") or "—")), self.styles.table_cell),
+                    Paragraph(escape(str(m.get("content_type") or "—")), self.styles.table_cell),
+                    format_url_paragraph(str(m.get("image_url", ""))),
+                ])
+            th = Table(h_rows, colWidths=[55.0, 65.0, 80.0, 340.0], repeatRows=1)
+            th.setStyle(self._default_table_style())
+            out.append(th)
         out.append(Spacer(1, 8))
 
-        # Appendix G: Robots.txt, Sitemap & llms.txt Summary
+        # Appendix G: Robots.txt, Sitemap, Blocked Subresources & llms.txt Summary
         out.append(Paragraph("<b>Appendix G: Robots.txt, Sitemap &amp; Optional llms.txt</b>", self.styles.h2))
         site_arts = [a for a in self.data.site_artifacts if a.artifact_type in ("robots_txt", "sitemap", "llms_txt")]
         if not site_arts:
@@ -861,6 +1002,24 @@ class DeveloperReportGenerator:
             tg = Table(rows, colWidths=[80.0, 230.0, 50.0, 180.0], repeatRows=1)
             tg.setStyle(self._default_table_style())
             out.append(tg)
+        blocked_res = render_parsed.get("blocked_resources") or []
+        if blocked_res:
+            out.append(Spacer(1, 6))
+            out.append(Paragraph(f"<b>Subresources Blocked by robots.txt ({len(blocked_res)} total):</b>", self.styles.body_muted))
+            b_rows = [[
+                Paragraph("<b>Matched Rule</b>", self.styles.table_header),
+                Paragraph("<b>Resource URL</b>", self.styles.table_header),
+                Paragraph("<b>Source Page</b>", self.styles.table_header),
+            ]]
+            for item in blocked_res[:30]:
+                b_rows.append([
+                    Paragraph(escape(str(item.get("matched_robots_line") or "Disallowed")), self.styles.table_cell_code),
+                    format_url_paragraph(str(item.get("resource_url", ""))),
+                    format_url_paragraph(str(item.get("source_url", ""))),
+                ])
+            tb = Table(b_rows, colWidths=[100.0, 230.0, 210.0], repeatRows=1)
+            tb.setStyle(self._default_table_style())
+            out.append(tb)
         out.append(Spacer(1, 8))
 
         # Appendix K: Accessibility Measurements

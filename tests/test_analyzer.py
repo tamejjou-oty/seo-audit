@@ -212,9 +212,9 @@ def test_rule_registry_filter_by_category() -> None:
     ai_search_rules = registry.get_rules_by_category(IssueCategory.AI_SEARCH)
     accessibility_rules = registry.get_rules_by_category(IssueCategory.ACCESSIBILITY)
 
-    assert len(indexability_rules) == 21
-    assert len(content_rules) == 19
-    assert len(images_rules) == 8
+    assert len(indexability_rules) == 22
+    assert len(content_rules) == 21
+    assert len(images_rules) == 9
     assert len(links_rules) == 8
     assert len(http_rules) == 4
     assert len(security_rules) == 2
@@ -225,7 +225,7 @@ def test_rule_registry_filter_by_category() -> None:
     assert len(performance_rules) == 4
     assert len(ai_search_rules) == 4
     assert len(accessibility_rules) == 3
-    assert len(registry) == 90
+    assert len(registry) == 94
 
 
 def test_selective_rule_execution() -> None:

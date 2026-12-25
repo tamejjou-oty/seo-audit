@@ -16,9 +16,20 @@ Individual paths may be overridden via environment variables:
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
-PROJECT_ROOT: Path = Path(__file__).resolve().parents[2]
+
+def _resolve_project_root() -> Path:
+    if getattr(sys, "frozen", False):
+        d_root = Path(r"D:\SEO-Audit")
+        if os.name == "nt" and d_root.is_dir():
+            return d_root
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parents[2]
+
+
+PROJECT_ROOT: Path = _resolve_project_root()
 
 
 def _env_path(var_name: str, default: Path) -> Path:

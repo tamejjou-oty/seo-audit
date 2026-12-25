@@ -89,8 +89,8 @@ def test_benchmark_scorecard_determinism_and_consistency() -> None:
     s2 = compute_benchmark_scorecard(issues, 80)
     assert s1 == s2
     assert s1["benchmark_score"] == compute_template_adjusted_score(issues, 80)
-    assert s1["total_checks"] == 90
-    assert s1["passed_checks"] == 88
+    assert s1["total_checks"] == 94
+    assert s1["passed_checks"] == 92
 
 
 def test_canonical_parameter_variants_deduplicated_in_scoring() -> None:

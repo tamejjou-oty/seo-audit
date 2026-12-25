@@ -79,7 +79,15 @@ class ClientReportGenerator:
                 project_name=self.data.project.name if self.data.project else "Default Project",
             )
         )
-        flowables.append(Spacer(1, 12))
+        render_info = self._parse_crawl_mode_summary()
+        flowables.append(
+            Paragraph(
+                f"<b>Crawl Mode:</b> {escape(render_info)}  |  "
+                f"<b>Audit Run:</b> <code>{escape(str(self.data.audit_run.id)[:8])}</code>",
+                self.styles.body_muted,
+            )
+        )
+        flowables.append(Spacer(1, 10))
 
         # 2. Executive Overview & Site Health
         flowables.append(Paragraph("<b>Executive Overview</b>", self.styles.h2))
@@ -269,12 +277,31 @@ class ClientReportGenerator:
             ]
         )
 
+    def _parse_crawl_mode_summary(self) -> str:
+        """Return a plain-language crawl mode label matching actual run telemetry."""
+        render_art = next(
+            (a for a in self.data.site_artifacts if a.artifact_type == "rendering_info"),
+            None,
+        )
+        raw = render_art.parsed if render_art and isinstance(render_art.parsed, dict) else {}
+        cfg = getattr(self.data.audit_run, "config", None) or {}
+        enabled = bool(raw.get("enabled") or (isinstance(cfg, dict) and cfg.get("render_js")))
+        if not enabled:
+            return "Standard Static HTTP (JavaScript rendering disabled)"
+        rendered = raw.get("rendered_pages", 0)
+        fallback = raw.get("fallback_pages", 0)
+        backend = raw.get("backend") or "local headless browser"
+        return (
+            f"JavaScript-Rendered ({backend}; "
+            f"{rendered} rendered, {fallback} static fallback)"
+        )
+
     def _build_benchmark_module_summary(self) -> object:
         """Render Check-Based Grade, Passed Checks, and Module Health Scores."""
         d = self.data
         header_p = Paragraph(
-            f"<b>Module Health &amp; Checks Summary</b> — "
-            f"Module Average: <b>{d.benchmark_score}% (Grade {escape(d.benchmark_grade)})</b>  |  "
+            f"<b>Overall Health Score &amp; Checks Summary</b> — "
+            f"Overall Health Score: <b>{d.benchmark_score}% (Grade {escape(d.benchmark_grade)})</b>  |  "
             f"Checks Passed: <b>{d.passed_checks_count} / {d.total_checks_count}</b>  |  "
             f"Unique Rules: <b>{d.unique_critical_rules_count}</b> critical, "
             f"<b>{d.unique_warning_rules_count}</b> warning",
@@ -671,12 +698,19 @@ class ClientReportGenerator:
                 badge = create_badge(sev_val)
                 samples = self._sample_urls_for_issues(iss_list, limit=3)
 
+                is_info_or_optional = (sev_val or "").strip().lower() == "info" or info.get("kind") == "optional"
+                verify_text = (
+                    "No fix required if intentional. If you choose to make a change, "
+                    "re-run the audit to confirm."
+                    if is_info_or_optional
+                    else "After updating the affected page(s), re-run the audit "
+                    "and confirm this finding count drops to 0."
+                )
                 details_html = (
                     f"<b>What we found:</b> {escape(info['what'])}<br/>"
                     f"<b>Why it matters:</b> {escape(info['why'])}<br/>"
                     f"<b>Recommended next step:</b> {escape(info['action'])}<br/>"
-                    f"<b>How to verify:</b> After updating the affected page(s), re-run the audit "
-                    f"and confirm this finding count drops to 0."
+                    f"<b>How to verify:</b> {verify_text}"
                 )
                 if samples:
                     escaped_samples = ", ".join(escape(u) for u in samples)

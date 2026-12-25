@@ -4,6 +4,7 @@ import { saveReportFile } from './api/engine.ts'
 import type { ReportType, ProjectSummary, AuditRunSummary, CrawlConfig } from './api/engine.ts'
 import seoTopAuditIcon from './assets/seo-top-audit-icon.png'
 import { SiteAuditWorkspace } from './components/SiteAudit/SiteAuditWorkspace.tsx'
+import { CompareWorkspace } from './components/Compare/CompareWorkspace.tsx'
 import './App.css'
 
 function App() {
@@ -435,6 +436,7 @@ function App() {
   const navigation = [
     { name: 'Overview', icon: '◫' },
     { name: 'Site Audit', icon: '⌕' },
+    { name: 'Compare', icon: '⇄' },
     { name: 'Projects', icon: '▤' },
     { name: 'Reports', icon: '▧' },
   ]
@@ -1923,7 +1925,15 @@ function App() {
             />
           )}
 
-          {activePage !== 'Overview' && activePage !== 'Projects' && activePage !== 'Reports' && activePage !== 'Site Audit' && (
+          {activePage === 'Compare' && (
+            <CompareWorkspace
+              auditRuns={auditRuns}
+              projects={projects}
+              onOpenExportFile={openExportFile}
+            />
+          )}
+
+          {activePage !== 'Overview' && activePage !== 'Projects' && activePage !== 'Reports' && activePage !== 'Site Audit' && activePage !== 'Compare' && (
             <section className="panel placeholder-panel">
               <div className="empty-icon">
                 {activePage === 'Site Audit' ? '⌕' : '▧'}

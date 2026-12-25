@@ -58,6 +58,63 @@ def classify_page_status(page: PageRecord) -> str:
     return "error"
 
 
+def classify_indexability(
+    page: PageRecord,
+    meta: PageSeoMetadata | None = None,
+) -> tuple[str, str]:
+    """Return Screaming Frog-compatible (Indexability, Indexability Status) for a URL."""
+    if is_robots_blocked(page):
+        return ("Non-Indexable", "Blocked by robots.txt")
+    if has_http_or_network_error(page):
+        code = getattr(page, "status_code", None)
+        return ("Non-Indexable", f"HTTP {code}" if code else "Error")
+    if is_redirecting_page(page):
+        return ("Non-Indexable", "Redirected")
+
+    reasons: list[str] = []
+    if meta is not None:
+        canon = (getattr(meta, "canonical_url", None) or "").strip()
+        if canon:
+            page_cmp = (getattr(page, "final_url", None) or page.url).strip().rstrip("/").lower()
+            canon_cmp = canon.rstrip("/").lower()
+            if canon_cmp != page_cmp:
+                reasons.append("Canonicalised")
+        directives = {d.strip().lower() for d in (getattr(meta, "robots_directives", None) or [])}
+        if "noindex" in directives or "none" in directives:
+            reasons.append("noindex")
+
+    if getattr(page, "headers", None):
+        for k, v in page.headers.items():
+            if k.lower() == "x-robots-tag":
+                v_low = str(v).lower()
+                if ("noindex" in v_low or "none" in v_low) and "noindex" not in reasons:
+                    reasons.append("noindex")
+                break
+
+    if reasons:
+        return ("Non-Indexable", ",".join(reasons))
+    return ("Indexable", "")
+
+
+def estimate_pixel_width(text: str) -> int:
+    """Estimate Google SERP pixel width for a title or meta description (Arial ~18-20px approx)."""
+    if not text:
+        return 0
+    total = 0.0
+    for ch in text:
+        if ch in "ilIj.,:;'!|":
+            total += 4.5
+        elif ch in "fjt()[] ":
+            total += 5.5
+        elif ch in "MWmw@%#":
+            total += 13.5
+        elif ch.isupper():
+            total += 10.5
+        else:
+            total += 8.6
+    return int(round(total))
+
+
 def compute_health_score(
     critical_count: int,
     warning_count: int,

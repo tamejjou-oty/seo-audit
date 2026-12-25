@@ -27,6 +27,7 @@ from engine.analyzer.engine import AnalysisEngine
 from engine.analyzer.models import IssueCategory, IssueSeverity
 from engine.audit.coordinator import run_audit
 from engine.common.url_utils import sanitize_seed_url
+from engine.comparison import ComparisonError, compare_audit_runs, export_comparison
 from engine.crawler.crawler import CancellationToken, CrawlConfig, CrawlStats
 from engine.export import DatasetType, ExportFormat, export_dataset
 from engine.reports.data_loader import (
@@ -2041,6 +2042,106 @@ class DesktopBridge:
                 logger.warning("Error closing database during shutdown: %s", exc)
 
         logger.info("Desktop bridge shutdown complete.")
+
+    def _handle_compare_audit_runs(self, request_id: str, cmd: dict[str, Any]) -> None:
+        """Compare two persisted audit runs read-only and return structured diff telemetry."""
+        if self.db is None:
+            self.emit_error(
+                request_id,
+                "NOT_INITIALIZED",
+                "Database not initialized. Call init first.",
+            )
+            return
+
+        previous_run_id = cmd.get("previous_run_id")
+        current_run_id = cmd.get("current_run_id")
+        if not previous_run_id or not isinstance(previous_run_id, str) or not previous_run_id.strip():
+            self.emit_error(request_id, "MISSING_FIELD", "Missing or invalid 'previous_run_id'.")
+            return
+        if not current_run_id or not isinstance(current_run_id, str) or not current_run_id.strip():
+            self.emit_error(request_id, "MISSING_FIELD", "Missing or invalid 'current_run_id'.")
+            return
+
+        allow_cross_domain = bool(cmd.get("allow_cross_domain", False))
+        try:
+            comparison = compare_audit_runs(
+                self.db,
+                previous_run_id.strip(),
+                current_run_id.strip(),
+                allow_cross_domain=allow_cross_domain,
+            )
+            self.emit_ack(
+                request_id,
+                "compare_audit_runs",
+                "ok",
+                audit_run_id=current_run_id.strip(),
+                data=comparison,
+            )
+        except ComparisonError as exc:
+            self.emit_error(request_id, exc.code, exc.message)
+        except Exception as exc:
+            logger.exception("Failed to compare audit runs %s vs %s: %s", previous_run_id, current_run_id, exc)
+            self.emit_error(request_id, "COMPARISON_FAILED", f"Comparison failed: {exc}")
+
+    def _handle_export_comparison(self, request_id: str, cmd: dict[str, Any]) -> None:
+        """Export a crawl comparison between two audit runs to JSON, CSV, or PDF."""
+        if self.db is None:
+            self.emit_error(
+                request_id,
+                "NOT_INITIALIZED",
+                "Database not initialized. Call init first.",
+            )
+            return
+
+        previous_run_id = cmd.get("previous_run_id")
+        current_run_id = cmd.get("current_run_id")
+        raw_format = cmd.get("format") or cmd.get("file_format") or "json"
+        output_path = cmd.get("output_path")
+
+        if not previous_run_id or not isinstance(previous_run_id, str) or not previous_run_id.strip():
+            self.emit_error(request_id, "MISSING_FIELD", "Missing or invalid 'previous_run_id'.")
+            return
+        if not current_run_id or not isinstance(current_run_id, str) or not current_run_id.strip():
+            self.emit_error(request_id, "MISSING_FIELD", "Missing or invalid 'current_run_id'.")
+            return
+
+        fmt = str(raw_format).strip().lower()
+        if fmt not in ("json", "csv", "pdf"):
+            self.emit_error(
+                request_id,
+                "INVALID_PARAMETER",
+                f"Unsupported comparison export format '{raw_format}'. Expected json, csv, or pdf.",
+            )
+            return
+
+        try:
+            comparison = compare_audit_runs(
+                self.db,
+                previous_run_id.strip(),
+                current_run_id.strip(),
+                allow_cross_domain=bool(cmd.get("allow_cross_domain", False)),
+            )
+            out_file = export_comparison(
+                comparison,
+                fmt,
+                output_path=output_path if isinstance(output_path, str) and output_path.strip() else None,
+            )
+            self.emit_ack(
+                request_id,
+                "export_comparison",
+                "ok",
+                audit_run_id=current_run_id.strip(),
+                data={
+                    "output_path": str(out_file),
+                    "format": fmt,
+                    "file_size_bytes": out_file.stat().st_size,
+                },
+            )
+        except ComparisonError as exc:
+            self.emit_error(request_id, exc.code, exc.message)
+        except Exception as exc:
+            logger.exception("Failed to export comparison %s vs %s (%s): %s", previous_run_id, current_run_id, fmt, exc)
+            self.emit_error(request_id, "EXPORT_FAILED", f"Comparison export failed: {exc}")
 
 
 def crawl_config_default_ua() -> str:
