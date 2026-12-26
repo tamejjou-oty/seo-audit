@@ -141,3 +141,55 @@ def test_developer_and_multilingual_client_pdfs_generate(tmp_path: Path) -> None
             assert Path(c_res.pdf_path).stat().st_size > 10_000
     finally:
         db.close()
+
+
+def test_appendix_n_chunks_large_ecommerce_issue_urls(tmp_path: Path) -> None:
+    """Regression test for ReportLab LayoutError on large e-commerce audits (e.g. zonetech.ma)."""
+    db = DatabaseManager(str(tmp_path / "large_ecom.db"))
+    MigrationRunner(db).migrate()
+    try:
+        proj = ProjectRepository(db).create_project("BigStore", "https://bigstore.example")
+        run = AuditRunRepository(db).create_audit_run(proj.id, "https://bigstore.example", {"max_pages": 500})
+        pr = PageRepository(db)
+        ir = IssueRepository(db)
+        # Seed 250 long WooCommerce-style product URLs all sharing one issue code
+        for i in range(250):
+            url = f"https://bigstore.example/produit/categorie-gaming/accessoire-pro-model-{i}-edition-speciale-maroc-casablanca/"
+            p = pr.insert_page(
+                PageRecord(
+                    audit_run_id=run.id,
+                    url=url,
+                    final_url=url,
+                    status_code=200,
+                    depth=2,
+                    content_type="text/html",
+                    response_time_ms=120.0,
+                )
+            )
+            ir.create_issue(
+                run.id,
+                "internal_link_nofollow",
+                "links",
+                "warning",
+                "Internal nofollow link",
+                page_id=p.id,
+            )
+
+        out_pdf = tmp_path / "bigstore_dev.pdf"
+        res = generate_developer_report(db, run.id, output_path=out_pdf, language="en")
+        assert Path(res.pdf_path).exists()
+        assert Path(res.pdf_path).stat().st_size > 10_000
+        # Verify chunking keeps every table cell well below ReportLab page height
+        data = ReportDataLoader().load(db, run.id)
+        flowables = build_v2_developer_appendices(data, ReportStyles(), [])
+        tables = [f for f in flowables if isinstance(f, Table)]
+        # Appendix N should be split into multiple rows/chunks with zero truncation
+        n_rows = 0
+        for tbl in tables[2:]:  # after Appendix I & J
+            n_rows += len(tbl._cellvalues) - 1
+            for row in tbl._cellvalues[1:]:
+                if len(row) == 3 and isinstance(row[2], Paragraph):
+                    assert len(row[2].text) < 2500
+        assert n_rows >= 25  # 250 long URLs chunked into ~25+ page-safe rows
+    finally:
+        db.close()

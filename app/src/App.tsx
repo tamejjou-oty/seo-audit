@@ -28,6 +28,8 @@ function App() {
   const [openReportError, setOpenReportError] = useState<string | null>(null)
   const [savedReportNotice, setSavedReportNotice] = useState<string | null>(null)
   const [reportsFilterStatus, setReportsFilterStatus] = useState<'all' | 'eligible'>('all')
+  const [reportElapsedSec, setReportElapsedSec] = useState<number>(0)
+  const [reportProgressPct, setReportProgressPct] = useState<number>(0)
 
   // Light / Dark Mode Theme State (persisted locally)
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
@@ -405,6 +407,39 @@ function App() {
       return cleaned
     }
   }
+
+  // Smooth live progress bar & elapsed timer during PDF generation
+  useEffect(() => {
+    if (!isGeneratingReport) {
+      setReportElapsedSec(0)
+      setReportProgressPct(0)
+      return
+    }
+    const targetAudit = auditRuns.find((r) => r.id === generatingAuditId)
+    const pages = targetAudit?.pages_crawled ?? 0
+    const isDev = reportTypeChoice === 'developer'
+    // Realistic expected duration (seconds) scaled to audit size
+    const estimatedSec =
+      pages >= 5000 ? (isDev ? 160 : 35) :
+      pages >= 1000 ? (isDev ? Math.max(45, pages * 0.022) : Math.max(15, pages * 0.006)) :
+      pages >= 100 ? (isDev ? Math.max(15, pages * 0.035) : Math.max(8, pages * 0.018)) :
+      (isDev ? 8 : 5)
+
+    const startedAt = Date.now()
+    setReportElapsedSec(0)
+    setReportProgressPct(4)
+
+    const timer = window.setInterval(() => {
+      const elapsed = (Date.now() - startedAt) / 1000
+      setReportElapsedSec(Math.floor(elapsed))
+      // Asymptotic smooth curve capped at 95% until the PDF actually finishes
+      const ratio = elapsed / Math.max(4, estimatedSec)
+      const smooth = 95 * (1 - Math.exp(-2.1 * ratio))
+      setReportProgressPct(Math.max(4, Math.min(95, Math.round(smooth))))
+    }, 250)
+
+    return () => window.clearInterval(timer)
+  }, [isGeneratingReport, generatingAuditId, reportTypeChoice, auditRuns])
 
   async function handleGenerateReport(auditRunId: string, type: ReportType, lang: ReportLanguage = reportLanguage) {
     setOpenReportError(null)
@@ -1486,19 +1521,65 @@ function App() {
                 </div>
               </div>
 
-              {/* In-Progress Notification */}
-              {isGeneratingReport && (
-                <div className="report-alert in-progress">
-                  <span className="status-dot active-pulse"></span>
-                  <div className="report-alert-body">
-                    <strong>Generating PDF Report...</strong>
-                    <span>
-                      Compiling audit metrics, pages, and issues for audit{' '}
-                      <code>{generatingAuditId ?? 'active'}</code>. This typically takes 2–5 seconds.
-                    </span>
+              {/* In-Progress Notification with Live Green Progress Bar */}
+              {isGeneratingReport && (() => {
+                const targetAudit = auditRuns.find((r) => r.id === generatingAuditId)
+                const pagesCount = targetAudit?.pages_crawled ?? 0
+                const mins = Math.floor(reportElapsedSec / 60)
+                const secs = reportElapsedSec % 60
+                const elapsedLabel = `${mins}:${secs.toString().padStart(2, '0')}`
+                const stageText =
+                  reportProgressPct < 20
+                    ? 'Loading audit pages and issues from local database...'
+                    : reportProgressPct < 50
+                      ? 'Analyzing technical findings and priority groups...'
+                      : reportProgressPct < 80
+                        ? 'Rendering PDF layout, charts, and URL appendices...'
+                        : reportProgressPct < 95
+                          ? 'Finalizing PDF pages and writing file to disk...'
+                          : 'Still finalizing a large report — almost ready...'
+                const estimateText =
+                  pagesCount >= 5000 && reportTypeChoice === 'developer'
+                    ? `Large audit (${pagesCount.toLocaleString()} pages) — typically takes 2–3 minutes.`
+                    : pagesCount >= 1000 && reportTypeChoice === 'developer'
+                      ? `Large audit (${pagesCount.toLocaleString()} pages) — typically takes 1–2 minutes.`
+                      : pagesCount >= 1000
+                        ? `Large audit (${pagesCount.toLocaleString()} pages) — typically takes 15–40 seconds.`
+                        : 'This typically takes 5–15 seconds.'
+
+                return (
+                  <div className="report-alert in-progress" role="status" aria-live="polite">
+                    <span className="status-dot active-pulse"></span>
+                    <div className="report-alert-body">
+                      <div className="report-progress-header">
+                        <strong>
+                          Generating {reportTypeChoice === 'client' ? 'Client' : 'Developer'} PDF Report...
+                        </strong>
+                        <div className="report-progress-stats">
+                          <span className="report-progress-elapsed">{elapsedLabel} elapsed</span>
+                          <span className="report-progress-pct">{reportProgressPct}%</span>
+                        </div>
+                      </div>
+                      <div
+                        className="report-progress-track"
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={reportProgressPct}
+                        aria-label="PDF generation progress"
+                      >
+                        <div
+                          className="report-progress-fill"
+                          style={{ width: `${reportProgressPct}%` }}
+                        />
+                      </div>
+                      <span className="report-progress-meta">
+                        {stageText} {estimateText}
+                      </span>
+                    </div>
                   </div>
-                </div>
-              )}
+                )
+              })()}
 
               {/* Success Notification */}
               {latestGeneratedReport && !isGeneratingReport && (

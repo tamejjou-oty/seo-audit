@@ -455,11 +455,37 @@ def build_v2_developer_appendices(data: Any, styles: Any, table_style: Any) -> l
                 styles.body_muted,
             )
         )
-        reg_rows: list[list[object]] = [[
+        def _chunk_urls_for_cells(urls: list[str], max_urls: int = 10, max_chars: int = 750) -> list[list[str]]:
+            """Split URL lists into page-safe chunks so no ReportLab cell exceeds frame height."""
+            if not urls:
+                return [[]]
+            chunks: list[list[str]] = []
+            current: list[str] = []
+            current_len = 0
+            for u in urls:
+                # Truncate any single pathological >600-char URL only if needed for ReportLab safety
+                safe_u = u if len(u) <= 600 else (u[:597] + "...")
+                add_len = len(safe_u) + (2 if current else 0)
+                if current and (len(current) >= max_urls or (current_len + add_len) > max_chars):
+                    chunks.append(current)
+                    current = [safe_u]
+                    current_len = len(safe_u)
+                else:
+                    current.append(safe_u)
+                    current_len += add_len
+            if current:
+                chunks.append(current)
+            return chunks
+
+        reg_header = [
             Paragraph("<b>Code &amp; Priority</b>", styles.table_header),
             Paragraph("<b>Raw / Uniq</b>", styles.table_header),
             Paragraph("<b>Complete Affected URLs &amp; Heuristic Notes</b>", styles.table_header),
-        ]]
+        ]
+        # Build chunked tables (max 50 rows per Table) to avoid single-table
+        # memory/layout explosions on large e-commerce audits (e.g. 7,000+ pages).
+        reg_rows: list[list[object]] = [reg_header]
+        max_rows_per_table = 50
         for code, iss_list in sorted(issues_by_code.items(), key=lambda kv: (-len(kv[1]), kv[0])):
             if not iss_list:
                 continue
@@ -478,15 +504,32 @@ def build_v2_developer_appendices(data: Any, styles: Any, table_style: Any) -> l
                     seen_u.add(final_u)
                     uniq_urls.append(final_u)
             note = get_heuristic_note(code)
-            urls_html = ", ".join(escape(u) for u in uniq_urls)
             note_html = f"<br/><i>Note: {escape(note)}</i>" if note else ""
-            reg_rows.append([
-                Paragraph(f"<b>{escape(code)}</b><br/>{pspec.dev_priority} · {escape(sev.upper())}", styles.table_cell),
-                Paragraph(f"{len(iss_list)} / {len(uniq_urls)}", styles.table_cell),
-                Paragraph(f"{urls_html}{note_html}", styles.table_cell),
-            ])
-        treg = Table(reg_rows, colWidths=[125.0, 55.0, 360.0], repeatRows=1)
-        treg.setStyle(table_style)
-        out.append(treg)
+            chunks = _chunk_urls_for_cells(uniq_urls)
+            total_chunks = len(chunks)
+            for idx, chunk in enumerate(chunks, start=1):
+                urls_html = ", ".join(escape(u) for u in chunk)
+                if idx == 1:
+                    code_html = f"<b>{escape(code)}</b><br/>{pspec.dev_priority} · {escape(sev.upper())}"
+                    cnt_html = f"{len(iss_list)} / {len(uniq_urls)}"
+                    body_html = f"{urls_html}{note_html}"
+                else:
+                    code_html = f"<b>{escape(code)}</b><br/><i>part {idx}/{total_chunks}</i>"
+                    cnt_html = f"cont."
+                    body_html = urls_html
+                reg_rows.append([
+                    Paragraph(code_html, styles.table_cell),
+                    Paragraph(cnt_html, styles.table_cell),
+                    Paragraph(body_html, styles.table_cell),
+                ])
+                if len(reg_rows) - 1 >= max_rows_per_table:
+                    treg = Table(reg_rows, colWidths=[125.0, 55.0, 360.0], repeatRows=1)
+                    treg.setStyle(table_style)
+                    out.append(treg)
+                    reg_rows = [reg_header]
+        if len(reg_rows) > 1:
+            treg = Table(reg_rows, colWidths=[125.0, 55.0, 360.0], repeatRows=1)
+            treg.setStyle(table_style)
+            out.append(treg)
 
     return out
