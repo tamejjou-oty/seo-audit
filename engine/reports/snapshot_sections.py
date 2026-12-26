@@ -108,6 +108,17 @@ def _find_seed_page(data: AuditReportData) -> tuple[Any | None, Any | None]:
     return (page, meta)
 
 
+def _truncate_word_boundary(text: str, max_chars: int) -> str:
+    """Truncate text cleanly at a word boundary with an ellipsis."""
+    cleaned = " ".join((text or "").split())
+    if len(cleaned) <= max_chars:
+        return cleaned
+    cut = cleaned[: max_chars - 3].rsplit(" ", 1)[0].rstrip(" ,;:-")
+    if not cut:
+        cut = cleaned[: max_chars - 3].rstrip()
+    return cut + "..."
+
+
 def build_homepage_snapshot_block(
     data: AuditReportData,
     lang: str = "en",
@@ -144,7 +155,7 @@ def build_homepage_snapshot_block(
         [Paragraph("<b>Meta Description</b>", styles.table_cell_bold), Paragraph(escape(shape_bidi_text(desc_txt or "Missing")) + f" <i>({len(desc_txt)} chars)</i>", styles.table_cell)],
         [Paragraph("<b>Canonical URL</b>", styles.table_cell_bold), Paragraph(escape(canon_txt or "Not declared"), styles.table_cell_url if canon_txt else styles.table_cell)],
         [Paragraph("<b>Lang / Charset / Viewport</b>", styles.table_cell_bold), Paragraph(escape(f"{getattr(meta, 'lang', None) or '—'} · {getattr(meta, 'charset', None) or '—'} · {'Yes' if getattr(meta, 'viewport', None) else 'No'}"), styles.table_cell)],
-        [Paragraph("<b>H1 / H2 Summary</b>", styles.table_cell_bold), Paragraph(escape(shape_bidi_text(f"H1 ({len(h1_list)}): " + (h1_list[0][:80] if h1_list else "None") + f"  |  H2 ({len(h2_list)})")), styles.table_cell)],
+        [Paragraph("<b>H1 / H2 Summary</b>", styles.table_cell_bold), Paragraph(escape(shape_bidi_text(f"H1 ({len(h1_list)}): " + (h1_list[0] if h1_list else "None") + f"  |  H2 ({len(h2_list)})")), styles.table_cell)],
     ]
     t_info = Table(info_rows, colWidths=[135.0, 405.0], repeatRows=1)
     t_info.setStyle(_tbl_style())
@@ -152,8 +163,8 @@ def build_homepage_snapshot_block(
     out.append(Spacer(1, 5))
 
     # Simulated Google Search Result Preview (desktop + mobile approximate truncation)
-    sim_title = (title_txt or page.url)[:60] + ("..." if len(title_txt) > 60 else "")
-    sim_desc = (desc_txt or "No meta description declared.")[:155] + ("..." if len(desc_txt) > 155 else "")
+    sim_title = _truncate_word_boundary(title_txt or page.url, 60)
+    sim_desc = _truncate_word_boundary(desc_txt or "No meta description declared.", 155)
     preview_html = (
         f"<font color='#16a34a' size='7.5'>{escape(page.final_url or page.url)}</font><br/>"
         f"<font color='#1a0dab' size='10.5'><b>{escape(shape_bidi_text(sim_title))}</b></font><br/>"
@@ -185,10 +196,10 @@ def build_homepage_snapshot_block(
             s_rows = [[Paragraph("<b>Tag</b>", styles.table_header), Paragraph("<b>Status</b>", styles.table_header), Paragraph("<b>Observed Value</b>", styles.table_header)]]
             for k in ("og:title", "og:description", "og:url", "og:image", "og:type", "og:site_name", "og:locale"):
                 v = str(og.get(k) or "").strip() if isinstance(og, dict) else ""
-                s_rows.append([Paragraph(f"<b>{escape(k)}</b>", styles.table_cell_code), Paragraph(escape(_lbl("present" if v else "missing", lang)), styles.table_cell), Paragraph(escape(shape_bidi_text(v[:110] if v else "—")), styles.table_cell)])
+                s_rows.append([Paragraph(f"<b>{escape(k)}</b>", styles.table_cell_code), Paragraph(escape(_lbl("present" if v else "missing", lang)), styles.table_cell), Paragraph(escape(shape_bidi_text(v if v else "—")), styles.table_cell_url if k in ("og:url", "og:image") and v else styles.table_cell)])
             for k in ("twitter:card", "twitter:title", "twitter:description", "twitter:image"):
                 v = str(tw.get(k) or "").strip() if isinstance(tw, dict) else ""
-                s_rows.append([Paragraph(f"<b>{escape(k)}</b>", styles.table_cell_code), Paragraph(escape(_lbl("present" if v else "missing", lang)), styles.table_cell), Paragraph(escape(shape_bidi_text(v[:110] if v else "—")), styles.table_cell)])
+                s_rows.append([Paragraph(f"<b>{escape(k)}</b>", styles.table_cell_code), Paragraph(escape(_lbl("present" if v else "missing", lang)), styles.table_cell), Paragraph(escape(shape_bidi_text(v if v else "—")), styles.table_cell_url if k == "twitter:image" and v else styles.table_cell)])
             t_soc = Table(s_rows, colWidths=[115.0, 65.0, 360.0], repeatRows=1)
             t_soc.setStyle(_tbl_style())
             out.append(t_soc)

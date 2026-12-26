@@ -395,10 +395,10 @@ class ClientReportGenerator:
             rows.append(
                 [
                     Paragraph(escape(left_name), self.styles.table_cell),
-                    Paragraph(f"<b>{left_score:.0f}%</b>", self.styles.table_cell),
+                    Paragraph(f"<b>{left_score:.1f}%</b>", self.styles.table_cell),
                     Paragraph(f"<b>{left_grade}</b>", self.styles.table_cell),
                     Paragraph(escape(right_name), self.styles.table_cell),
-                    Paragraph(f"<b>{right_score:.0f}%</b>" if right_score is not None else "", self.styles.table_cell),
+                    Paragraph(f"<b>{right_score:.1f}%</b>" if right_score is not None else "", self.styles.table_cell),
                     Paragraph(f"<b>{right_grade}</b>" if right_grade else "", self.styles.table_cell),
                 ]
             )

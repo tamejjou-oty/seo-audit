@@ -180,7 +180,10 @@ class ReportStyles:
             fontSize=7,
             leading=9,
             textColor=COLOR_ACCENT,
-            wordWrap="CJK",
+            wordWrap="LTR",
+            splitLongWords=1,
+            allowOrphans=1,
+            allowWidows=1,
         )
 
         self.table_cell_code = ParagraphStyle(

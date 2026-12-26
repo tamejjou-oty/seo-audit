@@ -1665,7 +1665,7 @@ ISSUE_TECHNICAL_KNOWLEDGE: dict[str, dict[str, str]] = {
     },
     "title_duplicate_brand_suffix": {
         "name": "Duplicate Brand Suffix in Title",
-        "impact": "Repeated trailing brand segments (e.g. '| ZULLAD | ZULLAD') waste SERP pixel width and indicate a double title template.",
+        "impact": "Repeated trailing brand segments (e.g. '| Brand | Brand') waste SERP pixel width and indicate a double title template.",
         "guidance": "Fix the framework/CMS title template (e.g. Next.js metadata `title.template`) or remove the manual suffix from page-level titles.",
         "expected": "Brand name appears at most once in <title>",
     },
@@ -1742,8 +1742,13 @@ def extract_evidence(details: dict[str, Any]) -> tuple[str, str, str]:
         measured = f"{details['h1_count']} H1 tags"
         expected = "1 H1 tag"
 
+    # Open Graph URL vs canonical URL mismatch
+    if "og_url" in details and "canonical_url" in details and details.get("og_url"):
+        measured = str(details["og_url"])
+        expected = str(details["canonical_url"])
+        context = f"og:url '{measured}' differs from canonical '{expected}'"
     # Canonical URLs
-    if "canonical_url" in details:
+    elif "canonical_url" in details:
         c_url = str(details["canonical_url"])
         redirect_status = details.get("redirect_status")
         final_status = details.get("final_status")

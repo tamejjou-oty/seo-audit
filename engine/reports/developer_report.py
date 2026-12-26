@@ -74,24 +74,24 @@ class DeveloperReportGenerator:
             )
         )
         flowables.append(self._build_audit_identification_table())
-        flowables.append(Spacer(1, 8))
+        flowables.append(Spacer(1, 5))
         flowables.append(self._build_table_of_contents())
-        flowables.append(Spacer(1, 10))
+        flowables.append(Spacer(1, 6))
 
         # 2. Executive Metrics & Crawl Execution Matrix
         flowables.append(Paragraph(f"<b>{escape(tr('dev_sec_1', self.language))}</b>", self.styles.h1))
         flowables.append(create_kpi_summary_grid(self.data, language=self.language))
-        flowables.append(Spacer(1, 8))
+        flowables.append(Spacer(1, 5))
 
         flowables.append(self._build_crawl_matrix_table())
-        flowables.append(Spacer(1, 8))
+        flowables.append(Spacer(1, 5))
         flowables.append(self._build_health_score_methodology())
-        flowables.append(Spacer(1, 10))
+        flowables.append(Spacer(1, 6))
 
-        # Category Scorecard
+        # Category Scorecard (compact 2-column grid so all modules stay on Page 1)
         if self.data.module_scores:
             flowables.append(self._build_category_scorecard_table())
-            flowables.append(Spacer(1, 10))
+            flowables.append(Spacer(1, 6))
 
         # 3. Diagnostic Issue Inventory (with P0-P3 Priority & Canonical URL Groups)
         flowables.append(Paragraph(f"<b>{escape(tr('dev_sec_2', self.language))}</b>", self.styles.h1))
@@ -290,8 +290,8 @@ class DeveloperReportGenerator:
                     ("TEXTCOLOR", (0, 0), (-1, 0), COLOR_WHITE),
                     ("GRID", (0, 0), (-1, -1), 0.5, COLOR_BORDER),
                     ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                    ("TOPPADDING", (0, 0), (-1, -1), 4),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                    ("TOPPADDING", (0, 0), (-1, -1), 2.5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
                     ("ROWBACKGROUNDS", (0, 1), (-1, -1), [COLOR_WHITE, COLOR_BG_CARD]),
                 ]
             )
@@ -416,165 +416,163 @@ class DeveloperReportGenerator:
             )
             return flowables
 
-        standard_order = [
-            "indexability",
-            "content",
-            "images",
-            "links",
-            "http",
-            "security",
-            "social",
-            "structured_data",
-            "international",
-        ]
-        extra_categories = [c for c in self.data.issues_by_category if c not in standard_order]
-        categories = [c for c in standard_order if c in self.data.issues_by_category] + sorted(extra_categories)
+        # Sort findings globally by Severity (CRITICAL -> WARNING -> INFO),
+        # then Action Plan Priority (P0 -> P1 -> P2 -> P3 -> INFO),
+        # then affected occurrence count desc, then rule code asc.
+        sev_rank = {"critical": 0, "warning": 1, "info": 2}
+        prio_rank = {"P0": 0, "P1": 1, "P2": 2, "P3": 3, "INFO": 4}
 
-        for cat in categories:
-            cat_issues = self.data.issues_by_category.get(cat, [])
-            if not cat_issues:
-                continue
+        def _finding_sort_key(item: tuple[str, list[object]]) -> tuple[int, int, int, str]:
+            code, iss_list = item
+            sev = str(getattr(iss_list[0], "severity", "info") or "info").lower().strip()
+            prio = self._classify_priority(code, sev)
+            unique_pages = {getattr(x, "page_id", None) for x in iss_list if getattr(x, "page_id", None) is not None}
+            cnt = len(unique_pages) or len(iss_list)
+            return (sev_rank.get(sev, 2), prio_rank.get(prio, 4), -cnt, code)
 
-            # Group by code within category
-            codes_in_cat: dict[str, list[object]] = {}
-            for iss in cat_issues:
-                codes_in_cat.setdefault(iss.code, []).append(iss)
+        sorted_findings = sorted(self.data.issues_by_code.items(), key=_finding_sort_key)
 
-            for code, iss_list in codes_in_cat.items():
-                first_iss = iss_list[0]
-                knowledge = get_issue_knowledge(code)
-                sev = getattr(first_iss, "severity", "warning")
+        for code, iss_list in sorted_findings:
+            first_iss = iss_list[0]
+            knowledge = get_issue_knowledge(code)
+            sev = getattr(first_iss, "severity", "warning")
 
-                section: list[object] = []
+            section: list[object] = []
 
-                # Heading with Code and Severity
-                heading_text = f"<b>{escape(knowledge['name'])}</b>  [<code>{escape(code)}</code>]"
-                section.append(Paragraph(heading_text, self.styles.h2))
-                section.append(create_badge(sev, language=self.language))
-                section.append(Spacer(1, 4))
+            # Heading with Code and Severity
+            heading_text = f"<b>{escape(knowledge['name'])}</b>  [<code>{escape(code)}</code>]"
+            section.append(Paragraph(heading_text, self.styles.h2))
+            section.append(create_badge(sev, language=self.language))
+            section.append(Spacer(1, 4))
 
-                # Technical Impact & Repair Guidance
-                impact_p = Paragraph(
-                    f"<b>Technical Impact:</b> {escape(knowledge['impact'])}", self.styles.body
+            # Technical Impact & Repair Guidance
+            impact_p = Paragraph(
+                f"<b>Technical Impact:</b> {escape(knowledge['impact'])}", self.styles.body
+            )
+            guidance_p = Paragraph(
+                f"<b>Repair Guidance:</b> {escape(knowledge['guidance'])}", self.styles.body
+            )
+            section.append(impact_p)
+            section.append(guidance_p)
+            steps = get_dev_steps(code)
+            if steps:
+                steps_html = f"<b>{escape(tr('dev_steps_heading', self.language))}</b><br/>" + "<br/>".join(
+                    escape(s) for s in steps
                 )
-                guidance_p = Paragraph(
-                    f"<b>Repair Guidance:</b> {escape(knowledge['guidance'])}", self.styles.body
-                )
-                section.append(impact_p)
-                section.append(guidance_p)
-                steps = get_dev_steps(code)
-                if steps:
-                    steps_html = f"<b>{escape(tr('dev_steps_heading', self.language))}</b><br/>" + "<br/>".join(
-                        escape(s) for s in steps
-                    )
-                    section.append(Paragraph(steps_html, self.styles.body_muted))
-                section.append(Spacer(1, 4))
+                section.append(Paragraph(steps_html, self.styles.body_muted))
+            section.append(Spacer(1, 4))
 
-                # Table of affected URLs with evidence
-                evidence_rows: list[list[object]] = [
-                    [
-                        Paragraph(f"<b>{escape(tr('th_url', self.language))}</b>", self.styles.table_header),
-                        Paragraph(f"<b>{escape(tr('th_measured', self.language))}</b>", self.styles.table_header),
-                        Paragraph(f"<b>{escape(tr('th_expected', self.language))}</b>", self.styles.table_header),
-                        Paragraph(f"<b>{escape(tr('th_context', self.language))}</b>", self.styles.table_header),
-                    ]
+            # Table of affected URLs with evidence
+            evidence_rows: list[list[object]] = [
+                [
+                    Paragraph(f"<b>{escape(tr('th_url', self.language))}</b>", self.styles.table_header),
+                    Paragraph(f"<b>{escape(tr('th_measured', self.language))}</b>", self.styles.table_header),
+                    Paragraph(f"<b>{escape(tr('th_expected', self.language))}</b>", self.styles.table_header),
+                    Paragraph(f"<b>{escape(tr('th_context', self.language))}</b>", self.styles.table_header),
                 ]
+            ]
 
-                # Aggregate repetitive site-wide INFO findings to keep the PDF readable
-                # while keeping total counts, sample URLs, and full export traceability.
-                if sev.lower() == "info" and len(iss_list) >= 10:
-                    unique_urls: list[str] = []
-                    seen_urls: set[str] = set()
-                    for iss in iss_list:
-                        u = getattr(iss, "details", {}).get("url") or ""
-                        if not u and getattr(iss, "page_id", None) is not None:
-                            p_rec = self.data.pages_by_id.get(iss.page_id)
-                            if p_rec:
-                                u = p_rec.url
-                        if u and u not in seen_urls:
-                            seen_urls.add(u)
-                            unique_urls.append(u)
-                    sample_urls = ", ".join(unique_urls[:5])
-                    summary_text = (
-                        f"<b>Site-wide informational finding:</b> Affects "
-                        f"<b>{len(iss_list)}</b> page(s)"
-                        + (f" ({len(unique_urls)} unique URL(s))" if unique_urls else "")
-                        + ". Full URL list is preserved in the audit database and "
-                        "CSV/TSV/JSON/HTML/XLSX exports."
-                    )
-                    if sample_urls:
-                        summary_text += f"<br/><b>Sample affected URLs:</b> {escape(sample_urls)}"
-                    section.append(Paragraph(summary_text, self.styles.body_muted))
-                    section.append(Spacer(1, 10))
-                    flowables.append(KeepTogether(section))
-                    continue
-
-                # Show up to 25 affected instances per issue to keep PDF bounded
-                for iss in iss_list[:25]:
-                    url_str = getattr(iss, "details", {}).get("url") or "-"
-                    if url_str == "-" and getattr(iss, "page_id", None) is not None:
+            # Aggregate repetitive site-wide INFO findings to keep the PDF readable
+            # while keeping total counts, sample URLs, and full export traceability.
+            if sev.lower() == "info" and len(iss_list) >= 10:
+                unique_urls: list[str] = []
+                seen_urls: set[str] = set()
+                for iss in iss_list:
+                    u = getattr(iss, "details", {}).get("url") or ""
+                    if not u and getattr(iss, "page_id", None) is not None:
                         p_rec = self.data.pages_by_id.get(iss.page_id)
                         if p_rec:
-                            url_str = p_rec.url
+                            u = p_rec.url
+                    if u and u not in seen_urls:
+                        seen_urls.add(u)
+                        unique_urls.append(u)
+                sample_urls = ", ".join(unique_urls[:5])
+                summary_text = (
+                    f"<b>Site-wide informational finding:</b> Affects "
+                    f"<b>{len(iss_list)}</b> page(s)"
+                    + (f" ({len(unique_urls)} unique URL(s))" if unique_urls else "")
+                    + ". Full URL list is preserved in the audit database and "
+                    "CSV/TSV/JSON/HTML/XLSX exports."
+                )
+                if sample_urls:
+                    summary_text += f"<br/><b>Sample affected URLs:</b> {escape(sample_urls)}"
+                section.append(Paragraph(summary_text, self.styles.body_muted))
+                section.append(Spacer(1, 10))
+                flowables.append(KeepTogether(section))
+                continue
 
-                    measured, expected, context = extract_evidence(getattr(iss, "details", {}))
-                    if expected == "-" and "expected" in knowledge:
-                        expected = knowledge["expected"]
-                    if measured == "-":
-                        if code == "h1_missing":
-                            measured = "0 H1 tags"
-                        elif code == "sitemap_missing_indexable_page":
-                            measured = "Not in sitemap"
-                        else:
-                            measured = "Not available"
+            # Show up to 25 affected instances per issue to keep PDF bounded
+            for iss in iss_list[:25]:
+                url_str = getattr(iss, "details", {}).get("url") or "-"
+                if url_str == "-" and getattr(iss, "page_id", None) is not None:
+                    p_rec = self.data.pages_by_id.get(iss.page_id)
+                    if p_rec:
+                        url_str = p_rec.url
 
-                    evidence_rows.append(
-                        [
-                            format_url_paragraph(url_str),
-                            Paragraph(escape(shape_bidi_text(measured)), self.styles.table_cell),
-                            Paragraph(escape(shape_bidi_text(expected)), self.styles.table_cell),
-                            Paragraph(
-                                escape(shape_bidi_text(context or getattr(iss, "message", "-"))),
-                                self.styles.table_cell,
-                            ),
-                        ]
-                    )
+                measured, expected, context = extract_evidence(getattr(iss, "details", {}))
+                if expected == "-" and "expected" in knowledge:
+                    expected = knowledge["expected"]
+                if measured == "-":
+                    if code == "h1_missing":
+                        measured = "0 H1 tags"
+                    elif code == "sitemap_missing_indexable_page":
+                        measured = "Not in sitemap"
+                    else:
+                        measured = "Not available"
 
-                if len(iss_list) > 25:
-                    uniq_n = len({self._canonical_key_for_issue(x) for x in iss_list})
-                    extra_msg = (
-                        f"<i>... +{len(iss_list) - 25} additional URL occurrence(s) "
-                        f"({uniq_n} unique canonical URL(s) total). Full list preserved in "
-                        f"the audit database and CSV/XLSX/JSON/HTML exports.</i>"
-                    )
-                    evidence_rows.append(
-                        [
-                            Paragraph(extra_msg, self.styles.table_cell_bold),
-                            Paragraph("-", self.styles.table_cell),
-                            Paragraph("-", self.styles.table_cell),
-                            Paragraph("-", self.styles.table_cell),
-                        ]
-                    )
-
-                ev_table = Table(
-                    evidence_rows, colWidths=[150.0, 82.0, 108.0, 200.0], repeatRows=1
-                )  # Sum = 540 pt
-                ev_table.setStyle(
-                    TableStyle(
-                        [
-                            ("BACKGROUND", (0, 0), (-1, 0), COLOR_PRIMARY_LIGHT),
-                            ("TEXTCOLOR", (0, 0), (-1, 0), COLOR_WHITE),
-                            ("GRID", (0, 0), (-1, -1), 0.5, COLOR_BORDER),
-                            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                            ("TOPPADDING", (0, 0), (-1, -1), 3),
-                            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-                            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [COLOR_WHITE, COLOR_BG_CARD]),
-                        ]
-                    )
+                is_url_measured = measured.startswith(("http://", "https://"))
+                is_url_expected = expected.startswith(("http://", "https://"))
+                evidence_rows.append(
+                    [
+                        format_url_paragraph(url_str),
+                        format_url_paragraph(measured) if is_url_measured else Paragraph(escape(shape_bidi_text(measured)), self.styles.table_cell),
+                        format_url_paragraph(expected) if is_url_expected else Paragraph(escape(shape_bidi_text(expected)), self.styles.table_cell),
+                        Paragraph(
+                            escape(shape_bidi_text(context or getattr(iss, "message", "-"))),
+                            self.styles.table_cell,
+                        ),
+                    ]
                 )
 
-                # Keep heading/badge/guidance together with the start of the table,
-                # but allow long tables to flow naturally across pages without giant gaps.
+            if len(iss_list) > 25:
+                uniq_n = len({self._canonical_key_for_issue(x) for x in iss_list})
+                extra_msg = (
+                    f"<i>... +{len(iss_list) - 25} additional URL occurrence(s) "
+                    f"({uniq_n} unique canonical URL(s) total). Full list preserved in "
+                    f"the audit database and CSV/XLSX/JSON/HTML exports.</i>"
+                )
+                evidence_rows.append(
+                    [
+                        Paragraph(extra_msg, self.styles.table_cell_bold),
+                        Paragraph("-", self.styles.table_cell),
+                        Paragraph("-", self.styles.table_cell),
+                        Paragraph("-", self.styles.table_cell),
+                    ]
+                )
+
+            ev_table = Table(
+                evidence_rows, colWidths=[150.0, 92.0, 108.0, 190.0], repeatRows=1
+            )  # Sum = 540 pt
+            ev_table.setStyle(
+                TableStyle(
+                    [
+                        ("BACKGROUND", (0, 0), (-1, 0), COLOR_PRIMARY_LIGHT),
+                        ("TEXTCOLOR", (0, 0), (-1, 0), COLOR_WHITE),
+                        ("GRID", (0, 0), (-1, -1), 0.5, COLOR_BORDER),
+                        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                        ("TOPPADDING", (0, 0), (-1, -1), 3),
+                        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+                        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [COLOR_WHITE, COLOR_BG_CARD]),
+                    ]
+                )
+            )
+
+            # Keep heading/badge/guidance together with short tables so headings
+            # are never orphaned at the bottom of a page, while allowing long tables
+            # to split cleanly across pages.
+            if len(evidence_rows) <= 16:
+                flowables.append(KeepTogether(section + [ev_table, Spacer(1, 10)]))
+            else:
                 flowables.append(KeepTogether(section))
                 flowables.append(ev_table)
                 flowables.append(Spacer(1, 10))
@@ -907,49 +905,91 @@ class DeveloperReportGenerator:
             self.styles.body_muted,
         )
 
+    def _is_js_rendering_enabled(self) -> bool:
+        render_art = next(
+            (a for a in self.data.site_artifacts if a.artifact_type == "rendering_info"),
+            None,
+        )
+        render_stats = render_art.parsed if render_art and isinstance(render_art.parsed, dict) else {}
+        cfg_map = getattr(self.data.audit_run, "config", None) or {}
+        return bool(
+            render_stats.get("enabled")
+            or (isinstance(cfg_map, dict) and cfg_map.get("render_js"))
+        )
+
     def _build_category_scorecard_table(self) -> Table:
         from engine.reports.data_loader import score_to_grade
 
+        js_on = self._is_js_rendering_enabled()
+        cwv_note = (
+            "Not measured (Lighthouse/CrUX not run; DOM collected via local headless browser)"
+            if js_on
+            else "Not measured (Lighthouse/CrUX not run; static HTTP HTML only)"
+        )
+        entries: list[tuple[str, str, str]] = []
+        for mod_name, sc in sorted(self.data.module_scores.items()):
+            entries.append((mod_name, f"{sc:.1f}%", score_to_grade(sc)))
+        entries.append(("Core Web Vitals (CrUX / Lighthouse)", "N/A", "—"))
+        entries.append(("Computed WCAG Color Contrast", "N/A", "—"))
+
         rows = [
             [
-                Paragraph("<b>Category / Module</b>", self.styles.table_header),
+                Paragraph("<b>Module</b>", self.styles.table_header),
                 Paragraph("<b>Score</b>", self.styles.table_header),
                 Paragraph("<b>Grade</b>", self.styles.table_header),
-                Paragraph("<b>Measurement Status</b>", self.styles.table_header),
+                Paragraph("<b>Module</b>", self.styles.table_header),
+                Paragraph("<b>Score</b>", self.styles.table_header),
+                Paragraph("<b>Grade</b>", self.styles.table_header),
             ]
         ]
-        for mod_name, sc in sorted(self.data.module_scores.items()):
-            note = (
-                "Optional informational only (no score penalty)"
-                if mod_name == "AI Search / GEO"
-                else "Measured from local crawl evidence"
-            )
+        for i in range(0, len(entries), 2):
+            l_name, l_sc, l_gr = entries[i]
+            if i + 1 < len(entries):
+                r_name, r_sc, r_gr = entries[i + 1]
+            else:
+                r_name, r_sc, r_gr = "", "", ""
             rows.append(
                 [
-                    Paragraph(f"<b>{escape(mod_name)}</b>", self.styles.table_cell),
-                    Paragraph(f"{sc:.1f}%", self.styles.table_cell),
-                    Paragraph(f"<b>{score_to_grade(sc)}</b>", self.styles.table_cell),
-                    Paragraph(note, self.styles.table_cell),
+                    Paragraph(f"<b>{escape(l_name)}</b>", self.styles.table_cell),
+                    Paragraph(escape(l_sc), self.styles.table_cell),
+                    Paragraph(f"<b>{escape(l_gr)}</b>", self.styles.table_cell),
+                    Paragraph(f"<b>{escape(r_name)}</b>" if r_name else "", self.styles.table_cell),
+                    Paragraph(escape(r_sc), self.styles.table_cell),
+                    Paragraph(f"<b>{escape(r_gr)}</b>" if r_gr else "", self.styles.table_cell),
                 ]
             )
         rows.append(
             [
-                Paragraph("<b>Core Web Vitals (Field CrUX / Lighthouse)</b>", self.styles.table_cell),
-                Paragraph("N/A", self.styles.table_cell),
-                Paragraph("—", self.styles.table_cell),
-                Paragraph("Not measured (no paid/cloud PSI API; static HTTP metrics used)", self.styles.table_cell),
+                Paragraph(
+                    f"<i><b>Measurement notes:</b> AI Search / GEO is optional informational only (no penalty). "
+                    f"Core Web Vitals: {escape(cwv_note)}. Color contrast requires computed layout paint styles.</i>",
+                    self.styles.body_muted,
+                ),
+                "",
+                "",
+                "",
+                "",
+                "",
             ]
         )
-        rows.append(
-            [
-                Paragraph("<b>Computed-Style WCAG Color Contrast</b>", self.styles.table_cell),
-                Paragraph("N/A", self.styles.table_cell),
-                Paragraph("—", self.styles.table_cell),
-                Paragraph("Not measured (requires full browser layout paint styles)", self.styles.table_cell),
-            ]
+        t = Table(rows, colWidths=[185.0, 45.0, 40.0, 185.0, 45.0, 40.0], repeatRows=1)
+        t.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), COLOR_PRIMARY_LIGHT),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), COLOR_WHITE),
+                    ("GRID", (0, 0), (-1, -1), 0.5, COLOR_BORDER),
+                    ("ALIGN", (1, 0), (2, -2), "CENTER"),
+                    ("ALIGN", (4, 0), (5, -2), "CENTER"),
+                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 2.5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
+                    ("ROWBACKGROUNDS", (0, 1), (-1, -2), [COLOR_WHITE, COLOR_BG_CARD]),
+                    ("SPAN", (0, -1), (-1, -1)),
+                    ("BACKGROUND", (0, -1), (-1, -1), COLOR_BG_CARD),
+                ]
+            )
         )
-        t = Table(rows, colWidths=[195.0, 55.0, 45.0, 245.0], repeatRows=1)
-        t.setStyle(self._default_table_style())
         return t
 
     def _build_developer_action_plan_table(self) -> object:
@@ -1028,8 +1068,15 @@ class DeveloperReportGenerator:
             reverse=True,
         )
         if heavy_imgs:
+            heavy_page_issues = len(self.data.issues_by_code.get("image_heavy_file", []))
             out.append(Spacer(1, 6))
-            out.append(Paragraph(f"<b>Heavy Image Assets (&gt; 100 KB, {len(heavy_imgs)} total):</b>", self.styles.body_muted))
+            out.append(
+                Paragraph(
+                    f"<b>Unique Heavy Image Assets (&gt; 100 KB): {len(heavy_imgs)} probed asset(s)</b> "
+                    f"<i>(Section 3 flags {heavy_page_issues} affected page(s), worst image per page)</i>:",
+                    self.styles.body_muted,
+                )
+            )
             h_rows = [[
                 Paragraph("<b>Size (KB)</b>", self.styles.table_header),
                 Paragraph("<b>Dims</b>", self.styles.table_header),

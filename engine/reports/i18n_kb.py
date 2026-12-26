@@ -627,7 +627,7 @@ DEV_STEP_BY_STEP: Final[dict[str, list[str]]] = {
     "title_too_short": [
         "1. Open the route generating the short <title> (measured length shown in the table).",
         "2. Expand it to 35–58 characters by adding the core service/topic and brand name.",
-        "3. Example: 'About' → 'About HOSPIDAR — Healthcare Services in Morocco'.",
+        "3. Example: 'About' → 'About <Brand> — Core Services & Location'.",
         "4. Deploy and re-run the audit.",
     ],
     "title_too_long": [
@@ -669,8 +669,8 @@ DEV_STEP_BY_STEP: Final[dict[str, list[str]]] = {
         "3. Deploy and re-run the audit.",
     ],
     "aria_reference_missing_id": [
-        "1. Open the affected URL and search the DOM/source for the exact missing ARIA attribute & ID printed in Context (e.g. `aria-controls=\"nurse-services-view\"`).",
-        "2. Either add `id=\"nurse-services-view\"` to the controlled target element or remove/update the stale `aria-*` attribute.",
+        "1. Open the affected URL and search the DOM/source for the exact missing ARIA attribute and target ID listed in the Context column (e.g. `aria-controls=\"<target-id>\"`).",
+        "2. Either add the matching `id=\"<target-id>\"` to the controlled target element or remove/update the stale `aria-*` attribute.",
         "3. Test keyboard/screen-reader focus and re-run the audit.",
     ],
 }
