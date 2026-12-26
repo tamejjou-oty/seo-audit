@@ -57,6 +57,7 @@ pub fn run() {
       engine_bridge::optimize_page_content,
       engine_bridge::check_ollama_status,
       engine_bridge::extract_page_keywords,
+      engine_bridge::v2_engine_action,
       engine_bridge::delete_project,
       engine_bridge::delete_audit_run,
     ])

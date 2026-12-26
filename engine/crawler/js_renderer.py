@@ -153,15 +153,20 @@ def render_url_locally(
                 from playwright.sync_api import sync_playwright  # type: ignore[import-not-found]
 
                 with sync_playwright() as p:
-                    browser = p.chromium.launch(
-                        headless=True,
-                        args=[
+                    launch_kwargs: dict[str, object] = {
+                        "headless": True,
+                        "args": [
                             "--disable-gpu",
                             "--disable-dev-shm-usage",
                             "--disable-extensions",
                             "--js-flags=--max-old-space-size=512",
                         ],
-                    )
+                    }
+                    # Reuse already-installed local Chrome/Edge if Playwright's bundled Chromium isn't downloaded
+                    if caps.browser_binary:
+                        launch_kwargs["executable_path"] = caps.browser_binary
+
+                    browser = p.chromium.launch(**launch_kwargs)
                     try:
                         context = browser.new_context()
                         page = context.new_page()
@@ -177,7 +182,9 @@ def render_url_locally(
                                 pass
 
                         page.route("**/*", _block_heavy_assets)
-                        page.goto(url, wait_until="networkidle", timeout=int(timeout_seconds * 1000))
+                        # Use domcontentloaded + short settle instead of networkidle so SPA analytics/SSE never hang
+                        page.goto(url, wait_until="domcontentloaded", timeout=int(timeout_seconds * 1000))
+                        page.wait_for_timeout(1500)
                         rendered_html = page.content()
                         context.close()
                     finally:
@@ -273,3 +280,110 @@ def render_url_locally(
                 backend=caps.backend_name,
                 error=str(exc),
             )
+
+
+def execute_custom_js(
+    url: str,
+    script: str,
+    *,
+    timeout_seconds: float = 20.0,
+) -> dict[str, object]:
+    """Execute a custom JavaScript snippet against a rendered page using Playwright.
+
+    Returns a structured dict with ``ok``, ``url``, ``result``, and ``error``.
+    Gracefully reports unavailability if Playwright is not installed.
+    """
+    if not script or not script.strip():
+        return {"ok": False, "url": url, "result": None, "error": "JavaScript snippet is empty."}
+    caps = detect_renderer_capabilities()
+    if not caps.playwright_available:
+        return {
+            "ok": False,
+            "url": url,
+            "result": None,
+            "error": "Custom JavaScript execution requires Playwright (install with: pip install playwright && playwright install chromium).",
+        }
+    with _RENDER_SEMAPHORE:
+        try:
+            from playwright.sync_api import sync_playwright  # type: ignore[import-not-found]
+
+            with sync_playwright() as p:
+                launch_kwargs: dict[str, object] = {"headless": True}
+                if caps.browser_binary:
+                    launch_kwargs["executable_path"] = caps.browser_binary
+                browser = p.chromium.launch(**launch_kwargs)
+                try:
+                    page = browser.new_page()
+                    page.goto(url, wait_until="domcontentloaded", timeout=int(timeout_seconds * 1000))
+                    page.wait_for_timeout(1200)
+                    value = page.evaluate(script)
+                    return {"ok": True, "url": url, "result": value, "error": None}
+                finally:
+                    browser.close()
+        except Exception as exc:
+            return {"ok": False, "url": url, "result": None, "error": str(exc)}
+
+
+class PersistentBrowserSession:
+    """Reusable Playwright Chromium session to avoid relaunching Chrome per URL."""
+
+    def __init__(self, *, timeout_seconds: float = 20.0, settle_ms: int = 1200) -> None:
+        self.timeout_seconds = timeout_seconds
+        self.settle_ms = settle_ms
+        self._pw = None
+        self._browser = None
+        self.caps = detect_renderer_capabilities()
+
+    def start(self) -> None:
+        if not self.caps.playwright_available:
+            raise RuntimeError("Playwright is not installed.")
+        from playwright.sync_api import sync_playwright  # type: ignore[import-not-found]
+
+        self._pw = sync_playwright().start()
+        kwargs: dict[str, object] = {
+            "headless": True,
+            "args": ["--disable-gpu", "--disable-dev-shm-usage", "--disable-extensions"],
+        }
+        if self.caps.browser_binary:
+            kwargs["executable_path"] = self.caps.browser_binary
+        self._browser = self._pw.chromium.launch(**kwargs)
+
+    def render(self, url: str) -> RenderedPageResult:
+        if self._browser is None:
+            self.start()
+        context = self._browser.new_context()
+        try:
+            page = context.new_page()
+            page.goto(url, wait_until="domcontentloaded", timeout=int(self.timeout_seconds * 1000))
+            page.wait_for_timeout(self.settle_ms)
+            return RenderedPageResult(url=url, success=True, backend="playwright_persistent", html=page.content())
+        except Exception as exc:
+            return RenderedPageResult(url=url, success=False, backend="playwright_persistent", error=str(exc))
+        finally:
+            try:
+                context.close()
+            except Exception:
+                pass
+
+    def close(self) -> None:
+        try:
+            if self._browser is not None:
+                self._browser.close()
+        except Exception:
+            pass
+        try:
+            if self._pw is not None:
+                self._pw.stop()
+        except Exception:
+            pass
+        self._browser = None
+        self._pw = None
+
+    def __enter__(self) -> "PersistentBrowserSession":
+        self.start()
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.close()
+
+

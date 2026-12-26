@@ -113,6 +113,11 @@ class CrawlConfig:
     max_image_checks: int = 1000
     target_country: str | None = None
     target_language: str | None = None
+    auth_username: str | None = None
+    auth_password: str | None = None
+    custom_headers: dict[str, str] = field(default_factory=dict)
+    cookies: str | None = None
+    list_mode_urls: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         """Validate configuration parameters."""
@@ -268,11 +273,27 @@ class Crawler:
         if http_client is not None:
             self.http_client = http_client
         else:
+            default_headers: dict[str, str] = {}
+            if config.custom_headers:
+                default_headers.update(
+                    {str(k): str(v) for k, v in config.custom_headers.items() if str(k).strip()}
+                )
+            if config.cookies and str(config.cookies).strip():
+                default_headers["Cookie"] = str(config.cookies).strip()
+            if config.auth_username:
+                import base64
+
+                token = base64.b64encode(
+                    f"{config.auth_username}:{config.auth_password or ''}".encode("utf-8")
+                ).decode("ascii")
+                default_headers["Authorization"] = f"Basic {token}"
+
             self.http_client = HttpClient(
                 user_agent=config.user_agent,
                 timeout=config.timeout,
                 max_redirects=config.max_redirects,
                 verify_ssl=config.verify_ssl,
+                default_headers=default_headers or None,
             )
 
         # Robot User-Agent product token for urllib.robotparser
@@ -293,6 +314,8 @@ class Crawler:
         self._robots_fetching: dict[str, threading.Event] = {}
         self._site_artifacts_lock = threading.Lock()
         self._site_artifacts: list[dict[str, Any]] = []
+        self._seed_snapshot_lock = threading.Lock()
+        self._seed_snapshot: dict[str, Any] | None = None
         # Optional local JS rendering counters
         self._js_render_lock = threading.Lock()
         self._js_rendered_count: int = 0
@@ -800,6 +823,13 @@ class Crawler:
                     if isinstance(html_source, (bytes, bytearray))
                     else str(html_source)
                 )
+                with self._seed_snapshot_lock:
+                    if self._seed_snapshot is None or url == self._canonical_seed_url or resp.final_url == self._canonical_seed_url:
+                        self._seed_snapshot = {
+                            "url": resp.final_url or url,
+                            "html": raw_text,
+                            "headers": dict(resp.headers or {}),
+                        }
                 a11y_res = scan_html_accessibility(raw_text)
                 if a11y_res:
                     with self._a11y_lock:
@@ -1302,6 +1332,7 @@ class Crawler:
         if (
             getattr(self.config, "render_js", False)
             or self._a11y_by_url
+            or self._seed_snapshot
             or broken_images
             or image_check_errors
             or unique_images
@@ -1313,23 +1344,48 @@ class Crawler:
             # Collect site-level DNS/SPF/SSL/404/CDN/security/resource diagnostics
             # embedded inside rendering_info.parsed["site_diagnostics"] so ZERO DB migration is needed.
             site_diagnostics_payload: dict[str, Any] = {}
-            if self.config.fetch_site_artifacts and status == CrawlStatus.COMPLETED and crawled_pages:
+            if self.config.fetch_site_artifacts and status == CrawlStatus.COMPLETED and (crawled_pages or self._seed_snapshot):
                 try:
                     from engine.crawler.site_diagnostics import collect_site_diagnostics
 
-                    seed_page_obj = next(
-                        (p for p in crawled_pages if p.url == norm_seed or p.final_url == norm_seed),
-                        crawled_pages[0],
-                    )
-                    seed_html_str = getattr(seed_page_obj, "raw_html", "") or ""
+                    if crawled_pages:
+                        seed_page_obj = next(
+                            (p for p in crawled_pages if p.url == norm_seed or p.final_url == norm_seed),
+                            crawled_pages[0],
+                        )
+                        seed_url_str = seed_page_obj.final_url or seed_page_obj.url or norm_seed
+                        seed_html_str = getattr(seed_page_obj, "raw_html", "") or ""
+                        seed_hdrs = getattr(seed_page_obj, "headers", None) or {}
+                    else:
+                        snap = self._seed_snapshot or {}
+                        seed_url_str = str(snap.get("url") or norm_seed)
+                        seed_html_str = str(snap.get("html") or "")
+                        seed_hdrs = dict(snap.get("headers") or {})
+
                     if isinstance(seed_html_str, (bytes, bytearray)):
                         seed_html_str = seed_html_str.decode("utf-8", errors="replace")
                     site_diagnostics_payload = collect_site_diagnostics(
-                        seed_url=seed_page_obj.final_url or seed_page_obj.url or norm_seed,
+                        seed_url=seed_url_str,
                         seed_html=seed_html_str,
-                        seed_headers=getattr(seed_page_obj, "headers", None) or {},
+                        seed_headers=seed_hdrs,
                         http_client=self.http_client,
                     )
+                    from engine.crawler.link_location import classify_links_in_html
+                    from engine.crawler.sitebulb_parity import (
+                        analyze_cookies_and_consent,
+                        analyze_performance_diagnostics,
+                        analyze_security_depth,
+                        detect_tech_stack,
+                    )
+
+                    site_diagnostics_payload["sitebulb_parity"] = {
+                        "url": seed_url_str,
+                        "link_locations": classify_links_in_html(seed_html_str)["by_location"],
+                        "security_depth": analyze_security_depth(seed_url_str, seed_html_str, seed_hdrs),
+                        "tech_stack": detect_tech_stack(seed_html_str, seed_hdrs),
+                        "cookies": analyze_cookies_and_consent(seed_html_str, seed_hdrs),
+                        "performance": analyze_performance_diagnostics(seed_html_str, seed_hdrs),
+                    }
                 except Exception as diag_exc:
                     logger.warning("Site diagnostics collection skipped for %s: %s", norm_seed, diag_exc)
 

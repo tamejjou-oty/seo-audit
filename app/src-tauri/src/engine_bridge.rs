@@ -1751,6 +1751,49 @@ pub async fn extract_page_keywords(
     state.send_command_async("extract_page_keywords", payload, Duration::from_secs(30)).await
 }
 
+const ALLOWED_V2_ACTIONS: &[&str] = &[
+    "generate_xml_sitemap",
+    "detect_near_duplicates",
+    "compute_segmentation",
+    "analyze_semantic_clusters",
+    "audit_spelling",
+    "export_looker_dataset",
+    "run_custom_extraction",
+    "execute_custom_js",
+    "list_schedules",
+    "add_schedule",
+    "remove_schedule",
+    "toggle_schedule",
+    "get_integrations_settings",
+    "save_integrations_settings",
+    "disconnect_google",
+    "ai_provider_status",
+    "ai_generate",
+    "google_status",
+    "google_pagespeed",
+    "google_gsc_query",
+    "google_ga4_query",
+    "send_notification_test",
+    "get_sitebulb_parity_diagnostics",
+];
+
+#[tauri::command]
+pub async fn v2_engine_action(
+    state: tauri::State<'_, Arc<EngineSupervisor>>,
+    action: String,
+    payload: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    let Some(&static_action) = ALLOWED_V2_ACTIONS.iter().find(|&&a| a == action.trim()) else {
+        return Err(format!("UNKNOWN_ACTION: Unsupported v2 action '{}'", action.trim()));
+    };
+    let map = match payload {
+        Some(serde_json::Value::Object(m)) => m,
+        Some(_) => return Err("INVALID_COMMAND: payload must be a JSON object".to_string()),
+        None => serde_json::Map::new(),
+    };
+    state.send_command_async(static_action, map, Duration::from_secs(60)).await
+}
+
 pub fn build_delete_audit_run_payload(audit_run_id: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let trimmed = audit_run_id.trim();
     if trimmed.is_empty() {

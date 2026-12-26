@@ -36,6 +36,11 @@ export interface CrawlConfig {
   max_js_renders?: number;
   target_country?: string | null;
   target_language?: string | null;
+  auth_username?: string | null;
+  auth_password?: string | null;
+  cookies?: string | null;
+  custom_headers?: Record<string, string>;
+  list_mode_urls?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -1784,3 +1789,194 @@ export async function extractPageKeywords(
   });
   return unwrapAckData<Record<string, unknown>>(res);
 }
+
+// ---------------------------------------------------------------------------
+// v2 Pro Suite API Helpers
+// ---------------------------------------------------------------------------
+
+export async function callV2Action<T = Record<string, unknown>>(
+  action: string,
+  payload?: Record<string, unknown>
+): Promise<T> {
+  const res = await invoke<unknown>('v2_engine_action', {
+    action,
+    payload: payload ?? {},
+  });
+  return unwrapAckData<T>(res);
+}
+
+export const generateXmlSitemapV2 = (auditRunId: string, onlyIndexable = true) =>
+  callV2Action<{
+    audit_run_id: string;
+    files: string[];
+    primary_file: string;
+    url_count: number;
+    skipped_count: number;
+    is_index: boolean;
+  }>('generate_xml_sitemap', { audit_run_id: auditRunId, only_indexable: onlyIndexable });
+
+export const detectNearDuplicatesV2 = (auditRunId: string, minSimilarity = 85) =>
+  callV2Action<{
+    pages_analyzed: number;
+    pair_count: number;
+    cluster_count: number;
+    pairs: Array<{
+      url_a: string;
+      url_b: string;
+      similarity_percent: number;
+      hamming_distance: number;
+      is_exact: boolean;
+    }>;
+    clusters: Array<{ cluster_id: number; urls: string[]; size: number }>;
+  }>('detect_near_duplicates', { audit_run_id: auditRunId, min_similarity: minSimilarity });
+
+export const computeSegmentationV2 = (
+  auditRunId: string,
+  segments?: Array<{ name: string; pattern: string; match_type: string }>
+) =>
+  callV2Action<{
+    total_pages: number;
+    segment_count: number;
+    auto_detected: boolean;
+    segments: Array<{
+      name: string;
+      pattern: string;
+      color: string;
+      page_count: number;
+      share_percent: number;
+      status_200: number;
+      errors_4xx: number;
+      critical_issues: number;
+      warning_issues: number;
+      health_score: number;
+    }>;
+  }>('compute_segmentation', { audit_run_id: auditRunId, segments });
+
+export const analyzeSemanticClustersV2 = (auditRunId: string, minSimilarity = 0.35) =>
+  callV2Action<{
+    pages_analyzed: number;
+    pair_count: number;
+    cluster_count: number;
+    similar_pairs: Array<{
+      url_a: string;
+      url_b: string;
+      similarity: number;
+      shared_terms: string[];
+    }>;
+    clusters: Array<{
+      cluster_id: number;
+      topic_label: string;
+      size: number;
+      top_terms: string[];
+      urls: string[];
+    }>;
+  }>('analyze_semantic_clusters', { audit_run_id: auditRunId, min_similarity: minSimilarity });
+
+export const auditSpellingV2 = (auditRunId: string, languagetoolEndpoint?: string) =>
+  callV2Action<{
+    engine: string;
+    pages_checked: number;
+    pages_with_issues: number;
+    total_issues: number;
+    languagetool_error?: string | null;
+    findings: Array<{
+      url: string;
+      title: string;
+      issue_count: number;
+      issues: Array<{ type: string; message: string; match: string; suggestion: string }>;
+    }>;
+  }>('audit_spelling', {
+    audit_run_id: auditRunId,
+    languagetool_endpoint: languagetoolEndpoint || undefined,
+  });
+
+export const exportLookerDatasetV2 = (auditRunId: string, format: 'csv' | 'json' = 'csv') =>
+  callV2Action<{ file_path: string; row_count: number; format: string }>(
+    'export_looker_dataset',
+    { audit_run_id: auditRunId, format }
+  );
+
+export const listSchedulesV2 = () =>
+  callV2Action<{
+    schedules: Array<{
+      id: string;
+      name: string;
+      url: string;
+      frequency: string;
+      enabled: boolean;
+      next_run_at: string;
+      last_status: string;
+    }>;
+  }>('list_schedules');
+
+export const addScheduleV2 = (payload: {
+  url: string;
+  frequency: string;
+  name?: string;
+  max_pages?: number;
+  render_js?: boolean;
+  notify_email?: string;
+  webhook_url?: string;
+}) => callV2Action('add_schedule', payload);
+
+export const removeScheduleV2 = (scheduleId: string) =>
+  callV2Action('remove_schedule', { schedule_id: scheduleId });
+
+export const getIntegrationsSettingsV2 = () =>
+  callV2Action<Record<string, unknown>>('get_integrations_settings');
+
+export const saveIntegrationsSettingsV2 = (settings: Record<string, unknown>) =>
+  callV2Action<Record<string, unknown>>('save_integrations_settings', { settings });
+
+export const disconnectGoogleV2 = () =>
+  callV2Action<Record<string, unknown>>('disconnect_google');
+
+export const getGoogleStatusV2 = () =>
+  callV2Action<{
+    connected: boolean;
+    connected_email: string | null;
+    ga4: { ready: boolean; property_id: string | null; status: string };
+    gsc: { ready: boolean; site_url: string | null; status: string };
+    pagespeed: { ready: boolean; api_key_configured: boolean; status: string };
+  }>('google_status');
+
+export const runPageSpeedV2 = (url: string, strategy: 'mobile' | 'desktop' = 'mobile') =>
+  callV2Action<Record<string, unknown>>('google_pagespeed', { url, strategy });
+
+export const getAiProviderStatusV2 = () =>
+  callV2Action<{
+    active_provider: string;
+    providers: Record<
+      string,
+      { name: string; configured: boolean; available: boolean; model: string }
+    >;
+  }>('ai_provider_status');
+
+export const runAiGenerateV2 = (prompt: string, provider?: string) =>
+  callV2Action<{ ok: boolean; provider: string; model?: string; text?: string; error?: string }>(
+    'ai_generate',
+    { prompt, provider }
+  );
+
+export const runCustomExtractionV2 = (
+  pages: Array<{ url: string; html: string }>,
+  rules: Array<{ name: string; extractor_type: string; expression: string; extract_mode?: string }>
+) => callV2Action<Record<string, unknown>>('run_custom_extraction', { pages, rules });
+
+export const executeCustomJsV2 = (url: string, script: string) =>
+  callV2Action<{ ok: boolean; url: string; result: unknown; error: string | null }>(
+    'execute_custom_js',
+    { url, script }
+  );
+
+export const sendNotificationTestV2 = (channel: 'email' | 'webhook') =>
+  callV2Action<{ ok: boolean; error?: string; status_code?: number }>(
+    'send_notification_test',
+    { channel }
+  );
+
+export const getSitebulbParityV2 = (auditRunId: string) =>
+  callV2Action<{ available: boolean; parity: Record<string, unknown> | null }>(
+    'get_sitebulb_parity_diagnostics',
+    { audit_run_id: auditRunId }
+  );

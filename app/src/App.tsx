@@ -6,6 +6,7 @@ import seoTopAuditIcon from './assets/seo-top-audit-icon.png'
 import { SiteAuditWorkspace } from './components/SiteAudit/SiteAuditWorkspace.tsx'
 import { CompareWorkspace } from './components/Compare/CompareWorkspace.tsx'
 import { IntelligenceWorkspace } from './components/Intelligence/IntelligenceWorkspace.tsx'
+import { ProSuiteWorkspace } from './components/ProSuite/ProSuiteWorkspace.tsx'
 import './App.css'
 
 function App() {
@@ -461,6 +462,7 @@ function App() {
     { name: 'Site Audit', icon: '⌕' },
     { name: 'Compare', icon: '⇄' },
     { name: 'Intelligence', icon: '✦' },
+    { name: 'Pro Suite v2', icon: '⚡' },
     { name: 'Projects', icon: '▤' },
     { name: 'Reports', icon: '▧' },
   ]
@@ -2003,7 +2005,11 @@ function App() {
             <IntelligenceWorkspace auditRuns={auditRuns} />
           )}
 
-          {activePage !== 'Overview' && activePage !== 'Projects' && activePage !== 'Reports' && activePage !== 'Site Audit' && activePage !== 'Compare' && activePage !== 'Intelligence' && (
+          {activePage === 'Pro Suite v2' && (
+            <ProSuiteWorkspace auditRuns={auditRuns} />
+          )}
+
+          {activePage !== 'Overview' && activePage !== 'Projects' && activePage !== 'Reports' && activePage !== 'Site Audit' && activePage !== 'Compare' && activePage !== 'Intelligence' && activePage !== 'Pro Suite v2' && (
             <section className="panel placeholder-panel">
               <div className="empty-icon">
                 {activePage === 'Site Audit' ? '⌕' : '▧'}

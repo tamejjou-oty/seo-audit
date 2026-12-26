@@ -1428,6 +1428,19 @@ class DesktopBridge:
                     if raw_config.get("target_language")
                     else None
                 ),
+                auth_username=str(raw_config.get("auth_username")).strip() if raw_config.get("auth_username") else None,
+                auth_password=str(raw_config.get("auth_password")) if raw_config.get("auth_password") else None,
+                cookies=str(raw_config.get("cookies")).strip() if raw_config.get("cookies") else None,
+                custom_headers=(
+                    dict(raw_config.get("custom_headers"))
+                    if isinstance(raw_config.get("custom_headers"), dict)
+                    else {}
+                ),
+                list_mode_urls=(
+                    list(raw_config.get("list_mode_urls"))
+                    if isinstance(raw_config.get("list_mode_urls"), list)
+                    else []
+                ),
             )
         except Exception as cfg_err:
             self._clear_preflight_state(cancellation_token, request_id)
@@ -2460,6 +2473,322 @@ class DesktopBridge:
             self.emit_ack(request_id, "extract_page_keywords", "ok", audit_run_id=audit_run_id, data=res)
         except Exception as exc:
             self.emit_error(request_id, "INTELLIGENCE_ERROR", f"Page keyword extraction failed: {exc}")
+
+    # -------------------------------------------------------------------------
+    # v2 Pro Suite Handlers
+    # -------------------------------------------------------------------------
+
+    def _handle_generate_xml_sitemap(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        audit_run_id = str(cmd.get("audit_run_id") or "").strip()
+        if not audit_run_id:
+            self.emit_error(request_id, "MISSING_FIELD", "Missing 'audit_run_id'.")
+            return
+        try:
+            from engine.export.sitemap_generator import generate_xml_sitemap
+
+            res = generate_xml_sitemap(
+                self.db,
+                audit_run_id,
+                output_dir=cmd.get("output_dir"),
+                only_indexable=bool(cmd.get("only_indexable", True)),
+                only_canonical=bool(cmd.get("only_canonical", True)),
+                include_lastmod=bool(cmd.get("include_lastmod", True)),
+                include_priority=bool(cmd.get("include_priority", True)),
+                changefreq=cmd.get("changefreq", "weekly"),
+            )
+            self.emit_ack(request_id, "generate_xml_sitemap", "ok", audit_run_id=audit_run_id, data=res.to_dict())
+        except Exception as exc:
+            self.emit_error(request_id, "SITEMAP_ERROR", f"XML sitemap generation failed: {exc}")
+
+    def _handle_detect_near_duplicates(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        audit_run_id = str(cmd.get("audit_run_id") or "").strip()
+        if not audit_run_id:
+            self.emit_error(request_id, "MISSING_FIELD", "Missing 'audit_run_id'.")
+            return
+        try:
+            from engine.intelligence.near_duplicate import detect_near_duplicates_for_audit
+
+            res = detect_near_duplicates_for_audit(
+                self.db,
+                audit_run_id,
+                min_similarity=float(cmd.get("min_similarity", 85.0)),
+            )
+            self.emit_ack(request_id, "detect_near_duplicates", "ok", audit_run_id=audit_run_id, data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "NEAR_DUP_ERROR", f"Near duplicate detection failed: {exc}")
+
+    def _handle_compute_segmentation(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        audit_run_id = str(cmd.get("audit_run_id") or "").strip()
+        if not audit_run_id:
+            self.emit_error(request_id, "MISSING_FIELD", "Missing 'audit_run_id'.")
+            return
+        try:
+            from engine.intelligence.segmentation import compute_segmentation_report
+
+            res = compute_segmentation_report(
+                self.db,
+                audit_run_id,
+                segments=cmd.get("segments"),
+            )
+            self.emit_ack(request_id, "compute_segmentation", "ok", audit_run_id=audit_run_id, data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "SEGMENT_ERROR", f"Segmentation failed: {exc}")
+
+    def _handle_analyze_semantic_clusters(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        audit_run_id = str(cmd.get("audit_run_id") or "").strip()
+        if not audit_run_id:
+            self.emit_error(request_id, "MISSING_FIELD", "Missing 'audit_run_id'.")
+            return
+        try:
+            from engine.intelligence.semantic_clustering import analyze_semantic_clustering_for_audit
+
+            res = analyze_semantic_clustering_for_audit(
+                self.db,
+                audit_run_id,
+                min_similarity=float(cmd.get("min_similarity", 0.35)),
+            )
+            self.emit_ack(request_id, "analyze_semantic_clusters", "ok", audit_run_id=audit_run_id, data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "SEMANTIC_ERROR", f"Semantic clustering failed: {exc}")
+
+    def _handle_audit_spelling(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        audit_run_id = str(cmd.get("audit_run_id") or "").strip()
+        if not audit_run_id:
+            self.emit_error(request_id, "MISSING_FIELD", "Missing 'audit_run_id'.")
+            return
+        try:
+            from engine.intelligence.spelling_grammar import audit_spelling_for_run
+
+            res = audit_spelling_for_run(
+                self.db,
+                audit_run_id,
+                languagetool_endpoint=cmd.get("languagetool_endpoint"),
+                language=str(cmd.get("language") or "auto"),
+            )
+            self.emit_ack(request_id, "audit_spelling", "ok", audit_run_id=audit_run_id, data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "SPELLING_ERROR", f"Spelling audit failed: {exc}")
+
+    def _handle_export_looker_dataset(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        audit_run_id = str(cmd.get("audit_run_id") or "").strip()
+        if not audit_run_id:
+            self.emit_error(request_id, "MISSING_FIELD", "Missing 'audit_run_id'.")
+            return
+        try:
+            from engine.export.looker_export import export_looker_dataset
+
+            res = export_looker_dataset(
+                self.db,
+                audit_run_id,
+                fmt=str(cmd.get("format") or "csv"),
+                output_dir=cmd.get("output_dir"),
+            )
+            self.emit_ack(request_id, "export_looker_dataset", "ok", audit_run_id=audit_run_id, data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "LOOKER_EXPORT_ERROR", f"Looker export failed: {exc}")
+
+    def _handle_run_custom_extraction(self, request_id: str, cmd: dict[str, Any]) -> None:
+        try:
+            from engine.crawler.custom_extraction import extract_from_pages
+
+            pages = cmd.get("pages") or []
+            rules = cmd.get("rules") or []
+            res = extract_from_pages(pages, rules)
+            self.emit_ack(request_id, "run_custom_extraction", "ok", data=res)
+        except Exception as exc:
+            self.emit_error(request_id, "EXTRACTION_ERROR", f"Custom extraction failed: {exc}")
+
+    def _handle_execute_custom_js(self, request_id: str, cmd: dict[str, Any]) -> None:
+        url = str(cmd.get("url") or "").strip()
+        script = str(cmd.get("script") or "")
+        if not url:
+            self.emit_error(request_id, "MISSING_FIELD", "Missing 'url'.")
+            return
+        from engine.crawler.js_renderer import execute_custom_js
+
+        res = execute_custom_js(url, script)
+        self.emit_ack(request_id, "execute_custom_js", "ok", data=res)
+
+    def _handle_list_schedules(self, request_id: str, _cmd: dict[str, Any]) -> None:
+        from engine.automation.scheduler import CrawlScheduler
+
+        self.emit_ack(request_id, "list_schedules", "ok", data={"schedules": CrawlScheduler().list_schedules()})
+
+    def _handle_add_schedule(self, request_id: str, cmd: dict[str, Any]) -> None:
+        url = str(cmd.get("url") or "").strip()
+        if not url:
+            self.emit_error(request_id, "MISSING_FIELD", "Missing 'url'.")
+            return
+        try:
+            from engine.automation.scheduler import CrawlScheduler
+
+            item = CrawlScheduler().add_schedule(
+                url=url,
+                frequency=str(cmd.get("frequency") or "weekly"),
+                name=cmd.get("name"),
+                max_pages=int(cmd.get("max_pages", 5000)),
+                render_js=bool(cmd.get("render_js", False)),
+                notify_email=cmd.get("notify_email"),
+                webhook_url=cmd.get("webhook_url"),
+            )
+            self.emit_ack(request_id, "add_schedule", "ok", data={"schedule": item})
+        except Exception as exc:
+            self.emit_error(request_id, "SCHEDULE_ERROR", f"Failed to add schedule: {exc}")
+
+    def _handle_remove_schedule(self, request_id: str, cmd: dict[str, Any]) -> None:
+        from engine.automation.scheduler import CrawlScheduler
+
+        ok = CrawlScheduler().remove_schedule(str(cmd.get("schedule_id") or ""))
+        self.emit_ack(request_id, "remove_schedule", "ok", data={"removed": ok})
+
+    def _handle_toggle_schedule(self, request_id: str, cmd: dict[str, Any]) -> None:
+        from engine.automation.scheduler import CrawlScheduler
+
+        updated = CrawlScheduler().toggle_schedule(
+            str(cmd.get("schedule_id") or ""), bool(cmd.get("enabled", True))
+        )
+        self.emit_ack(request_id, "toggle_schedule", "ok", data={"schedule": updated})
+
+    def _handle_get_integrations_settings(self, request_id: str, _cmd: dict[str, Any]) -> None:
+        from engine.integrations.settings_store import SettingsStore
+
+        self.emit_ack(request_id, "get_integrations_settings", "ok", data=SettingsStore().load_masked())
+
+    def _handle_save_integrations_settings(self, request_id: str, cmd: dict[str, Any]) -> None:
+        from engine.integrations.settings_store import SettingsStore
+
+        patch = cmd.get("settings") or {}
+        masked = SettingsStore().update(patch if isinstance(patch, dict) else {})
+        self.emit_ack(request_id, "save_integrations_settings", "ok", data=masked)
+
+    def _handle_disconnect_google(self, request_id: str, _cmd: dict[str, Any]) -> None:
+        from engine.integrations.settings_store import SettingsStore
+
+        self.emit_ack(request_id, "disconnect_google", "ok", data=SettingsStore().disconnect_google())
+
+    def _handle_ai_provider_status(self, request_id: str, _cmd: dict[str, Any]) -> None:
+        from engine.integrations.ai_providers import list_provider_statuses
+        from engine.integrations.settings_store import SettingsStore
+
+        raw = SettingsStore().load_raw()
+        self.emit_ack(request_id, "ai_provider_status", "ok", data=list_provider_statuses(raw.get("ai", {})))
+
+    def _handle_ai_generate(self, request_id: str, cmd: dict[str, Any]) -> None:
+        from engine.integrations.ai_providers import generate_ai_response
+        from engine.integrations.settings_store import SettingsStore
+
+        raw = SettingsStore().load_raw()
+        res = generate_ai_response(
+            str(cmd.get("prompt") or ""),
+            raw.get("ai", {}),
+            provider=cmd.get("provider"),
+        )
+        self.emit_ack(request_id, "ai_generate", "ok", data=res)
+
+    def _handle_google_status(self, request_id: str, _cmd: dict[str, Any]) -> None:
+        from engine.integrations.google_connectors import get_google_connection_status
+        from engine.integrations.settings_store import SettingsStore
+
+        raw = SettingsStore().load_raw()
+        self.emit_ack(
+            request_id,
+            "google_status",
+            "ok",
+            data=get_google_connection_status(raw.get("google", {})),
+        )
+
+    def _handle_google_pagespeed(self, request_id: str, cmd: dict[str, Any]) -> None:
+        from engine.integrations.google_connectors import fetch_pagespeed_insights
+        from engine.integrations.settings_store import SettingsStore
+
+        raw = SettingsStore().load_raw()
+        api_key = raw.get("google", {}).get("pagespeed_api_key") or None
+        res = fetch_pagespeed_insights(
+            str(cmd.get("url") or ""),
+            strategy=str(cmd.get("strategy") or "mobile"),
+            api_key=api_key,
+        )
+        self.emit_ack(request_id, "google_pagespeed", "ok", data=res)
+
+    def _handle_google_gsc_query(self, request_id: str, cmd: dict[str, Any]) -> None:
+        from engine.integrations.google_connectors import fetch_search_console_performance
+        from engine.integrations.settings_store import SettingsStore
+
+        raw = SettingsStore().load_raw()
+        res = fetch_search_console_performance(
+            raw.get("google", {}),
+            start_date=str(cmd.get("start_date") or "2026-11-01"),
+            end_date=str(cmd.get("end_date") or "2026-12-01"),
+        )
+        self.emit_ack(request_id, "google_gsc_query", "ok", data=res)
+
+    def _handle_google_ga4_query(self, request_id: str, cmd: dict[str, Any]) -> None:
+        from engine.integrations.google_connectors import fetch_ga4_page_metrics
+        from engine.integrations.settings_store import SettingsStore
+
+        raw = SettingsStore().load_raw()
+        res = fetch_ga4_page_metrics(raw.get("google", {}))
+        self.emit_ack(request_id, "google_ga4_query", "ok", data=res)
+
+    def _handle_send_notification_test(self, request_id: str, cmd: dict[str, Any]) -> None:
+        from engine.automation.notifications import send_email_notification, send_webhook_notification
+        from engine.integrations.settings_store import SettingsStore
+
+        cfg = SettingsStore().load_raw().get("notifications", {})
+        channel = str(cmd.get("channel") or "webhook").lower()
+        if channel == "email":
+            res = send_email_notification(
+                smtp_host=str(cfg.get("smtp_host") or ""),
+                smtp_port=int(cfg.get("smtp_port") or 587),
+                username=str(cfg.get("smtp_username") or ""),
+                password=str(cfg.get("smtp_password") or ""),
+                from_email=str(cfg.get("from_email") or ""),
+                to_email=str(cfg.get("to_email") or ""),
+                subject="SEO TOP AUDIT v2 — Test Notification",
+                body_text="Your email notification integration is configured and working.",
+                use_tls=bool(cfg.get("use_tls", True)),
+            )
+        else:
+            res = send_webhook_notification(
+                str(cfg.get("webhook_url") or ""),
+                {"event": "test", "app": "SEO TOP AUDIT v2", "message": "Webhook test successful."},
+            )
+        self.emit_ack(request_id, "send_notification_test", "ok", data=res)
+
+    def _handle_get_sitebulb_parity_diagnostics(self, request_id: str, cmd: dict[str, Any]) -> None:
+        if not self._require_db(request_id):
+            return
+        audit_run_id = str(cmd.get("audit_run_id") or "").strip()
+        if not audit_run_id:
+            self.emit_error(request_id, "MISSING_FIELD", "Missing 'audit_run_id'.")
+            return
+        try:
+            arts = SiteArtifactRepository(self.db).list_artifacts(audit_run_id)
+            rendering = next((a for a in arts if a.artifact_type == "rendering_info"), None)
+            parsed = rendering.parsed if (rendering and isinstance(rendering.parsed, dict)) else {}
+            sd = parsed.get("site_diagnostics") if isinstance(parsed.get("site_diagnostics"), dict) else {}
+            parity = sd.get("sitebulb_parity")
+            self.emit_ack(
+                request_id,
+                "get_sitebulb_parity_diagnostics",
+                "ok",
+                audit_run_id=audit_run_id,
+                data={"available": bool(parity), "parity": parity or None},
+            )
+        except Exception as exc:
+            self.emit_error(request_id, "PARITY_DIAG_ERROR", f"Failed to load parity diagnostics: {exc}")
 
 
 def crawl_config_default_ua() -> str:

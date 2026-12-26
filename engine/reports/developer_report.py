@@ -1182,10 +1182,14 @@ class DeveloperReportGenerator:
                 "Not measured by this local audit engine (requires external or full-paint tools): "
                 "real-user Core Web Vitals (CrUX / Field LCP, INP, CLS), Lighthouse lab throttling "
                 "traces (unused JS/CSS byte savings), computed-style WCAG color contrast (4.5:1), "
-                "multilingual spelling/grammar checks, and external backlink authority.",
+                "and external backlink authority.",
                 self.styles.body_muted,
             )
         )
+        # Appendices I, J, K: Complete URL Inventory, XML Sitemap Eligibility, Pro Suite v2
+        from engine.reports.v2_sections import build_v2_developer_appendices
+
+        out.extend(build_v2_developer_appendices(self.data, self.styles, self._default_table_style()))
         return out
 
     def _build_keyword_intelligence_section(self) -> list[object]:

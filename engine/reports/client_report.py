@@ -360,25 +360,55 @@ class ClientReportGenerator:
         )
 
     def _build_benchmark_module_summary(self) -> object:
-        """Render Check-Based Grade, Passed Checks, and Module Health Scores."""
+        """Render Check-Based Grade, Passed Checks, and Module Health Scores (EN/FR/AR)."""
         d = self.data
-        header_p = Paragraph(
-            f"<b>Overall Health Score &amp; Checks Summary</b> — "
-            f"Overall Health Score: <b>{d.benchmark_score}% (Grade {escape(d.benchmark_grade)})</b>  |  "
-            f"Automated Checks Clean: <b>{d.passed_checks_count} / {d.total_checks_count}</b> "
-            f"(active diagnostic rules evaluated with zero findings)  |  "
-            f"Triggered Rules: <b>{d.unique_critical_rules_count}</b> critical, "
-            f"<b>{d.unique_warning_rules_count}</b> warning",
-            self.styles.body,
-        )
+        lang = self.language
+
+        def _loc(en: str, fr: str, ar: str) -> str:
+            txt = fr if lang == "fr" else ar if lang == "ar" else en
+            return shape_bidi_text(txt) if self.is_rtl else txt
+
+        if lang == "fr":
+            summary_html = (
+                f"<b>Score global de santé &amp; synthèse des vérifications</b> — "
+                f"Score global : <b>{d.benchmark_score}% (Note {escape(d.benchmark_grade)})</b>  |  "
+                f"Contrôles automatiques réussis : <b>{d.passed_checks_count} / {d.total_checks_count}</b> "
+                f"(règles actives sans anomalie)  |  "
+                f"Règles déclenchées : <b>{d.unique_critical_rules_count}</b> critique(s), "
+                f"<b>{d.unique_warning_rules_count}</b> alerte(s)"
+            )
+            mod_lbl, score_lbl, grade_lbl = "Module", "Score", "Note"
+        elif lang == "ar":
+            summary_html = (
+                f"<b>{escape(_loc('', '', 'ملخص مؤشر الصحة والفحوصات'))}</b> — "
+                f"<b>{d.benchmark_score}% ({escape(d.benchmark_grade)})</b>  |  "
+                f"{escape(_loc('', '', 'الفحوصات الناجحة'))}: <b>{d.passed_checks_count} / {d.total_checks_count}</b>  |  "
+                f"{escape(_loc('', '', 'القواعد المتأثرة'))}: <b>{d.unique_critical_rules_count}</b> {escape(_loc('', '', 'حرج'))}, "
+                f"<b>{d.unique_warning_rules_count}</b> {escape(_loc('', '', 'تحذير'))}"
+            )
+            mod_lbl = _loc("Module", "Module", "المجال")
+            score_lbl = _loc("Score", "Score", "النسبة")
+            grade_lbl = _loc("Grade", "Note", "التقدير")
+        else:
+            summary_html = (
+                f"<b>Overall Health Score &amp; Checks Summary</b> — "
+                f"Overall Health Score: <b>{d.benchmark_score}% (Grade {escape(d.benchmark_grade)})</b>  |  "
+                f"Automated Checks Clean: <b>{d.passed_checks_count} / {d.total_checks_count}</b> "
+                f"(active diagnostic rules evaluated with zero findings)  |  "
+                f"Triggered Rules: <b>{d.unique_critical_rules_count}</b> critical, "
+                f"<b>{d.unique_warning_rules_count}</b> warning"
+            )
+            mod_lbl, score_lbl, grade_lbl = "Module", "Score", "Grade"
+
+        header_p = Paragraph(summary_html, self.styles.body)
         rows = [
             [
-                Paragraph("<b>Module</b>", self.styles.table_header),
-                Paragraph("<b>Score</b>", self.styles.table_header),
-                Paragraph("<b>Grade</b>", self.styles.table_header),
-                Paragraph("<b>Module</b>", self.styles.table_header),
-                Paragraph("<b>Score</b>", self.styles.table_header),
-                Paragraph("<b>Grade</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(mod_lbl)}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(score_lbl)}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(grade_lbl)}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(mod_lbl)}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(score_lbl)}</b>", self.styles.table_header),
+                Paragraph(f"<b>{escape(grade_lbl)}</b>", self.styles.table_header),
             ]
         ]
         from engine.reports.data_loader import score_to_grade
@@ -612,42 +642,80 @@ class ClientReportGenerator:
         return KeepTogether(elements)
 
     def _build_whats_working_well_section(self) -> object:
-        """Highlight strictly verified clean checks based on actual audit results."""
+        """Highlight strictly verified clean checks based on actual audit results (EN/FR/AR)."""
         d = self.data
+        lang = self.language
         positives: list[str] = []
+
+        def _t(en: str, fr: str, ar: str) -> str:
+            return fr if lang == "fr" else ar if lang == "ar" else en
 
         if d.total_pages_crawled == 0:
             return create_callout_box(
-                "No pages were successfully reviewed, so positive results could not be verified.",
-                title="What Is Working Well",
+                _t(
+                    "No pages were successfully reviewed, so positive results could not be verified.",
+                    "Aucune page n'a été analysée avec succès ; les points positifs n'ont pas pu être vérifiés.",
+                    "لم يتم فحص أي صفحة بنجاح، لذا تعذر التحقق من الجوانب الإيجابية.",
+                ),
+                title=tr("what_working_well", self.language, shape=False),
                 color=COLOR_PRIMARY_LIGHT,
                 bg_color=COLOR_BG_CARD,
             )
 
         if d.successful_pages_count > 0:
             positives.append(
-                f"• {d.successful_pages_count} of {d.total_pages_crawled} discovered page(s) "
-                "loaded successfully without forwarding or errors."
+                _t(
+                    f"• {d.successful_pages_count} of {d.total_pages_crawled} discovered page(s) loaded successfully without forwarding or errors.",
+                    f"• {d.successful_pages_count} sur {d.total_pages_crawled} page(s) découverte(s) se sont chargées avec succès sans redirection ni erreur.",
+                    f"• تم تحميل {d.successful_pages_count} من أصل {d.total_pages_crawled} صفحة بنجاح دون تحويل أو أخطاء.",
+                )
             )
         if d.error_pages_count == 0:
-            positives.append("• No server or loading errors were detected on reached pages.")
+            positives.append(
+                _t(
+                    "• No server or loading errors were detected on reached pages.",
+                    "• Aucune erreur serveur ou de chargement n'a été détectée sur les pages atteintes.",
+                    "• لم يتم رصد أي أخطاء خادم أو تحميل في الصفحات التي تم الوصول إليها.",
+                )
+            )
         if not d.issues_by_code.get("broken_internal_link"):
-            positives.append("• No broken internal links were found between reviewed pages.")
+            positives.append(
+                _t(
+                    "• No broken internal links were found between reviewed pages.",
+                    "• Aucun lien interne cassé n'a été détecté entre les pages analysées.",
+                    "• لم يتم العثور على روابط داخلية معطلة بين الصفحات المفحوصة.",
+                )
+            )
         if not d.issues_by_code.get("title_missing") and not d.issues_by_code.get("title_empty"):
-            positives.append("• All reviewed pages included a non-empty search title.")
+            positives.append(
+                _t(
+                    "• All reviewed pages included a non-empty search title.",
+                    "• Toutes les pages analysées disposent d'une balise title non vide.",
+                    "• تحتوي جميع الصفحات المفحوصة على عنوان بحث (title) غير فارغ.",
+                )
+            )
 
-        # List any audited categories with zero findings
         clean_areas = [
             CATEGORY_CLIENT_INFO.get(cat, {"title": cat.title()})["title"]
             for cat in ("indexability", "content", "links", "http", "images", "international")
             if cat in d.issues_by_category and len(d.issues_by_category[cat]) == 0
         ]
         if clean_areas:
-            positives.append(f"• Clean areas with zero findings: {', '.join(clean_areas)}.")
+            positives.append(
+                _t(
+                    f"• Clean areas with zero findings: {', '.join(clean_areas)}.",
+                    f"• Domaines sans anomalie détectée : {', '.join(clean_areas)}.",
+                    f"• مجالات سليمة دون ملاحظات: {', '.join(clean_areas)}.",
+                )
+            )
 
         if not positives:
             positives.append(
-                "• The website responded to the automated review and produced actionable results."
+                _t(
+                    "• The website responded to the automated review and produced actionable results.",
+                    "• Le site a répondu à l'audit automatisé et a produit des résultats exploitables.",
+                    "• استجاب الموقع للفحص الآلي وأنتج نتائج قابلة للتنفيذ.",
+                )
             )
 
         return create_callout_box(
@@ -658,33 +726,67 @@ class ClientReportGenerator:
         )
 
     def _build_scope_and_limitations_section(self) -> object:
-        """Clearly report crawl scope, blocked pages, and diagnostic limitations."""
+        """Clearly report crawl scope, blocked pages, and diagnostic limitations (EN/FR/AR)."""
         d = self.data
+        lang = self.language
         stats = d.audit_run.stats
         discovered = getattr(stats, "urls_discovered", d.total_pages_crawled)
+
+        def _t(en: str, fr: str, ar: str) -> str:
+            return fr if lang == "fr" else ar if lang == "ar" else en
+
         lines = [
-            f"• Pages discovered: {discovered}  |  Pages reviewed: {d.total_pages_crawled}",
-            f"• Successfully analyzed: {d.successful_pages_count}  |  "
-            f"Redirected (forwarded): {d.redirect_pages_count}  |  "
-            f"Loading / server errors: {d.error_pages_count}  |  "
-            f"Blocked by site permissions (robots.txt): {d.blocked_pages_count}",
+            _t(
+                f"• Pages discovered: {discovered}  |  Pages reviewed: {d.total_pages_crawled}",
+                f"• Pages découvertes : {discovered}  |  Pages analysées : {d.total_pages_crawled}",
+                f"• الصفحات المكتشفة: {discovered}  |  الصفحات المفحوصة: {d.total_pages_crawled}",
+            ),
+            _t(
+                f"• Successfully analyzed: {d.successful_pages_count}  |  Redirected (forwarded): {d.redirect_pages_count}  |  Loading / server errors: {d.error_pages_count}  |  Blocked by site permissions (robots.txt): {d.blocked_pages_count}",
+                f"• Analysées avec succès : {d.successful_pages_count}  |  Redirigées : {d.redirect_pages_count}  |  Erreurs serveur : {d.error_pages_count}  |  Bloquées (robots.txt) : {d.blocked_pages_count}",
+                f"• تم تحليلها بنجاح: {d.successful_pages_count}  |  محوّلة: {d.redirect_pages_count}  |  أخطاء خادم: {d.error_pages_count}  |  محجوبة (robots.txt): {d.blocked_pages_count}",
+            ),
         ]
         if d.blocked_pages_count > 0:
             lines.append(
-                "• Pages blocked by site permissions were intentionally skipped and were not "
-                "fully analyzed."
+                _t(
+                    "• Pages blocked by site permissions were intentionally skipped and were not fully analyzed.",
+                    "• Les pages bloquées par robots.txt ont été ignorées volontairement.",
+                    "• تم تخطي الصفحات المحجوبة بملف robots.txt عمداً.",
+                )
             )
         if d.error_pages_count > 0:
             lines.append(
-                "• Pages that failed to load could not be checked for content quality."
+                _t(
+                    "• Pages that failed to load could not be checked for content quality.",
+                    "• Les pages en erreur n'ont pas pu être analysées pour la qualité du contenu.",
+                    "• تعذر فحص جودة المحتوى في الصفحات التي فشل تحميلها.",
+                )
+            )
+        rend_art = next((a for a in d.site_artifacts if getattr(a, "artifact_type", "") == "rendering_info"), None)
+        rp = rend_art.parsed if (rend_art is not None and isinstance(rend_art.parsed, dict)) else {}
+        if rp.get("enabled"):
+            r_ok = int(rp.get("rendered_pages") or 0)
+            r_fb = int(rp.get("fallback_pages") or 0)
+            r_skip = int(rp.get("skipped_cap_pages") or 0)
+            r_cap = rp.get("max_js_renders")
+            lines.append(
+                _t(
+                    f"• JavaScript rendering coverage: {r_ok} of {d.total_pages_crawled} page(s) rendered via Playwright (cap: {r_cap}); {r_skip} skipped due to configured cap; {r_fb} static fallback(s). Not all pages were JavaScript-rendered.",
+                    f"• Couverture du rendu JavaScript : {r_ok} sur {d.total_pages_crawled} page(s) rendue(s) via Playwright (limite : {r_cap}) ; {r_skip} ignorée(s) en raison de la limite ; {r_fb} repli(s) statique(s).",
+                    f"• تغطية تصيير JavaScript: تم تصيير {r_ok} من أصل {d.total_pages_crawled} صفحة عبر Playwright (الحد الأقصى: {r_cap})؛ تم تخطي {r_skip} صفحة بسبب الحد؛ {r_fb} صفحة بالرجوع الثابت.",
+                )
             )
         lines.append(
-            "• This report is a diagnostic review of observable website conditions at the "
-            "time of the audit. It does not guarantee search engine rankings, traffic, or sales."
+            _t(
+                "• This report is a diagnostic review of observable website conditions at the time of the audit. It does not guarantee search engine rankings, traffic, or sales.",
+                "• Ce rapport est une revue diagnostique de l'état observable du site au moment de l'audit. Il ne garantit ni classement, ni trafic, ni ventes.",
+                "• يمثل هذا التقرير مراجعة تشخيصية للحالة المرئية للموقع وقت التدقيق ولا يضمن ترتيب البحث أو الزيارات أو المبيعات.",
+            )
         )
         return create_callout_box(
             "\n".join(lines),
-            title="Report Scope & Limitations",
+            title=_t("Report Scope & Limitations", "Périmètre & limites du rapport", "نطاق التقرير والقيود"),
             color=COLOR_PRIMARY_LIGHT,
             bg_color=COLOR_BG_CARD,
         )

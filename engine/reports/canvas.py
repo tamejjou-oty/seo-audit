@@ -59,7 +59,11 @@ class ReportNumberedCanvas(canvas.Canvas):
 
         # Running header (Pages 2+)
         if page_num > 1:
-            header_y = page_height - 28.0
+            header_y = page_height - 22.0
+            # Opaque white strip prevents any dark banner/box below from clipping header text
+            self.setFillColor(HexColor("#ffffff"))
+            self.rect(0, header_y - 6.0, page_width, page_height - (header_y - 6.0), stroke=0, fill=1)
+
             self.setFont(font_reg, 7.5)
             self.setFillColor(COLOR_HEADER_TEXT)
 
