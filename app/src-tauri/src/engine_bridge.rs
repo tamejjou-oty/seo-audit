@@ -426,7 +426,8 @@ impl EngineSupervisor {
                             let _ = app_handle_stdout.emit("engine-event", &val);
 
                             if was_resolved {
-                                if let Some(req_id) = val.get("request_id").and_then(|v| v.as_str()) {
+                                if let Some(req_id) = val.get("request_id").and_then(|v| v.as_str())
+                                {
                                     log::debug!("[IPC] [RESOLVED_EARLY] request_id={}", req_id);
                                 }
                             }
@@ -695,7 +696,9 @@ pub async fn init_engine(
     let resolved_path = state.resolve_db_path(db_path.as_deref())?;
     let mut payload = serde_json::Map::new();
     payload.insert("db_path".to_string(), serde_json::json!(resolved_path));
-    state.send_command_async("init", payload, Duration::from_secs(15)).await
+    state
+        .send_command_async("init", payload, Duration::from_secs(15))
+        .await
 }
 
 #[tauri::command]
@@ -703,7 +706,9 @@ pub async fn get_system_status(
     state: tauri::State<'_, Arc<EngineSupervisor>>,
 ) -> Result<serde_json::Value, String> {
     let payload = serde_json::Map::new();
-    state.send_command_async("get_system_status", payload, Duration::from_secs(5)).await
+    state
+        .send_command_async("get_system_status", payload, Duration::from_secs(5))
+        .await
 }
 
 #[tauri::command]
@@ -721,7 +726,9 @@ pub async fn start_audit(
     if let Some(cfg) = config {
         payload.insert("config".to_string(), cfg);
     }
-    state.send_command_async("start_audit", payload, Duration::from_secs(10)).await
+    state
+        .send_command_async("start_audit", payload, Duration::from_secs(10))
+        .await
 }
 
 #[tauri::command]
@@ -733,7 +740,9 @@ pub async fn cancel_audit(
     if let Some(aid) = audit_run_id {
         payload.insert("audit_run_id".to_string(), serde_json::json!(aid));
     }
-    state.send_command_async("cancel_audit", payload, Duration::from_secs(5)).await
+    state
+        .send_command_async("cancel_audit", payload, Duration::from_secs(5))
+        .await
 }
 
 #[tauri::command]
@@ -745,7 +754,9 @@ pub async fn pause_audit(
     if let Some(aid) = audit_run_id {
         payload.insert("audit_run_id".to_string(), serde_json::json!(aid));
     }
-    state.send_command_async("pause_audit", payload, Duration::from_secs(5)).await
+    state
+        .send_command_async("pause_audit", payload, Duration::from_secs(5))
+        .await
 }
 
 #[tauri::command]
@@ -757,7 +768,9 @@ pub async fn resume_audit(
     if let Some(aid) = audit_run_id {
         payload.insert("audit_run_id".to_string(), serde_json::json!(aid));
     }
-    state.send_command_async("resume_audit", payload, Duration::from_secs(5)).await
+    state
+        .send_command_async("resume_audit", payload, Duration::from_secs(5))
+        .await
 }
 
 pub fn build_list_projects_payload(
@@ -813,7 +826,9 @@ pub async fn list_projects(
     offset: Option<u32>,
 ) -> Result<serde_json::Value, String> {
     let payload = build_list_projects_payload(limit, offset);
-    state.send_command_async("list_projects", payload, Duration::from_secs(10)).await
+    state
+        .send_command_async("list_projects", payload, Duration::from_secs(10))
+        .await
 }
 
 #[tauri::command]
@@ -824,7 +839,9 @@ pub async fn list_audit_runs(
     offset: Option<u32>,
 ) -> Result<serde_json::Value, String> {
     let payload = build_list_audit_runs_payload(project_id, limit, offset);
-    state.send_command_async("list_audit_runs", payload, Duration::from_secs(10)).await
+    state
+        .send_command_async("list_audit_runs", payload, Duration::from_secs(10))
+        .await
 }
 
 #[tauri::command]
@@ -833,7 +850,9 @@ pub async fn get_audit_details(
     audit_run_id: String,
 ) -> Result<serde_json::Value, String> {
     let payload = build_get_audit_details_payload(&audit_run_id)?;
-    state.send_command_async("get_audit_details", payload, Duration::from_secs(10)).await
+    state
+        .send_command_async("get_audit_details", payload, Duration::from_secs(10))
+        .await
 }
 
 pub fn build_list_pages_payload(
@@ -936,14 +955,11 @@ pub async fn list_pages(
     status_code: Option<u16>,
     search: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let payload = build_list_pages_payload(
-        &audit_run_id,
-        limit,
-        offset,
-        status_code,
-        search.as_deref(),
-    )?;
-    state.send_command_async("list_pages", payload, Duration::from_secs(10)).await
+    let payload =
+        build_list_pages_payload(&audit_run_id, limit, offset, status_code, search.as_deref())?;
+    state
+        .send_command_async("list_pages", payload, Duration::from_secs(10))
+        .await
 }
 
 #[tauri::command]
@@ -964,7 +980,9 @@ pub async fn list_issues(
         severity.as_deref(),
         page_id,
     )?;
-    state.send_command_async("list_issues", payload, Duration::from_secs(10)).await
+    state
+        .send_command_async("list_issues", payload, Duration::from_secs(10))
+        .await
 }
 
 #[tauri::command]
@@ -974,7 +992,9 @@ pub async fn get_page_details(
     page_id: i64,
 ) -> Result<serde_json::Value, String> {
     let payload = build_get_page_details_payload(&audit_run_id, page_id)?;
-    state.send_command_async("get_page_details", payload, Duration::from_secs(10)).await
+    state
+        .send_command_async("get_page_details", payload, Duration::from_secs(10))
+        .await
 }
 
 pub fn build_list_links_payload(
@@ -1061,7 +1081,9 @@ pub async fn list_links(
         is_ugc,
         search.as_deref(),
     )?;
-    state.send_command_async("list_links", payload, Duration::from_secs(10)).await
+    state
+        .send_command_async("list_links", payload, Duration::from_secs(10))
+        .await
 }
 
 pub fn build_generate_report_payload(
@@ -1122,11 +1144,17 @@ pub fn validate_report_file_path(path: &str) -> Result<PathBuf, String> {
 
     let p = Path::new(trimmed);
     if !p.exists() {
-        return Err(format!("FILE_NOT_FOUND: Report file does not exist: {}", trimmed));
+        return Err(format!(
+            "FILE_NOT_FOUND: Report file does not exist: {}",
+            trimmed
+        ));
     }
 
     if !p.is_file() {
-        return Err(format!("NOT_A_FILE: Path is not a regular file: {}", trimmed));
+        return Err(format!(
+            "NOT_A_FILE: Path is not a regular file: {}",
+            trimmed
+        ));
     }
 
     Ok(p.to_path_buf())
@@ -1183,7 +1211,9 @@ pub async fn generate_report(
         output_path.as_deref(),
         language.as_deref(),
     )?;
-    state.send_command_async("generate_report", payload, Duration::from_secs(10)).await
+    state
+        .send_command_async("generate_report", payload, Duration::from_secs(10))
+        .await
 }
 
 #[tauri::command]
@@ -1235,7 +1265,10 @@ if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
 
 #[cfg(not(target_os = "windows"))]
 fn prompt_save_pdf_dialog(_default_name: &str) -> Result<Option<PathBuf>, String> {
-    Err("SAVE_DIALOG_UNSUPPORTED: Native save dialog is currently implemented for Windows.".to_string())
+    Err(
+        "SAVE_DIALOG_UNSUPPORTED: Native save dialog is currently implemented for Windows."
+            .to_string(),
+    )
 }
 
 #[tauri::command]
@@ -1308,7 +1341,12 @@ pub fn build_export_data_payload(
 
     if let Some(ff) = file_format {
         let trimmed_ff = ff.trim().to_lowercase();
-        if trimmed_ff != "csv" && trimmed_ff != "tsv" && trimmed_ff != "json" && trimmed_ff != "xlsx" && trimmed_ff != "html" {
+        if trimmed_ff != "csv"
+            && trimmed_ff != "tsv"
+            && trimmed_ff != "json"
+            && trimmed_ff != "xlsx"
+            && trimmed_ff != "html"
+        {
             return Err(format!(
                 "INVALID_PARAMETER: file_format must be 'csv', 'tsv', 'json', 'xlsx', or 'html', got '{}'",
                 ff
@@ -1353,10 +1391,14 @@ pub async fn export_data(
         output_path.as_deref(),
         filters,
     )?;
-    state.send_command_async("export_data", payload, Duration::from_secs(30)).await
+    state
+        .send_command_async("export_data", payload, Duration::from_secs(30))
+        .await
 }
 
-pub fn build_delete_project_payload(project_id: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+pub fn build_delete_project_payload(
+    project_id: &str,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let trimmed = project_id.trim();
     if trimmed.is_empty() {
         return Err("MISSING_FIELD: project_id cannot be empty".to_string());
@@ -1372,7 +1414,9 @@ pub async fn delete_project(
     project_id: String,
 ) -> Result<serde_json::Value, String> {
     let payload = build_delete_project_payload(&project_id)?;
-    state.send_command_async("delete_project", payload, Duration::from_secs(15)).await
+    state
+        .send_command_async("delete_project", payload, Duration::from_secs(15))
+        .await
 }
 
 #[tauri::command]
@@ -1385,7 +1429,9 @@ pub async fn compare_audit_runs(
     let prev = previous_run_id.trim();
     let curr = current_run_id.trim();
     if prev.is_empty() || curr.is_empty() {
-        return Err("MISSING_FIELD: Both previous_run_id and current_run_id are required".to_string());
+        return Err(
+            "MISSING_FIELD: Both previous_run_id and current_run_id are required".to_string(),
+        );
     }
     if prev == curr {
         return Err("SAME_AUDIT_RUN: Cannot compare a crawl run with itself".to_string());
@@ -1412,7 +1458,9 @@ pub async fn export_comparison(
     let prev = previous_run_id.trim();
     let curr = current_run_id.trim();
     if prev.is_empty() || curr.is_empty() {
-        return Err("MISSING_FIELD: Both previous_run_id and current_run_id are required".to_string());
+        return Err(
+            "MISSING_FIELD: Both previous_run_id and current_run_id are required".to_string(),
+        );
     }
     if prev == curr {
         return Err("SAME_AUDIT_RUN: Cannot compare a crawl run with itself".to_string());
@@ -1480,7 +1528,9 @@ pub async fn discover_keywords(
     if let Some(p) = persist {
         payload.insert("persist".to_string(), serde_json::json!(p));
     }
-    state.send_command_async("discover_keywords", payload, Duration::from_secs(60)).await
+    state
+        .send_command_async("discover_keywords", payload, Duration::from_secs(60))
+        .await
 }
 
 #[tauri::command]
@@ -1522,7 +1572,9 @@ pub async fn list_keywords(
     if let Some(off) = offset {
         payload.insert("offset".to_string(), serde_json::json!(off));
     }
-    state.send_command_async("list_keywords", payload, Duration::from_secs(30)).await
+    state
+        .send_command_async("list_keywords", payload, Duration::from_secs(30))
+        .await
 }
 
 #[tauri::command]
@@ -1548,7 +1600,9 @@ pub async fn export_keywords(
             payload.insert("output_path".to_string(), serde_json::json!(op.trim()));
         }
     }
-    state.send_command_async("export_keywords", payload, Duration::from_secs(45)).await
+    state
+        .send_command_async("export_keywords", payload, Duration::from_secs(45))
+        .await
 }
 
 #[tauri::command]
@@ -1561,7 +1615,10 @@ pub async fn import_keyword_metrics(
     language: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let mut payload = serde_json::Map::new();
-    payload.insert("audit_run_id".to_string(), serde_json::json!(audit_run_id.trim()));
+    payload.insert(
+        "audit_run_id".to_string(),
+        serde_json::json!(audit_run_id.trim()),
+    );
     payload.insert("records".to_string(), serde_json::json!(records));
     if let Some(s) = source {
         payload.insert("source".to_string(), serde_json::json!(s));
@@ -1572,7 +1629,9 @@ pub async fn import_keyword_metrics(
     if let Some(l) = language {
         payload.insert("language".to_string(), serde_json::json!(l));
     }
-    state.send_command_async("import_keyword_metrics", payload, Duration::from_secs(30)).await
+    state
+        .send_command_async("import_keyword_metrics", payload, Duration::from_secs(30))
+        .await
 }
 
 #[tauri::command]
@@ -1584,7 +1643,10 @@ pub async fn import_serp_snapshots(
     source: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let mut payload = serde_json::Map::new();
-    payload.insert("project_id".to_string(), serde_json::json!(project_id.trim()));
+    payload.insert(
+        "project_id".to_string(),
+        serde_json::json!(project_id.trim()),
+    );
     payload.insert("snapshots".to_string(), serde_json::json!(snapshots));
     if let Some(aid) = audit_run_id {
         payload.insert("audit_run_id".to_string(), serde_json::json!(aid));
@@ -1592,7 +1654,9 @@ pub async fn import_serp_snapshots(
     if let Some(s) = source {
         payload.insert("source".to_string(), serde_json::json!(s));
     }
-    state.send_command_async("import_serp_snapshots", payload, Duration::from_secs(30)).await
+    state
+        .send_command_async("import_serp_snapshots", payload, Duration::from_secs(30))
+        .await
 }
 
 #[tauri::command]
@@ -1603,14 +1667,22 @@ pub async fn analyze_serp(
     keyword: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let mut payload = serde_json::Map::new();
-    payload.insert("project_id".to_string(), serde_json::json!(project_id.trim()));
-    payload.insert("target_domain".to_string(), serde_json::json!(target_domain.trim()));
+    payload.insert(
+        "project_id".to_string(),
+        serde_json::json!(project_id.trim()),
+    );
+    payload.insert(
+        "target_domain".to_string(),
+        serde_json::json!(target_domain.trim()),
+    );
     if let Some(kw) = keyword {
         if !kw.trim().is_empty() {
             payload.insert("keyword".to_string(), serde_json::json!(kw.trim()));
         }
     }
-    state.send_command_async("analyze_serp", payload, Duration::from_secs(30)).await
+    state
+        .send_command_async("analyze_serp", payload, Duration::from_secs(30))
+        .await
 }
 
 #[tauri::command]
@@ -1620,9 +1692,21 @@ pub async fn compute_organic_visibility(
     target_domain: String,
 ) -> Result<serde_json::Value, String> {
     let mut payload = serde_json::Map::new();
-    payload.insert("audit_run_id".to_string(), serde_json::json!(audit_run_id.trim()));
-    payload.insert("target_domain".to_string(), serde_json::json!(target_domain.trim()));
-    state.send_command_async("compute_organic_visibility", payload, Duration::from_secs(30)).await
+    payload.insert(
+        "audit_run_id".to_string(),
+        serde_json::json!(audit_run_id.trim()),
+    );
+    payload.insert(
+        "target_domain".to_string(),
+        serde_json::json!(target_domain.trim()),
+    );
+    state
+        .send_command_async(
+            "compute_organic_visibility",
+            payload,
+            Duration::from_secs(30),
+        )
+        .await
 }
 
 #[tauri::command]
@@ -1634,7 +1718,10 @@ pub async fn add_competitor(
     source: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let mut payload = serde_json::Map::new();
-    payload.insert("project_id".to_string(), serde_json::json!(project_id.trim()));
+    payload.insert(
+        "project_id".to_string(),
+        serde_json::json!(project_id.trim()),
+    );
     payload.insert("domain".to_string(), serde_json::json!(domain.trim()));
     if let Some(aid) = audit_run_id {
         payload.insert("audit_run_id".to_string(), serde_json::json!(aid));
@@ -1642,7 +1729,9 @@ pub async fn add_competitor(
     if let Some(s) = source {
         payload.insert("source".to_string(), serde_json::json!(s));
     }
-    state.send_command_async("add_competitor", payload, Duration::from_secs(30)).await
+    state
+        .send_command_async("add_competitor", payload, Duration::from_secs(30))
+        .await
 }
 
 #[tauri::command]
@@ -1652,9 +1741,17 @@ pub async fn analyze_competitors(
     audit_run_id: String,
 ) -> Result<serde_json::Value, String> {
     let mut payload = serde_json::Map::new();
-    payload.insert("project_id".to_string(), serde_json::json!(project_id.trim()));
-    payload.insert("audit_run_id".to_string(), serde_json::json!(audit_run_id.trim()));
-    state.send_command_async("analyze_competitors", payload, Duration::from_secs(30)).await
+    payload.insert(
+        "project_id".to_string(),
+        serde_json::json!(project_id.trim()),
+    );
+    payload.insert(
+        "audit_run_id".to_string(),
+        serde_json::json!(audit_run_id.trim()),
+    );
+    state
+        .send_command_async("analyze_competitors", payload, Duration::from_secs(30))
+        .await
 }
 
 #[tauri::command]
@@ -1664,9 +1761,17 @@ pub async fn analyze_keyword_gap(
     audit_run_id: String,
 ) -> Result<serde_json::Value, String> {
     let mut payload = serde_json::Map::new();
-    payload.insert("project_id".to_string(), serde_json::json!(project_id.trim()));
-    payload.insert("audit_run_id".to_string(), serde_json::json!(audit_run_id.trim()));
-    state.send_command_async("analyze_keyword_gap", payload, Duration::from_secs(30)).await
+    payload.insert(
+        "project_id".to_string(),
+        serde_json::json!(project_id.trim()),
+    );
+    payload.insert(
+        "audit_run_id".to_string(),
+        serde_json::json!(audit_run_id.trim()),
+    );
+    state
+        .send_command_async("analyze_keyword_gap", payload, Duration::from_secs(30))
+        .await
 }
 
 #[tauri::command]
@@ -1677,12 +1782,17 @@ pub async fn import_backlinks(
     source: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let mut payload = serde_json::Map::new();
-    payload.insert("project_id".to_string(), serde_json::json!(project_id.trim()));
+    payload.insert(
+        "project_id".to_string(),
+        serde_json::json!(project_id.trim()),
+    );
     payload.insert("records".to_string(), serde_json::json!(records));
     if let Some(s) = source {
         payload.insert("source".to_string(), serde_json::json!(s));
     }
-    state.send_command_async("import_backlinks", payload, Duration::from_secs(30)).await
+    state
+        .send_command_async("import_backlinks", payload, Duration::from_secs(30))
+        .await
 }
 
 #[tauri::command]
@@ -1691,8 +1801,13 @@ pub async fn analyze_backlinks(
     project_id: String,
 ) -> Result<serde_json::Value, String> {
     let mut payload = serde_json::Map::new();
-    payload.insert("project_id".to_string(), serde_json::json!(project_id.trim()));
-    state.send_command_async("analyze_backlinks", payload, Duration::from_secs(30)).await
+    payload.insert(
+        "project_id".to_string(),
+        serde_json::json!(project_id.trim()),
+    );
+    state
+        .send_command_async("analyze_backlinks", payload, Duration::from_secs(30))
+        .await
 }
 
 #[tauri::command]
@@ -1701,8 +1816,13 @@ pub async fn build_seo_strategy(
     audit_run_id: String,
 ) -> Result<serde_json::Value, String> {
     let mut payload = serde_json::Map::new();
-    payload.insert("audit_run_id".to_string(), serde_json::json!(audit_run_id.trim()));
-    state.send_command_async("build_seo_strategy", payload, Duration::from_secs(30)).await
+    payload.insert(
+        "audit_run_id".to_string(),
+        serde_json::json!(audit_run_id.trim()),
+    );
+    state
+        .send_command_async("build_seo_strategy", payload, Duration::from_secs(30))
+        .await
 }
 
 #[tauri::command]
@@ -1713,14 +1833,19 @@ pub async fn optimize_page_content(
     target_keyword: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let mut payload = serde_json::Map::new();
-    payload.insert("audit_run_id".to_string(), serde_json::json!(audit_run_id.trim()));
+    payload.insert(
+        "audit_run_id".to_string(),
+        serde_json::json!(audit_run_id.trim()),
+    );
     payload.insert("page_id".to_string(), serde_json::json!(page_id));
     if let Some(kw) = target_keyword {
         if !kw.trim().is_empty() {
             payload.insert("target_keyword".to_string(), serde_json::json!(kw.trim()));
         }
     }
-    state.send_command_async("optimize_page_content", payload, Duration::from_secs(30)).await
+    state
+        .send_command_async("optimize_page_content", payload, Duration::from_secs(30))
+        .await
 }
 
 #[tauri::command]
@@ -1732,7 +1857,9 @@ pub async fn check_ollama_status(
     if let Some(url) = base_url {
         payload.insert("base_url".to_string(), serde_json::json!(url));
     }
-    state.send_command_async("check_ollama_status", payload, Duration::from_secs(10)).await
+    state
+        .send_command_async("check_ollama_status", payload, Duration::from_secs(10))
+        .await
 }
 
 #[tauri::command]
@@ -1743,12 +1870,17 @@ pub async fn extract_page_keywords(
     max_keywords: Option<u32>,
 ) -> Result<serde_json::Value, String> {
     let mut payload = serde_json::Map::new();
-    payload.insert("audit_run_id".to_string(), serde_json::json!(audit_run_id.trim()));
+    payload.insert(
+        "audit_run_id".to_string(),
+        serde_json::json!(audit_run_id.trim()),
+    );
     payload.insert("page_id".to_string(), serde_json::json!(page_id));
     if let Some(mk) = max_keywords {
         payload.insert("max_keywords".to_string(), serde_json::json!(mk));
     }
-    state.send_command_async("extract_page_keywords", payload, Duration::from_secs(30)).await
+    state
+        .send_command_async("extract_page_keywords", payload, Duration::from_secs(30))
+        .await
 }
 
 const ALLOWED_V2_ACTIONS: &[&str] = &[
@@ -1784,17 +1916,24 @@ pub async fn v2_engine_action(
     payload: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     let Some(&static_action) = ALLOWED_V2_ACTIONS.iter().find(|&&a| a == action.trim()) else {
-        return Err(format!("UNKNOWN_ACTION: Unsupported v2 action '{}'", action.trim()));
+        return Err(format!(
+            "UNKNOWN_ACTION: Unsupported v2 action '{}'",
+            action.trim()
+        ));
     };
     let map = match payload {
         Some(serde_json::Value::Object(m)) => m,
         Some(_) => return Err("INVALID_COMMAND: payload must be a JSON object".to_string()),
         None => serde_json::Map::new(),
     };
-    state.send_command_async(static_action, map, Duration::from_secs(60)).await
+    state
+        .send_command_async(static_action, map, Duration::from_secs(60))
+        .await
 }
 
-pub fn build_delete_audit_run_payload(audit_run_id: &str) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+pub fn build_delete_audit_run_payload(
+    audit_run_id: &str,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
     let trimmed = audit_run_id.trim();
     if trimmed.is_empty() {
         return Err("MISSING_FIELD: audit_run_id cannot be empty".to_string());
@@ -1810,7 +1949,9 @@ pub async fn delete_audit_run(
     audit_run_id: String,
 ) -> Result<serde_json::Value, String> {
     let payload = build_delete_audit_run_payload(&audit_run_id)?;
-    state.send_command_async("delete_audit_run", payload, Duration::from_secs(15)).await
+    state
+        .send_command_async("delete_audit_run", payload, Duration::from_secs(15))
+        .await
 }
 
 // ---------------------------------------------------------------------------
@@ -2069,7 +2210,10 @@ mod tests {
     fn test_list_audit_runs_reply_with_total_resolution() {
         let replies = Mutex::new(HashMap::new());
         let (tx, rx) = channel();
-        replies.lock().unwrap().insert("req-lar-total".to_string(), tx);
+        replies
+            .lock()
+            .unwrap()
+            .insert("req-lar-total".to_string(), tx);
 
         let ack_event = serde_json::json!({
             "type": "ack",
@@ -2113,8 +2257,8 @@ mod tests {
         );
 
         // Empty audit_run_id rejected
-        let empty_err = build_get_audit_details_payload("")
-            .expect_err("Expected error for empty audit_run_id");
+        let empty_err =
+            build_get_audit_details_payload("").expect_err("Expected error for empty audit_run_id");
         assert!(empty_err.contains("MISSING_FIELD"));
 
         // Whitespace-only audit_run_id rejected
@@ -2204,7 +2348,10 @@ mod tests {
     fn test_query_error_response_propagation() {
         let replies = Mutex::new(HashMap::new());
         let (tx, rx) = channel();
-        replies.lock().unwrap().insert("req-err-audit".to_string(), tx);
+        replies
+            .lock()
+            .unwrap()
+            .insert("req-err-audit".to_string(), tx);
 
         let error_event = serde_json::json!({
             "type": "error",
@@ -2232,7 +2379,10 @@ mod tests {
     fn test_query_not_initialized_error_propagation() {
         let replies = Mutex::new(HashMap::new());
         let (tx, rx) = channel();
-        replies.lock().unwrap().insert("req-not-init".to_string(), tx);
+        replies
+            .lock()
+            .unwrap()
+            .insert("req-not-init".to_string(), tx);
 
         let error_event = serde_json::json!({
             "type": "error",
@@ -2300,8 +2450,9 @@ mod tests {
 
     #[test]
     fn test_build_generate_report_payload_client() {
-        let payload = build_generate_report_payload("audit-run-123", Some("client"), Some("/tmp/out.pdf"))
-            .expect("Expected payload to succeed");
+        let payload =
+            build_generate_report_payload("audit-run-123", Some("client"), Some("/tmp/out.pdf"))
+                .expect("Expected payload to succeed");
         assert_eq!(payload["audit_run_id"], "audit-run-123");
         assert_eq!(payload["report_type"], "client");
         assert_eq!(payload["output_path"], "/tmp/out.pdf");
@@ -2318,8 +2469,12 @@ mod tests {
 
     #[test]
     fn test_build_generate_report_payload_case_insensitivity() {
-        let payload = build_generate_report_payload("audit-run-789", Some("  CLIENT  "), Some("  /tmp/c.pdf  "))
-            .expect("Expected payload to succeed");
+        let payload = build_generate_report_payload(
+            "audit-run-789",
+            Some("  CLIENT  "),
+            Some("  /tmp/c.pdf  "),
+        )
+        .expect("Expected payload to succeed");
         assert_eq!(payload["audit_run_id"], "audit-run-789");
         assert_eq!(payload["report_type"], "client");
         assert_eq!(payload["output_path"], "/tmp/c.pdf");
@@ -2393,7 +2548,10 @@ mod tests {
     fn test_generate_report_ack_resolves_pending_reply() {
         let replies = Mutex::new(HashMap::new());
         let (tx, rx) = channel();
-        replies.lock().unwrap().insert("req-rep-ack".to_string(), tx);
+        replies
+            .lock()
+            .unwrap()
+            .insert("req-rep-ack".to_string(), tx);
 
         let ack_event = serde_json::json!({
             "type": "ack",
@@ -2418,7 +2576,10 @@ mod tests {
         // Minimal payload with required audit_run_id only
         let minimal = build_list_pages_payload("run-123", None, None, None, None)
             .expect("Expected valid payload");
-        assert_eq!(minimal.get("audit_run_id"), Some(&serde_json::json!("run-123")));
+        assert_eq!(
+            minimal.get("audit_run_id"),
+            Some(&serde_json::json!("run-123"))
+        );
         assert!(!minimal.contains_key("limit"));
         assert!(!minimal.contains_key("offset"));
         assert!(!minimal.contains_key("status_code"));
@@ -2433,7 +2594,10 @@ mod tests {
             Some("  blog/article  "),
         )
         .expect("Expected valid full payload");
-        assert_eq!(full.get("audit_run_id"), Some(&serde_json::json!("run-456")));
+        assert_eq!(
+            full.get("audit_run_id"),
+            Some(&serde_json::json!("run-456"))
+        );
         assert_eq!(full.get("limit"), Some(&serde_json::json!(25)));
         assert_eq!(full.get("offset"), Some(&serde_json::json!(10)));
         assert_eq!(full.get("status_code"), Some(&serde_json::json!(404)));
@@ -2472,7 +2636,10 @@ mod tests {
         // Minimal payload with required audit_run_id only
         let minimal = build_list_issues_payload("run-iss-1", None, None, None, None, None)
             .expect("Expected valid payload");
-        assert_eq!(minimal.get("audit_run_id"), Some(&serde_json::json!("run-iss-1")));
+        assert_eq!(
+            minimal.get("audit_run_id"),
+            Some(&serde_json::json!("run-iss-1"))
+        );
         assert!(!minimal.contains_key("limit"));
         assert!(!minimal.contains_key("offset"));
         assert!(!minimal.contains_key("category"));
@@ -2489,7 +2656,10 @@ mod tests {
             Some(15),
         )
         .expect("Expected valid full payload");
-        assert_eq!(full.get("audit_run_id"), Some(&serde_json::json!("run-iss-2")));
+        assert_eq!(
+            full.get("audit_run_id"),
+            Some(&serde_json::json!("run-iss-2"))
+        );
         assert_eq!(full.get("limit"), Some(&serde_json::json!(100)));
         assert_eq!(full.get("offset"), Some(&serde_json::json!(20)));
         assert_eq!(full.get("category"), Some(&serde_json::json!("content")));
@@ -2497,13 +2667,15 @@ mod tests {
         assert_eq!(full.get("page_id"), Some(&serde_json::json!(15)));
 
         // Empty category/severity strings or "all" are omitted
-        let empty_filters = build_list_issues_payload("run-iss-3", None, None, Some("   "), Some("   "), None)
-            .expect("Expected valid payload with empty filters omitted");
+        let empty_filters =
+            build_list_issues_payload("run-iss-3", None, None, Some("   "), Some("   "), None)
+                .expect("Expected valid payload with empty filters omitted");
         assert!(!empty_filters.contains_key("category"));
         assert!(!empty_filters.contains_key("severity"));
 
-        let all_filters = build_list_issues_payload("run-iss-3b", None, None, Some("All"), Some("ALL"), None)
-            .expect("Expected valid payload with 'all' filters omitted");
+        let all_filters =
+            build_list_issues_payload("run-iss-3b", None, None, Some("All"), Some("ALL"), None)
+                .expect("Expected valid payload with 'all' filters omitted");
         assert!(!all_filters.contains_key("category"));
         assert!(!all_filters.contains_key("severity"));
 
@@ -2537,12 +2709,15 @@ mod tests {
         // Valid payload
         let payload = build_get_page_details_payload("  run-details-1  ", 42)
             .expect("Expected valid payload");
-        assert_eq!(payload.get("audit_run_id"), Some(&serde_json::json!("run-details-1")));
+        assert_eq!(
+            payload.get("audit_run_id"),
+            Some(&serde_json::json!("run-details-1"))
+        );
         assert_eq!(payload.get("page_id"), Some(&serde_json::json!(42)));
 
         // Non-positive page_id rejected
-        let err_zero = build_get_page_details_payload("run-1", 0)
-            .expect_err("Expected error for page_id = 0");
+        let err_zero =
+            build_get_page_details_payload("run-1", 0).expect_err("Expected error for page_id = 0");
         assert!(err_zero.contains("INVALID_PARAMETER"));
 
         let err_neg = build_get_page_details_payload("run-1", -1)
@@ -2724,9 +2899,23 @@ mod tests {
     #[test]
     fn test_list_links_payload_construction_and_validation() {
         // 1. Minimal payload with required audit_run_id only
-        let minimal = build_list_links_payload("run-llk-1", None, None, None, None, None, None, None, None, None)
-            .expect("Expected valid payload");
-        assert_eq!(minimal.get("audit_run_id"), Some(&serde_json::json!("run-llk-1")));
+        let minimal = build_list_links_payload(
+            "run-llk-1",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("Expected valid payload");
+        assert_eq!(
+            minimal.get("audit_run_id"),
+            Some(&serde_json::json!("run-llk-1"))
+        );
         assert!(!minimal.contains_key("limit"));
         assert!(!minimal.contains_key("offset"));
         assert!(!minimal.contains_key("source_page_id"));
@@ -2751,7 +2940,10 @@ mod tests {
             Some("  anchor keyword  "),
         )
         .expect("Expected valid full payload");
-        assert_eq!(full.get("audit_run_id"), Some(&serde_json::json!("run-llk-2")));
+        assert_eq!(
+            full.get("audit_run_id"),
+            Some(&serde_json::json!("run-llk-2"))
+        );
         assert_eq!(full.get("limit"), Some(&serde_json::json!(25)));
         assert_eq!(full.get("offset"), Some(&serde_json::json!(10)));
         assert_eq!(full.get("source_page_id"), Some(&serde_json::json!(3)));
@@ -2760,38 +2952,98 @@ mod tests {
         assert_eq!(full.get("is_nofollow"), Some(&serde_json::json!(false)));
         assert_eq!(full.get("is_sponsored"), Some(&serde_json::json!(true)));
         assert_eq!(full.get("is_ugc"), Some(&serde_json::json!(false)));
-        assert_eq!(full.get("search"), Some(&serde_json::json!("anchor keyword")));
+        assert_eq!(
+            full.get("search"),
+            Some(&serde_json::json!("anchor keyword"))
+        );
 
         // 3. Empty/whitespace search is omitted
-        let empty_search = build_list_links_payload("run-llk-3", None, None, None, None, None, None, None, None, Some("   "))
-            .expect("Expected valid payload with empty search omitted");
+        let empty_search = build_list_links_payload(
+            "run-llk-3",
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("   "),
+        )
+        .expect("Expected valid payload with empty search omitted");
         assert!(!empty_search.contains_key("search"));
 
         // 4. Non-positive source_page_id rejected
-        let err_src_zero = build_list_links_payload("run-llk-4", None, None, Some(0), None, None, None, None, None, None)
-            .expect_err("Expected error for source_page_id = 0");
+        let err_src_zero = build_list_links_payload(
+            "run-llk-4",
+            None,
+            None,
+            Some(0),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect_err("Expected error for source_page_id = 0");
         assert!(err_src_zero.contains("INVALID_PARAMETER"));
 
-        let err_src_neg = build_list_links_payload("run-llk-5", None, None, Some(-1), None, None, None, None, None, None)
-            .expect_err("Expected error for negative source_page_id");
+        let err_src_neg = build_list_links_payload(
+            "run-llk-5",
+            None,
+            None,
+            Some(-1),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect_err("Expected error for negative source_page_id");
         assert!(err_src_neg.contains("INVALID_PARAMETER"));
 
         // 5. Non-positive target_page_id rejected
-        let err_tgt_zero = build_list_links_payload("run-llk-6", None, None, None, Some(0), None, None, None, None, None)
-            .expect_err("Expected error for target_page_id = 0");
+        let err_tgt_zero = build_list_links_payload(
+            "run-llk-6",
+            None,
+            None,
+            None,
+            Some(0),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect_err("Expected error for target_page_id = 0");
         assert!(err_tgt_zero.contains("INVALID_PARAMETER"));
 
-        let err_tgt_neg = build_list_links_payload("run-llk-7", None, None, None, Some(-2), None, None, None, None, None)
-            .expect_err("Expected error for negative target_page_id");
+        let err_tgt_neg = build_list_links_payload(
+            "run-llk-7",
+            None,
+            None,
+            None,
+            Some(-2),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect_err("Expected error for negative target_page_id");
         assert!(err_tgt_neg.contains("INVALID_PARAMETER"));
 
         // 6. Empty / whitespace audit_run_id rejected
-        let err_empty = build_list_links_payload("", None, None, None, None, None, None, None, None, None)
-            .expect_err("Expected error for empty audit_run_id");
+        let err_empty =
+            build_list_links_payload("", None, None, None, None, None, None, None, None, None)
+                .expect_err("Expected error for empty audit_run_id");
         assert!(err_empty.contains("MISSING_FIELD"));
 
-        let err_ws = build_list_links_payload("   ", None, None, None, None, None, None, None, None, None)
-            .expect_err("Expected error for whitespace audit_run_id");
+        let err_ws =
+            build_list_links_payload("   ", None, None, None, None, None, None, None, None, None)
+                .expect_err("Expected error for whitespace audit_run_id");
         assert!(err_ws.contains("MISSING_FIELD"));
 
         // 7. Complete command serialization check
@@ -2885,7 +3137,10 @@ mod tests {
     fn test_query_list_links_error_propagation() {
         let replies = Mutex::new(HashMap::new());
         let (tx, rx) = channel();
-        replies.lock().unwrap().insert("req-llk-err".to_string(), tx);
+        replies
+            .lock()
+            .unwrap()
+            .insert("req-llk-err".to_string(), tx);
 
         let error_event = serde_json::json!({
             "type": "error",
@@ -2908,8 +3163,14 @@ mod tests {
 
     #[test]
     fn test_build_export_data_payload_pages_csv() {
-        let payload = build_export_data_payload("audit-123", "pages", Some("csv"), Some("/tmp/out.csv"), None)
-            .expect("Expected payload to succeed");
+        let payload = build_export_data_payload(
+            "audit-123",
+            "pages",
+            Some("csv"),
+            Some("/tmp/out.csv"),
+            None,
+        )
+        .expect("Expected payload to succeed");
         assert_eq!(payload["audit_run_id"], "audit-123");
         assert_eq!(payload["dataset_type"], "pages");
         assert_eq!(payload["file_format"], "csv");
@@ -2920,8 +3181,9 @@ mod tests {
     #[test]
     fn test_build_export_data_payload_with_filters() {
         let filters = serde_json::json!({ "search": "about", "status_code": 200 });
-        let payload = build_export_data_payload("audit-456", "links", Some("tsv"), None, Some(filters))
-            .expect("Expected payload to succeed");
+        let payload =
+            build_export_data_payload("audit-456", "links", Some("tsv"), None, Some(filters))
+                .expect("Expected payload to succeed");
         assert_eq!(payload["audit_run_id"], "audit-456");
         assert_eq!(payload["dataset_type"], "links");
         assert_eq!(payload["file_format"], "tsv");
@@ -2999,7 +3261,10 @@ mod tests {
     fn test_delete_project_and_run_ack_resolves_pending_reply() {
         let replies = Mutex::new(HashMap::new());
         let (tx, rx) = channel();
-        replies.lock().unwrap().insert("req-del-proj-1".to_string(), tx);
+        replies
+            .lock()
+            .unwrap()
+            .insert("req-del-proj-1".to_string(), tx);
 
         let ack_event = serde_json::json!({
             "type": "ack",
@@ -3061,9 +3326,18 @@ mod tests {
         }
 
         // All receivers must be immediately notified of Disconnected without hanging
-        assert_eq!(rx1.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
-        assert_eq!(rx2.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
-        assert_eq!(rx3.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
+        assert_eq!(
+            rx1.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
+        assert_eq!(
+            rx2.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
+        assert_eq!(
+            rx3.try_recv(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected)
+        );
     }
 
     #[test]
@@ -3120,15 +3394,25 @@ mod tests {
     #[test]
     fn test_is_synchronous_reply_extended_coverage() {
         // Must reject progress and analysis_progress
-        assert!(!is_synchronous_reply(&serde_json::json!({"type": "progress"})));
-        assert!(!is_synchronous_reply(&serde_json::json!({"type": "analysis_progress"})));
+        assert!(!is_synchronous_reply(
+            &serde_json::json!({"type": "progress"})
+        ));
+        assert!(!is_synchronous_reply(
+            &serde_json::json!({"type": "analysis_progress"})
+        ));
 
         // Must accept standard command terminal events
         assert!(is_synchronous_reply(&serde_json::json!({"type": "ack"})));
         assert!(is_synchronous_reply(&serde_json::json!({"type": "ready"})));
         assert!(is_synchronous_reply(&serde_json::json!({"type": "error"})));
-        assert!(is_synchronous_reply(&serde_json::json!({"type": "finished"})));
-        assert!(is_synchronous_reply(&serde_json::json!({"type": "report_generated"})));
-        assert!(is_synchronous_reply(&serde_json::json!({"type": "shutdown_complete"})));
+        assert!(is_synchronous_reply(
+            &serde_json::json!({"type": "finished"})
+        ));
+        assert!(is_synchronous_reply(
+            &serde_json::json!({"type": "report_generated"})
+        ));
+        assert!(is_synchronous_reply(
+            &serde_json::json!({"type": "shutdown_complete"})
+        ));
     }
 }
