@@ -27,8 +27,6 @@ from engine.reports.styles import (
     COLOR_INFO,
     COLOR_PRIMARY,
     COLOR_PRIMARY_LIGHT,
-    COLOR_SUCCESS,
-    COLOR_WARNING,
     COLOR_WHITE,
     ReportStyles,
 )
@@ -319,7 +317,6 @@ def build_competitor_comparison_section(
     styles = ReportStyles.get_instance()
     is_rtl = lang == "ar"
     h2 = ParagraphStyle("CompH2", parent=styles.h2, alignment=TA_RIGHT if is_rtl else 0)
-    muted = ParagraphStyle("CompMuted", parent=styles.body_muted, alignment=TA_RIGHT if is_rtl else 0)
 
     target_best, comp_rows = _index_serp_by_keyword(data)
     ext_comps = _external_competitors(data)

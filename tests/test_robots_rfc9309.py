@@ -15,17 +15,17 @@ def test_allow_root_does_not_override_more_specific_disallow() -> None:
     allowed, matched = evaluate_robots_rule(
         robots,
         "SEOAuditBot",
-        "https://www.zullad.com/api/ebooks/cover/portefeuille-de-zullad",
+        "https://example.test/api/ebooks/cover/sample-ebook",
     )
     assert allowed is False
     assert matched == "Line:3 /api/"
     assert (
         Crawler._match_robots_disallow_line(
-            robots, "https://www.zullad.com/api/ebooks/cover/portefeuille-de-zullad"
+            robots, "https://example.test/api/ebooks/cover/sample-ebook"
         )
         == "Line:3 /api/"
     )
-    assert evaluate_robots_rule(robots, "SEOAuditBot", "https://www.zullad.com/about")[0] is True
+    assert evaluate_robots_rule(robots, "SEOAuditBot", "https://example.test/about")[0] is True
 
 
 def test_more_specific_allow_overrides_disallow() -> None:
@@ -91,10 +91,10 @@ def test_multiple_user_agent_groups() -> None:
         "Disallow: /api/\n"
         "Disallow: /admin/\n"
     )
-    assert evaluate_robots_rule(robots, "LinkedInBot", "https://www.zullad.com/api/cover")[0] is True
-    allowed, matched = evaluate_robots_rule(robots, "SEOAuditBot", "https://www.zullad.com/api/cover")
+    assert evaluate_robots_rule(robots, "LinkedInBot", "https://example.test/api/cover")[0] is True
+    allowed, matched = evaluate_robots_rule(robots, "SEOAuditBot", "https://example.test/api/cover")
     assert allowed is False
     assert matched == "Line:11 /api/"
-    allowed_g, matched_g = evaluate_robots_rule(robots, "Googlebot", "https://www.zullad.com/api/cover")
+    allowed_g, matched_g = evaluate_robots_rule(robots, "Googlebot", "https://example.test/api/cover")
     assert allowed_g is False
     assert matched_g == "Line:3 /api/"

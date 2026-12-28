@@ -7,7 +7,6 @@ import pytest
 from engine.crawler.crawler import CrawlConfig
 from engine.storage.database import DatabaseManager
 from engine.storage.migrations import MigrationRunner
-from engine.storage.models import CrawlQueueRecord, CrawlQueueStatus
 from engine.storage.repositories import (
     AuditRunRepository,
     CrawlQueueRepository,

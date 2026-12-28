@@ -76,7 +76,7 @@ New deliverables created:
 ## 5. Unverified Checks (Environment Constraints)
 
 - **Frontend production build (`npm run build` / `npm run lint`)**: Not executed because `npm.ps1` is blocked by the Windows PowerShell execution policy in this environment.
-- **Rust / Tauri compilation (`cargo check` / `cargo test`)**: Not executed because the sandboxed shell cannot access `C:\Users\tamej\.rustup` (`os error 183`).
+- **Rust / Tauri compilation (`cargo check` / `cargo test`)**: Not executed because the sandboxed shell cannot access `<USER_HOME>\.rustup` (`os error 183`).
 - **Live crawl validation (Phase I — `https://crawlcove.github.io/seo-test-site/`)**: Not executed because the sandbox has no outbound network access.
 
 ## 6. Before / After Comparison

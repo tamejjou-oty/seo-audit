@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from types import SimpleNamespace
 
 from engine.reports.client_report import ClientReportGenerator
@@ -14,7 +13,7 @@ from engine.reports.styles import ReportStyles
 
 
 def test_no_hardcoded_project_names_in_templates() -> None:
-    forbidden = ("hospidar", "nurse-services-view", "healthcare services", "zullad")
+    forbidden = ("other-brand-a", "nurse-services-view", "healthcare services", "other-brand-b")
     for code, steps in DEV_STEP_BY_STEP.items():
         joined = " ".join(steps).lower()
         for token in forbidden:
@@ -39,7 +38,7 @@ def test_extract_evidence_og_url_vs_canonical() -> None:
 
 
 def test_truncate_word_boundary_never_cuts_mid_word() -> None:
-    text = "ZULLAD accompagne startups, PME et entreprises pour le developpement web et mobile"
+    text = "BRANDX accompagne startups, PME et entreprises pour le developpement web et mobile"
     result = _truncate_word_boundary(text, 40)
     assert result.endswith("...")
     assert len(result) <= 40

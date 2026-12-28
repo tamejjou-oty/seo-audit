@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 from reportlab.platypus import Paragraph, Table
 
@@ -144,7 +143,7 @@ def test_developer_and_multilingual_client_pdfs_generate(tmp_path: Path) -> None
 
 
 def test_appendix_n_chunks_large_ecommerce_issue_urls(tmp_path: Path) -> None:
-    """Regression test for ReportLab LayoutError on large e-commerce audits (e.g. zonetech.ma)."""
+    """Regression test for ReportLab LayoutError on large e-commerce audits (e.g. example-ecommerce.test)."""
     db = DatabaseManager(str(tmp_path / "large_ecom.db"))
     MigrationRunner(db).migrate()
     try:

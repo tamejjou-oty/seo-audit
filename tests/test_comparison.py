@@ -390,7 +390,7 @@ def test_desktop_bridge_compare_and_export(tmp_path: Path) -> None:
     assert Path(emitted[-1]["data"]["output_path"]).exists()
 
 
-def test_real_zullad_cross_mode_js_vs_static_readonly() -> None:
+def test_real_sample_cross_mode_js_vs_static_readonly() -> None:
     db_path = Path(r"D:\SEO-Audit\data\seo_audit.db")
     if not db_path.exists():
         pytest.skip("Production D: database not available")
@@ -400,7 +400,7 @@ def test_real_zullad_cross_mode_js_vs_static_readonly() -> None:
     try:
         cmp_data = compare_audit_runs(db, js_id, st_id)
     except ComparisonError as exc:
-        pytest.skip(f"ZULLAD benchmark runs unavailable: {exc}")
+        pytest.skip(f"Sample benchmark runs unavailable: {exc}")
 
     assert cmp_data["comparability"]["status"] == "cross_mode"
     assert cmp_data["comparability"]["is_mode_compatible"] is False
@@ -414,7 +414,7 @@ def test_real_zullad_cross_mode_js_vs_static_readonly() -> None:
     assert cmp_data["summary"]["changed_pages"] == 66
 
 
-def test_real_zullad_same_mode_js_runs_readonly() -> None:
+def test_real_sample_same_mode_js_runs_readonly() -> None:
     db_path = Path(r"D:\SEO-Audit\data\seo_audit.db")
     if not db_path.exists():
         pytest.skip("Production D: database not available")
@@ -424,7 +424,7 @@ def test_real_zullad_same_mode_js_runs_readonly() -> None:
     try:
         cmp_data = compare_audit_runs(db, prev_id, curr_id)
     except ComparisonError as exc:
-        pytest.skip(f"ZULLAD benchmark runs unavailable: {exc}")
+        pytest.skip(f"Sample benchmark runs unavailable: {exc}")
 
     # 7f9a7792 had 10 rendered / 56 fallback vs 046d98f6 66 rendered / 0 fallback
     assert cmp_data["comparability"]["is_fully_comparable"] is False

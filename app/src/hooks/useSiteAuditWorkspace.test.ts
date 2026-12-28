@@ -1471,14 +1471,14 @@ describe('useSiteAuditWorkspace', () => {
   });
 
   test('31. Phase 8.3: When active audit run is deleted, automatically falls back to next remaining completed run and purges stale data', () => {
-    const run1 = makeAuditRun('run-1', 'completed', 'https://zoulat.com/1', 'p-zoulat');
-    const run2 = makeAuditRun('run-2', 'completed', 'https://zoulat.com/2', 'p-zoulat');
+    const run1 = makeAuditRun('run-1', 'completed', 'https://example.test/1', 'p-example');
+    const run2 = makeAuditRun('run-2', 'completed', 'https://example.test/2', 'p-example');
     const runs = [run1, run2];
 
     let currentProps: UseSiteAuditWorkspaceProps;
     const { props, calls } = createMockProps({
       auditRuns: runs,
-      projectFilterId: 'p-zoulat',
+      projectFilterId: 'p-example',
     });
     currentProps = props;
 
@@ -1492,7 +1492,7 @@ describe('useSiteAuditWorkspace', () => {
     const clearSiteAuditBefore = calls.clearSiteAuditData;
     const clearDetailsBefore = calls.clearAuditDetails;
 
-    currentProps = { ...props, auditRuns: [run2], projectFilterId: 'p-zoulat' };
+    currentProps = { ...props, auditRuns: [run2], projectFilterId: 'p-example' };
     harness.render();
     harness.runEffects();
 
@@ -1510,11 +1510,11 @@ describe('useSiteAuditWorkspace', () => {
   });
 
   test('32. Phase 8.3: When all audit runs are deleted for active project, selection clears cleanly to null without errors', () => {
-    const run1 = makeAuditRun('run-1', 'completed', 'https://zoulat.com/1', 'p-zoulat');
+    const run1 = makeAuditRun('run-1', 'completed', 'https://example.test/1', 'p-example');
     let currentProps: UseSiteAuditWorkspaceProps;
     const { props, calls } = createMockProps({
       auditRuns: [run1],
-      projectFilterId: 'p-zoulat',
+      projectFilterId: 'p-example',
     });
     currentProps = props;
 
@@ -1526,7 +1526,7 @@ describe('useSiteAuditWorkspace', () => {
 
     // Delete the only run
     const clearSiteAuditBefore = calls.clearSiteAuditData;
-    currentProps = { ...props, auditRuns: [], projectFilterId: 'p-zoulat' };
+    currentProps = { ...props, auditRuns: [], projectFilterId: 'p-example' };
     harness.render();
     harness.runEffects();
 

@@ -1,0 +1,55 @@
+name: Feature Request
+description: Suggest a new feature, SEO diagnostic rule, or improvement
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for suggesting an improvement to **SEO TOP AUDIT**!
+        Please check existing issues first to avoid duplicates.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: Describe the SEO workflow problem or limitation this feature would solve.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe how you would like this feature or diagnostic rule to work.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Crawler / JavaScript Rendering
+        - SEO Diagnostic Rules (Analyzer)
+        - PDF Reports (EN / FR / AR)
+        - Exports (CSV / TSV / JSON / XLSX / HTML)
+        - Intelligence Suite / Imports
+        - Crawl Comparison & History
+        - Desktop UI (React / Tauri)
+        - CLI / MCP Server
+        - Documentation / Open-Source Tooling
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered (optional)
+      description: Have you considered other approaches or workarounds?
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context (optional)
+      description: Add technical references, standards (e.g., RFC, WCAG, Schema.org), or mockups. Do not include private client data.

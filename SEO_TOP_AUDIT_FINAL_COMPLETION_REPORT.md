@@ -34,7 +34,7 @@
 - **Frontend production build (`tsc -b && vite build`):** Passed (`197ms`)
 - **Full Tauri release build (`npm.cmd exec tauri -- build --no-bundle`):** Passed (`49.17s`) → `app.exe` (`13,280,256` bytes, `24/12/2026 06:09:42`)
 - **Live release launch check:** Main window created (`Handle=1575876`), hidden Python engine (`WindowHandle=0`), clean shutdown (`BRIDGE_AFTER_CLOSE=0` after exit).
-- **Previously verified in Post-Transformation QA:** 82 unique active rules (100% KB parity, 0 rule errors across `zullad.com`, `hospidar.ma`, `crawlcove.github.io/seo-test-site`), 6-sheet OpenXML XLSX Audit Workbook validation, Client PDF readability/jargon audit, and `ReportResult.page_count` bug fix in `engine/reports/canvas.py`.
+- **Previously verified in Post-Transformation QA:** 82 unique active rules (100% KB parity, 0 rule errors across `example-ecommerce.test`, `example-services.test`, `crawlcove.github.io/seo-test-site`), 6-sheet OpenXML XLSX Audit Workbook validation, Client PDF readability/jargon audit, and `ReportResult.page_count` bug fix in `engine/reports/canvas.py`.
 
 ---
 

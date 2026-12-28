@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import struct
 from pathlib import Path
-from unittest.mock import MagicMock
 
 from engine.analyzer.models import AuditAnalysisContext
 from engine.analyzer.rules.sf_parity import (
@@ -79,21 +78,21 @@ def _make_meta(
 
 def test_title_duplicate_brand_suffix_rule() -> None:
     positive_examples = [
-        (1, "https://www.zullad.com/blog/choisir-application-web-ou-mobile", "Application web ou mobile ? | ZULLAD | ZULLAD"),
-        (2, "https://www.zullad.com/blog/preparer-site-vitrine-entreprise", "Préparer son site vitrine | Guide ZULLAD | ZULLAD"),
-        (3, "https://www.zullad.com/ebooks/portefeuille-de-zullad", "Ebook | ZULLAD | ZULLAD"),
-        (4, "https://www.zullad.com/refunds", "Politique de remboursement | ZULLAD | ZULLAD"),
-        (5, "https://www.zullad.com/contact", "Contact | Demande Devis Projet Informatique - ZULLAD Casablanca | ZULLAD"),
-        (6, "https://www.zullad.com/services", "Services Informatiques Sur Mesure | Développement Web & Mobile - ZULLAD Casablanca | ZULLAD"),
-        (7, "https://www.zullad.com/about", "À Propos | Société Ingénierie Informatique Casablanca - ZULLAD | ZULLAD"),
+        (1, "https://example.test/blog/choisir-application-web-ou-mobile", "Application web ou mobile ? | BRAND | BRAND"),
+        (2, "https://example.test/blog/preparer-site-vitrine-entreprise", "Préparer son site vitrine | Guide BRAND | BRAND"),
+        (3, "https://example.test/ebooks/sample-ebook", "Ebook | BRAND | BRAND"),
+        (4, "https://example.test/refunds", "Politique de remboursement | BRAND | BRAND"),
+        (5, "https://example.test/contact", "Contact | Demande Devis Projet Informatique - BRAND Casablanca | BRAND"),
+        (6, "https://example.test/services", "Services Informatiques Sur Mesure | Développement Web & Mobile - BRAND Casablanca | BRAND"),
+        (7, "https://example.test/about", "À Propos | Société Ingénierie Informatique Casablanca - BRAND | BRAND"),
     ]
     negative_examples = [
-        (8, "https://www.zullad.com/", "ZULLAD - Services Informatiques & Technologies | Casablanca, Maroc"),
-        (9, "https://www.zullad.com/blog", "Blog — Conseils, ingénierie et digital | ZULLAD"),
-        (10, "https://www.zullad.com/packs", "Nos packs — Sites web, e-commerce et applications | ZULLAD"),
-        (11, "https://www.zullad.com/privacy", "Politique de confidentialité | ZULLAD"),
-        (12, "https://www.zullad.com/services/cloud-securite", "Cloud & Cybersécurité | Migration Cloud Maroc - ZULLAD Casablanca"),
-        (13, "https://www.zullad.com/short", "À propos | ZULLAD"),
+        (8, "https://example.test/", "BRAND - Services Informatiques & Technologies | Casablanca, Maroc"),
+        (9, "https://example.test/blog", "Blog — Conseils, ingénierie et digital | BRAND"),
+        (10, "https://example.test/packs", "Nos packs — Sites web, e-commerce et applications | BRAND"),
+        (11, "https://example.test/privacy", "Politique de confidentialité | BRAND"),
+        (12, "https://example.test/services/cloud-securite", "Cloud & Cybersécurité | Migration Cloud Maroc - BRAND Casablanca"),
+        (13, "https://example.test/short", "À propos | BRAND"),
     ]
     all_examples = positive_examples + negative_examples
     ctx = AuditAnalysisContext(
@@ -106,7 +105,7 @@ def test_title_duplicate_brand_suffix_rule() -> None:
     urls = {f.affected_url for f in findings}
     expected_urls = {url for _, url, _ in positive_examples}
     assert urls == expected_urls
-    assert all(f.details["duplicate_segment"] == "ZULLAD" for f in findings)
+    assert all(f.details["duplicate_segment"] == "BRAND" for f in findings)
 
 
 def test_image_heavy_file_rule_and_small_dim_bloat() -> None:
@@ -246,10 +245,10 @@ def test_crawler_image_dimensions_and_robots_line_matcher() -> None:
     # robots.txt matching
     robots = "User-agent: *\nAllow: /\nDisallow: /api/\n"
     assert (
-        Crawler._match_robots_disallow_line(robots, "https://www.zullad.com/api/ebooks/cover/1")
+        Crawler._match_robots_disallow_line(robots, "https://example.test/api/ebooks/cover/1")
         == "Line:3 /api/"
     )
-    assert Crawler._match_robots_disallow_line(robots, "https://www.zullad.com/about") is None
+    assert Crawler._match_robots_disallow_line(robots, "https://example.test/about") is None
 
 
 def test_classify_indexability_and_pixel_width() -> None:
@@ -274,14 +273,14 @@ def test_classify_indexability_and_pixel_width() -> None:
     p_rob = _make_page(4, "https://example.com/private", success=False, error_type="RobotsDisallowed")
     assert classify_indexability(p_rob, None) == ("Non-Indexable", "Blocked by robots.txt")
 
-    assert estimate_pixel_width("ZULLAD - Services Informatiques & Technologies | Casablanca, Maroc") > 400
+    assert estimate_pixel_width("BRAND - Services Informatiques & Technologies | Casablanca, Maroc") > 400
 
 
 def test_developer_report_renders_sf_parity_sections(tmp_path: Path) -> None:
     p1 = _make_page(1, "https://example.com/contact")
     p2 = _make_page(2, "https://example.com/contact?pack=a")
-    m1 = _make_meta(1, title="Contact | ZULLAD | ZULLAD", canonical_url="https://example.com/contact")
-    m2 = _make_meta(2, title="Contact | ZULLAD | ZULLAD", canonical_url="https://example.com/contact")
+    m1 = _make_meta(1, title="Contact | BRAND | BRAND", canonical_url="https://example.com/contact")
+    m2 = _make_meta(2, title="Contact | BRAND | BRAND", canonical_url="https://example.com/contact")
     iss1 = IssueRecord(
         id=1,
         audit_run_id="run-1",
@@ -289,8 +288,8 @@ def test_developer_report_renders_sf_parity_sections(tmp_path: Path) -> None:
         code="title_duplicate_brand_suffix",
         category="content",
         severity="warning",
-        message="Title repeats trailing brand segment 'ZULLAD'",
-        details={"title": "Contact | ZULLAD | ZULLAD", "duplicate_segment": "ZULLAD"},
+        message="Title repeats trailing brand segment 'BRAND'",
+        details={"title": "Contact | BRAND | BRAND", "duplicate_segment": "BRAND"},
         created_at="2026-12-24T10:00:00Z",
     )
     iss2 = IssueRecord(
@@ -300,8 +299,8 @@ def test_developer_report_renders_sf_parity_sections(tmp_path: Path) -> None:
         code="title_duplicate_brand_suffix",
         category="content",
         severity="warning",
-        message="Title repeats trailing brand segment 'ZULLAD'",
-        details={"title": "Contact | ZULLAD | ZULLAD", "duplicate_segment": "ZULLAD"},
+        message="Title repeats trailing brand segment 'BRAND'",
+        details={"title": "Contact | BRAND | BRAND", "duplicate_segment": "BRAND"},
         created_at="2026-12-24T10:00:00Z",
     )
     art = SiteArtifactRecord(

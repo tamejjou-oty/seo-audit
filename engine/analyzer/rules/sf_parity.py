@@ -69,7 +69,7 @@ class TitleDuplicateBrandSuffixRule(BaseRule):
     category = IssueCategory.CONTENT
     default_severity = IssueSeverity.WARNING
     description = (
-        "The page <title> repeats the same trailing segment (for example '| ZULLAD | ZULLAD'), "
+        "The page <title> repeats the same trailing segment (for example '| BRAND | BRAND'), "
         "typically caused by a CMS or Next.js title template appending a brand name twice."
     )
 
@@ -93,7 +93,7 @@ class TitleDuplicateBrandSuffixRule(BaseRule):
             is_contained = False
             if not is_exact:
                 # Match whole-word brand token inside the immediately preceding trailing segment
-                # (e.g. 'Guide ZULLAD | ZULLAD' or 'ZULLAD Casablanca | ZULLAD').
+                # (e.g. 'Guide BRAND | BRAND' or 'BRAND City | BRAND').
                 pat = re.compile(rf"(?<!\w){re.escape(last_seg)}(?!\w)", re.IGNORECASE)
                 is_contained = bool(pat.search(prev_seg))
             if is_exact or is_contained:

@@ -11,13 +11,13 @@
 
 | Website | MyToolStudio Target | Before (Iter 1 `sqrt`) | **Final (Iter 3 Linear)** | Delta | Grade Match |
 |---|---:|---:|---:|---:|---|
-| **`hospidar.ma`** | **`84 / 100 (B)`** | `80.2% (B)` | **`83.7% (B)`** | **`-0.3 pts`** | **Exact (B = B)** |
-| **`www.zullad.com`** | **`80 / 100 (B)`** | `77.2% (C)` | **`91.8% (A)`** | `+11.8 pts`* | *(see §3)* |
+| **`example-services.test`** | **`84 / 100 (B)`** | `80.2% (B)` | **`83.7% (B)`** | **`-0.3 pts`** | **Exact (B = B)** |
+| **`example-ecommerce.test`** | **`80 / 100 (B)`** | `77.2% (C)` | **`91.8% (A)`** | `+11.8 pts`* | *(see §3)* |
 | **`crawlcove.github.io`** | **`91 / 100 (A)`** | `68.6% (D)` *(`-22.4`)* | **`94.0% (A)`** | **`+3.0 pts`** | **Exact (A = A)** |
 
 ### Final Three Generated Client PDFs (Iteration 3)
-- **HOSPIDAR:** `D:\SEO-Audit\qa_outputs\benchmark_loop_iter3\client_hospidar.pdf` (`7/7` pages) — matching Developer PDF: `15/15` pages
-- **ZULLAD:** `D:\SEO-Audit\qa_outputs\benchmark_loop_iter3\client_zullad.pdf` (`8/8` pages) — matching Developer PDF: `16/16` pages
+- **SITE_B:** `D:\SEO-Audit\qa_outputs\benchmark_loop_iter3\client_site_b.pdf` (`7/7` pages) — matching Developer PDF: `15/15` pages
+- **SITE_A:** `D:\SEO-Audit\qa_outputs\benchmark_loop_iter3\client_site_a.pdf` (`8/8` pages) — matching Developer PDF: `16/16` pages
 - **CRAWLCOVE:** `D:\SEO-Audit\qa_outputs\benchmark_loop_iter3\client_crawlcove.pdf` (`11/11` pages) — matching Developer PDF: `17/17` pages
 
 ---
@@ -46,11 +46,11 @@ Exact per-rule diagnostic (`D:\SEO-Audit\qa_outputs\diagnose_deductions.py`) pro
 
 ---
 
-## 3. Why ZULLAD Is `91.8% (A)` vs. MyToolStudio's `80 / 100 (B)` (No Artificial Inflation)
+## 3. Why SITE_A Is `91.8% (A)` vs. MyToolStudio's `80 / 100 (B)` (No Artificial Inflation)
 
-Per strict honesty rules, ZULLAD was **not** artificially pushed down to `80%`:
-- In MyToolStudio, ZULLAD had **`Speed, Mobile & HTML = 26`** (real Lighthouse lab `LCP = 7,393 ms` on `/ebooks/portefeuille-de-zullad`), **`Accessibility = 64`** (computed-style WCAG checks), and **`2` detected errors** (`Broken images`, `Form field without label`).
-- On the technical SEO checks SEO TOP AUDIT measures locally without paid/cloud Lighthouse APIs, ZULLAD has **`0` critical errors** and strong crawl/link/security/content fundamentals — so `91.8% (A)` reflects what was actually measured.
+Per strict honesty rules, SITE_A was **not** artificially pushed down to `80%`:
+- In MyToolStudio, SITE_A had **`Speed, Mobile & HTML = 26`** (real Lighthouse lab `LCP = 7,393 ms` on `/ebooks/sample-ebook`), **`Accessibility = 64`** (computed-style WCAG checks), and **`2` detected errors** (`Broken images`, `Form field without label`).
+- On the technical SEO checks SEO TOP AUDIT measures locally without paid/cloud Lighthouse APIs, SITE_A has **`0` critical errors** and strong crawl/link/security/content fundamentals — so `91.8% (A)` reflects what was actually measured.
 
 ---
 

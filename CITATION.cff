@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+title: SEO TOP AUDIT
+message: >-
+  If you use this software in research, technical evaluations, or published
+  articles, please cite it using the metadata below.
+type: software
+authors:
+  - family-names: tamejjou
+    given-names: othmane
+    alias: tamejjou-oty
+repository-code: https://github.com/tamejjou-oty/seo-audit
+url: https://github.com/tamejjou-oty/seo-audit
+license: MIT
+version: 2.0.3
+date-released: '2026-12-26'
+keywords:
+  - seo
+  - seo-audit
+  - technical-seo
+  - website-crawler
+  - tauri
+  - react
+  - python
+  - sqlite

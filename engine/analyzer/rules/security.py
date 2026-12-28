@@ -6,7 +6,7 @@ and missing HTTP security headers (HSTS, X-Content-Type-Options, X-Frame-Options
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from engine.analyzer.base import BaseRule
 from engine.analyzer.models import Finding, IssueCategory, IssueSeverity

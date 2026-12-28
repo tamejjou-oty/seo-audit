@@ -12,9 +12,7 @@ from __future__ import annotations
 
 from typing import Any
 
-import pytest
-
-from engine.analyzer.models import AuditAnalysisContext, IssueCategory, IssueSeverity
+from engine.analyzer.models import AuditAnalysisContext, IssueSeverity
 from engine.analyzer.rules.content import EmptyHeadingRule, LowTextRatioRule
 from engine.analyzer.rules.images import (
     ImageOversizedRule,
@@ -46,7 +44,6 @@ from engine.storage.models import (
     LinkRecord,
     PageRecord,
     PageSeoMetadata,
-    SubresourceRecord,
 )
 
 

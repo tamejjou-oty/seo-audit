@@ -8,9 +8,9 @@
 
 ---
 
-## 1. Root-Cause Investigation: Why HOSPIDAR Received `47.1%`
+## 1. Root-Cause Investigation: Why SITE_B Received `47.1%`
 
-Read-only inspection of the stored production run `349ee866` (`https://hospidar.ma`, `82` pages, `completed`):
+Read-only inspection of the stored production run `349ee866` (`https://example-services.test`, `82` pages, `completed`):
 
 - **Critical errors:** **`0`** (no broken pages, no 5xx errors, no JSON-LD errors, no invalid canonicals)
 - **Warnings:** **`289`**, heavily concentrated in just a few **repeated site-wide template rules**:
@@ -53,7 +53,7 @@ Upgraded the Client PDF into a polished, paying-client-ready deliverable:
 
 ## 4. Fresh 3-Site Benchmark & All-Format Export Results (`max_pages=100, max_depth=4`)
 
-| Metric | `hospidar.ma` | `zullad.com` | `crawlcove.github.io/seo-test-site` |
+| Metric | `example-services.test` | `example-ecommerce.test` | `crawlcove.github.io/seo-test-site` |
 |---|---:|---:|---:|
 | Status / Duration | `completed` / `6.03s` | `completed` / `13.23s` | `completed` / `8.29s` |
 | Pages Crawled (`OK / 3xx / Err / Blocked`) | `61` (`60 / 1 / 0 / 0`) | `66` (`66 / 0 / 0 / 0`) | `84` (`78 / 2 / 3 / 1`) |
@@ -69,7 +69,7 @@ Upgraded the Client PDF into a polished, paying-client-ready deliverable:
 | JSON Export (rows, size) | `391` rows (`355,550` B) | `436` rows (`236,128` B) | `284` rows (`173,535` B) |
 | HTML Export (rows, size) | `61` rows (`38,869` B) | `66` rows (`49,163` B) | `84` rows (`58,674` B) |
 
-**Key benchmark insight:** Notice how `crawlcove` (deliberately broken test site with **8 real critical errors**) scored `89%` under the naive raw formula — *higher* than clean site `zullad.com` (`73.9%`). With the **Template-Adjusted Diagnostic Score**, `zullad.com` (`80.8%`) rightly ranks highest, `hospidar.ma` (`72.2%`) reflects real recurring template issues with 0 critical errors, and `crawlcove` (`72.8%`) reflects its 5 distinct critical rule failures.
+**Key benchmark insight:** Notice how `crawlcove` (deliberately broken test site with **8 real critical errors**) scored `89%` under the naive raw formula — *higher* than clean site `example-ecommerce.test` (`73.9%`). With the **Template-Adjusted Diagnostic Score**, `example-ecommerce.test` (`80.8%`) rightly ranks highest, `example-services.test` (`72.2%`) reflects real recurring template issues with 0 critical errors, and `crawlcove` (`72.8%`) reflects its 5 distinct critical rule failures.
 
 ---
 

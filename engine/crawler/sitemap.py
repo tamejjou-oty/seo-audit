@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Sequence
 
-from engine.common.url_utils import get_hostname, is_internal_url, is_valid_url, normalize_url
+from engine.common.url_utils import is_internal_url, is_valid_url, normalize_url
 
 if TYPE_CHECKING:
     from engine.crawler.http_client import HttpClient

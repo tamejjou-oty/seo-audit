@@ -53,13 +53,13 @@ function formatRunDate(iso: string | null | undefined): string {
   })
 }
 
-export function formatScoreDeltaPoints(delta: number | null): string {
+function formatScoreDeltaPoints(delta: number | null): string {
   if (delta === null || Number.isNaN(delta)) return 'N/A'
   const sign = delta > 0 ? '+' : ''
   return `${sign}${delta.toFixed(1)} pts`
 }
 
-export function validateCrawlSelection(
+function validateCrawlSelection(
   previousRun: AuditRunSummary | undefined,
   currentRun: AuditRunSummary | undefined
 ): string | null {
@@ -141,9 +141,11 @@ export function CompareWorkspace({
         (r, idx) => idx > i && normalizeDomain(r.seed_url) === dom
       )
       if (prev) {
-        setCurrentRunId(curr.id)
-        setPreviousRunId(prev.id)
-        return
+        const timer = window.setTimeout(() => {
+          setCurrentRunId(curr.id)
+          setPreviousRunId(prev.id)
+        }, 0)
+        return () => window.clearTimeout(timer)
       }
     }
   }, [completedRuns, previousRunId, currentRunId])

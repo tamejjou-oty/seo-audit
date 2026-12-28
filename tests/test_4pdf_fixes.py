@@ -1,9 +1,8 @@
-"""Regression tests for ZULLAD four-PDF audit accuracy & reporting fixes."""
+"""Regression tests for SAMPLE_SITE four-PDF audit accuracy & reporting fixes."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from pathlib import Path
 
 from engine.analyzer.models import IssueCategory, IssueSeverity
 from engine.reports.client_report import ClientReportGenerator
@@ -46,7 +45,7 @@ def _make_sample_report_data(*, render_js: bool) -> AuditReportData:
     run = AuditRun(
         id="11111111-2222-3333-4444-555555555555",
         project_id="proj-1",
-        seed_url="https://www.zullad.com/",
+        seed_url="https://example.test/",
         status=AuditStatus.COMPLETED,
         started_at=now,
         completed_at=now,
@@ -54,16 +53,16 @@ def _make_sample_report_data(*, render_js: bool) -> AuditReportData:
     )
     project = Project(
         id="proj-1",
-        name="www.zullad.com",
-        domain="www.zullad.com",
+        name="example.test",
+        domain="example.test",
         created_at=now,
         updated_at=now,
     )
     p1 = PageRecord(
         id=1,
         audit_run_id=run.id,
-        url="https://www.zullad.com/contact",
-        final_url="https://www.zullad.com/contact",
+        url="https://example.test/contact",
+        final_url="https://example.test/contact",
         status_code=200,
         depth=1,
         content_type="text/html",
@@ -75,8 +74,8 @@ def _make_sample_report_data(*, render_js: bool) -> AuditReportData:
     p2 = PageRecord(
         id=2,
         audit_run_id=run.id,
-        url="https://www.zullad.com/contact?pack=site-vitrine",
-        final_url="https://www.zullad.com/contact?pack=site-vitrine",
+        url="https://example.test/contact?pack=site-vitrine",
+        final_url="https://example.test/contact?pack=site-vitrine",
         status_code=200,
         depth=2,
         content_type="text/html",
@@ -89,12 +88,12 @@ def _make_sample_report_data(*, render_js: bool) -> AuditReportData:
         1: PageSeoMetadata(
             page_id=1,
             audit_run_id=run.id,
-            canonical_url="https://www.zullad.com/contact",
+            canonical_url="https://example.test/contact",
         ),
         2: PageSeoMetadata(
             page_id=2,
             audit_run_id=run.id,
-            canonical_url="https://www.zullad.com/contact",
+            canonical_url="https://example.test/contact",
         ),
     }
     issues = [
@@ -151,7 +150,7 @@ def _make_sample_report_data(*, render_js: bool) -> AuditReportData:
     return AuditReportData(
         audit_run=run,
         project=project,
-        domain="www.zullad.com",
+        domain="example.test",
         seed_url=run.seed_url,
         audit_date="December 24, 2026",
         pages=[p1, p2],
@@ -223,5 +222,5 @@ def test_noindex_info_never_reduces_health_score() -> None:
             details={},
         )
     ]
-    score = compute_template_adjusted_score(issues_with_noindex, 10, {1: "https://www.zullad.com/blog"})
+    score = compute_template_adjusted_score(issues_with_noindex, 10, {1: "https://example.test/blog"})
     assert score == 100.0

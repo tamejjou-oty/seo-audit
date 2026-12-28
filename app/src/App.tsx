@@ -268,7 +268,10 @@ function App() {
   useEffect(() => {
     if (!hasUserChangedProject && !selectedProjectId && projects.length > 0) {
       const defaultProj = projects[0]
-      setSelectedProjectId(defaultProj.id)
+      const timer = window.setTimeout(() => {
+        setSelectedProjectId(defaultProj.id)
+      }, 0)
+      return () => window.clearTimeout(timer)
     }
   }, [projects, selectedProjectId, hasUserChangedProject])
 
@@ -279,12 +282,16 @@ function App() {
       (latestFinishedAudit.status === 'completed' || latestFinishedAudit.status === 'max_pages_reached')
     ) {
       const pid = latestFinishedAudit.project_id
-      if (pid) {
-        setSelectedProjectId(pid)
-      }
-      setWorkspaceInitialAuditRunId(latestFinishedAudit.audit_run_id)
-      setSelectedReportAuditId(latestFinishedAudit.audit_run_id)
-      void loadProjects()
+      const runId = latestFinishedAudit.audit_run_id
+      const timer = window.setTimeout(() => {
+        if (pid) {
+          setSelectedProjectId(pid)
+        }
+        setWorkspaceInitialAuditRunId(runId)
+        setSelectedReportAuditId(runId)
+        void loadProjects()
+      }, 0)
+      return () => window.clearTimeout(timer)
     }
   }, [latestFinishedAudit, loadProjects])
 
@@ -395,7 +402,7 @@ function App() {
 
   function cleanDecorative(str?: string | null): string {
     if (!str) return ''
-    return str.replace(/^[\s↗→▶►🔗🌐●•›»\-*–—"']+|[\s"']+$/g, '')
+    return str.replace(/^[\s↗→▶►🔗🌐●•›»\-*–—"']+|[\s"']+$/gu, '')
   }
 
   function extractDomain(seedUrl: string): string {
@@ -411,9 +418,11 @@ function App() {
   // Smooth live progress bar & elapsed timer during PDF generation
   useEffect(() => {
     if (!isGeneratingReport) {
-      setReportElapsedSec(0)
-      setReportProgressPct(0)
-      return
+      const reset = window.setTimeout(() => {
+        setReportElapsedSec(0)
+        setReportProgressPct(0)
+      }, 0)
+      return () => window.clearTimeout(reset)
     }
     const targetAudit = auditRuns.find((r) => r.id === generatingAuditId)
     const pages = targetAudit?.pages_crawled ?? 0
@@ -426,8 +435,10 @@ function App() {
       (isDev ? 8 : 5)
 
     const startedAt = Date.now()
-    setReportElapsedSec(0)
-    setReportProgressPct(4)
+    const init = window.setTimeout(() => {
+      setReportElapsedSec(0)
+      setReportProgressPct(4)
+    }, 0)
 
     const timer = window.setInterval(() => {
       const elapsed = (Date.now() - startedAt) / 1000
@@ -438,7 +449,10 @@ function App() {
       setReportProgressPct(Math.max(4, Math.min(95, Math.round(smooth))))
     }, 250)
 
-    return () => window.clearInterval(timer)
+    return () => {
+      window.clearTimeout(init)
+      window.clearInterval(timer)
+    }
   }, [isGeneratingReport, generatingAuditId, reportTypeChoice, auditRuns])
 
   async function handleGenerateReport(auditRunId: string, type: ReportType, lang: ReportLanguage = reportLanguage) {
@@ -527,7 +541,7 @@ function App() {
       scheme = match[0].toLowerCase()
       cleaned = cleaned.slice(scheme.length)
     }
-    cleaned = cleaned.replace(/^[\s↗→▶►🔗🌐●•›»\-*–—]+|[\s↗→▶►🔗🌐●•›»\-*–—]+$/g, '')
+    cleaned = cleaned.replace(/^[\s↗→▶►🔗🌐●•›»\-*–—]+|[\s↗→▶►🔗🌐●•›»\-*–—]+$/gu, '')
     const slashIdx = cleaned.indexOf('/')
     if (slashIdx !== -1) {
       cleaned = cleaned.slice(0, slashIdx).replace(/\s+/g, '') + cleaned.slice(slashIdx)
@@ -540,7 +554,7 @@ function App() {
       return
     }
 
-    let url = (scheme || 'https://') + cleaned
+    const url = (scheme || 'https://') + cleaned
 
     try {
       const parsed = new URL(url)
@@ -672,7 +686,7 @@ function App() {
             </div>
             <span className="profile-menu">•••</span>
           </button>
-          <div className="version">SEO Audit v0.1.0</div>
+          <div className="version">SEO TOP AUDIT v2.0.3</div>
         </div>
       </aside>
 
@@ -2706,7 +2720,9 @@ function App() {
                         setCrawlSettings(defaults)
                         try {
                           localStorage.setItem('seo_top_audit_crawl_settings', JSON.stringify(defaults))
-                        } catch {}
+                        } catch {
+                          // Ignore localStorage quota/availability errors
+                        }
                       }}
                     >
                       Reset Defaults
@@ -2725,7 +2741,9 @@ function App() {
                         onClick={() => {
                           try {
                             localStorage.setItem('seo_top_audit_crawl_settings', JSON.stringify(crawlSettings))
-                          } catch {}
+                          } catch {
+                            // Ignore localStorage quota/availability errors
+                          }
                           setShowCrawlSettingsModal(false)
                         }}
                       >

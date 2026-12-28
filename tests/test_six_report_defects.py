@@ -16,29 +16,27 @@ from engine.storage.migrations import MigrationRunner
 from engine.storage.models import PageRecord, PageSeoMetadata
 from engine.storage.repositories import (
     AuditRunRepository,
-    IssueRepository,
     PageRepository,
     PageSeoMetadataRepository,
     ProjectRepository,
-    SiteArtifactRepository,
 )
 
 
 def test_defect_1_query_param_canonical_excluded_from_sitemap(tmp_path: Path) -> None:
-    assert _normalize_compare_url("https://www.zullad.com/search?page=2") != _normalize_compare_url(
-        "https://www.zullad.com/search"
+    assert _normalize_compare_url("https://example.test/search?page=2") != _normalize_compare_url(
+        "https://example.test/search"
     )
     db = DatabaseManager(str(tmp_path / "d1.db"))
     MigrationRunner(db).migrate()
-    proj = ProjectRepository(db).create_project("D1", "https://www.zullad.com")
-    run = AuditRunRepository(db).create_audit_run(proj.id, "https://www.zullad.com", {"max_pages": 10})
+    proj = ProjectRepository(db).create_project("D1", "https://example.test")
+    run = AuditRunRepository(db).create_audit_run(proj.id, "https://example.test", {"max_pages": 10})
     pr = PageRepository(db)
     mr = PageSeoMetadataRepository(db)
 
-    p_main = pr.insert_page(PageRecord(audit_run_id=run.id, url="https://www.zullad.com/shop", final_url="https://www.zullad.com/shop", status_code=200, content_type="text/html"))
-    p_param = pr.insert_page(PageRecord(audit_run_id=run.id, url="https://www.zullad.com/shop?page=2", final_url="https://www.zullad.com/shop?page=2", status_code=200, content_type="text/html"))
-    mr.insert_metadata(PageSeoMetadata(page_id=p_main.id, audit_run_id=run.id, canonical_url="https://www.zullad.com/shop"))
-    mr.insert_metadata(PageSeoMetadata(page_id=p_param.id, audit_run_id=run.id, canonical_url="https://www.zullad.com/shop"))
+    p_main = pr.insert_page(PageRecord(audit_run_id=run.id, url="https://example.test/shop", final_url="https://example.test/shop", status_code=200, content_type="text/html"))
+    p_param = pr.insert_page(PageRecord(audit_run_id=run.id, url="https://example.test/shop?page=2", final_url="https://example.test/shop?page=2", status_code=200, content_type="text/html"))
+    mr.insert_metadata(PageSeoMetadata(page_id=p_main.id, audit_run_id=run.id, canonical_url="https://example.test/shop"))
+    mr.insert_metadata(PageSeoMetadata(page_id=p_param.id, audit_run_id=run.id, canonical_url="https://example.test/shop"))
 
     recon = build_sitemap_reconciliation(db, run.id)
     sm = generate_xml_sitemap(db, run.id, output_dir=tmp_path / "sm")
@@ -59,8 +57,8 @@ def test_defect_3_5_6_canonical_priority_and_heuristics() -> None:
     assert "heuristic" in get_heuristic_note("thin_content").lower()
 
 
-def test_completeness_validator_on_real_zullad_db() -> None:
-    db_path = Path(r"D:\SEO-Audit\qa_outputs\LIVE_FINAL_APPLICATION_TEST\zullad_live.db")
+def test_completeness_validator_on_real_sample_db() -> None:
+    db_path = Path(r"D:\SEO-Audit\qa_outputs\LIVE_FINAL_APPLICATION_TEST\sample_live.db")
     if not db_path.exists():
         return
     db = DatabaseManager(str(db_path))

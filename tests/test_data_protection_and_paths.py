@@ -2,16 +2,15 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
 
 from engine.crawler.crawler import CrawlConfig, CrawlStats
 from engine.crawler.js_renderer import (
+    _RENDER_SEMAPHORE,
     BLOCKED_RESOURCE_TYPES,
     DEFAULT_MAX_CONCURRENT_RENDERS,
-    _RENDER_SEMAPHORE,
 )
 from engine.storage.database import DatabaseManager
 from engine.storage.models import AuditStatus, IssueRecord

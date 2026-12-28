@@ -9,7 +9,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 from xml.sax.saxutils import escape
 
-from reportlab.lib.colors import HexColor
 from reportlab.lib.enums import TA_RIGHT
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.platypus import KeepTogether, Paragraph, Spacer, Table, TableStyle
@@ -20,11 +19,7 @@ from engine.reports.styles import (
     COLOR_ACCENT,
     COLOR_BG_CARD,
     COLOR_BORDER,
-    COLOR_PRIMARY,
     COLOR_PRIMARY_LIGHT,
-    COLOR_SUCCESS,
-    COLOR_TEXT_MUTED,
-    COLOR_WARNING,
     COLOR_WHITE,
     ReportStyles,
 )

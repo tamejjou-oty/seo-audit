@@ -522,7 +522,7 @@ def test_link_internal_targets_pre_existing_preserved(
     updated = link_repo.link_internal_targets(audit_id)
     assert updated == 0
 
-    reloaded = next(l for l in link_repo.get_links_by_source_page(audit_id, p1.id) if l.id == l1.id)
+    reloaded = next(lnk for lnk in link_repo.get_links_by_source_page(audit_id, p1.id) if lnk.id == l1.id)
     assert reloaded.target_page_id == p2.id
 
 
@@ -550,7 +550,7 @@ def test_link_internal_targets_duplicate_final_urls_deterministic(
     updated = link_repo.link_internal_targets(audit_id)
     assert updated == 1
 
-    reloaded = next(l for l in link_repo.get_links_by_source_page(audit_id, p1.id) if l.id == l_dest.id)
+    reloaded = next(lnk for lnk in link_repo.get_links_by_source_page(audit_id, p1.id) if lnk.id == l_dest.id)
     assert reloaded.target_page_id == min(p1.id, p2.id)
 
 
@@ -570,7 +570,7 @@ def test_link_internal_targets_idempotent_repeated_execution(
     assert link_repo.link_internal_targets(audit_id) == 0
     assert link_repo.link_internal_targets(audit_id) == 0
 
-    reloaded = next(l for l in link_repo.get_links_by_source_page(audit_id, p1.id) if l.id == l1.id)
+    reloaded = next(lnk for lnk in link_repo.get_links_by_source_page(audit_id, p1.id) if lnk.id == l1.id)
     assert reloaded.target_page_id == p1.id
 
 
@@ -589,7 +589,7 @@ def test_link_internal_targets_cross_audit_isolation(
     p2_id = p_repo.create_project("P2", "p2.com").id
     audit_2 = a_repo.create_audit_run(p2_id, "https://p2.com", CrawlConfig("https://p2.com")).id
 
-    p_a1 = page_repo.insert_page(PageRecord(audit_1, "https://example.com/page", "https://example.com/page", 200))
+    page_repo.insert_page(PageRecord(audit_1, "https://example.com/page", "https://example.com/page", 200))
     p_a2 = page_repo.insert_page(PageRecord(audit_2, "https://example.com/page", "https://example.com/page", 200))
 
     # Link in audit 2
@@ -604,12 +604,12 @@ def test_link_internal_targets_cross_audit_isolation(
 
     # Resolving audit 1 must not touch audit 2
     assert link_repo.link_internal_targets(audit_1) == 0
-    reloaded_a2 = next(l for l in link_repo.get_links_by_source_page(audit_2, p_a2.id) if l.id == l_a2.id)
+    reloaded_a2 = next(lnk for lnk in link_repo.get_links_by_source_page(audit_2, p_a2.id) if lnk.id == l_a2.id)
     assert reloaded_a2.target_page_id is None
 
     # Resolving audit 2 links to p_a2 in audit 2, never p_a1
     assert link_repo.link_internal_targets(audit_2) == 1
-    reloaded_a2 = next(l for l in link_repo.get_links_by_source_page(audit_2, p_a2.id) if l.id == l_a2.id)
+    reloaded_a2 = next(lnk for lnk in link_repo.get_links_by_source_page(audit_2, p_a2.id) if lnk.id == l_a2.id)
     assert reloaded_a2.target_page_id == p_a2.id
 
 

@@ -78,7 +78,7 @@ Modified files:
 | Frontend unit tests (`node --test --experimental-strip-types`) | **211 passed, 0 failed** in `0.49s` |
 | `git diff --check app/` | **Passed (exit 0)** |
 | Visual check of `seo-top-audit-icon.png` and `seo-top-audit-logo.png` | **Passed** |
-| Real Windows GUI build & launch verification (`cargo` / `tauri build` / `npm.cmd run build`) | **Not verified in sandbox** — `C:\Users\tamej\.rustup` is inaccessible (`os error 183`) and `npm.ps1` is blocked by PowerShell execution policy |
+| Real Windows GUI build & launch verification (`cargo` / `tauri build` / `npm.cmd run build`) | **Not verified in sandbox** — `<USER_HOME>\.rustup` is inaccessible (`os error 183`) and `npm.ps1` is blocked by PowerShell execution policy |
 
 ## 5. Next Step to Verify Live Windows GUI
 

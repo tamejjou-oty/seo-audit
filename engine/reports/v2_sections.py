@@ -515,7 +515,7 @@ def build_v2_developer_appendices(data: Any, styles: Any, table_style: Any) -> l
                     body_html = f"{urls_html}{note_html}"
                 else:
                     code_html = f"<b>{escape(code)}</b><br/><i>part {idx}/{total_chunks}</i>"
-                    cnt_html = f"cont."
+                    cnt_html = "cont."
                     body_html = urls_html
                 reg_rows.append([
                     Paragraph(code_html, styles.table_cell),

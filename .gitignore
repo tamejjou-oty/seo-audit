@@ -45,7 +45,12 @@ qa_outputs/*
 # Backups
 backups/*
 
-# Local Rust and npm caches
+# Local Rust, pip, and npm caches
 .cargo/
 .npm-cache/
+.pip-cache/
 target/
+
+# Bundled binaries and release installers
+app/src-tauri/binaries/
+release/

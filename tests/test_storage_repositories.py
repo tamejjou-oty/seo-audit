@@ -1128,14 +1128,14 @@ def test_stage_b_ten_mandatory_regression_scenarios(db: DatabaseManager) -> None
     run7_full = a_repo.get_audit_run_by_id(aid7, include_discovered_urls=True)
     assert run7_full is not None
     assert run7_full.total_discovered_urls == run7.total_discovered_urls == 2500
-    assert run7_full.discovered_urls_complete == run7.discovered_urls_complete == False
-    assert run7_full.to_dict()["discovered_urls_complete"] == run7.to_dict()["discovered_urls_complete"] == False
+    assert run7_full.discovered_urls_complete == run7.discovered_urls_complete is False
+    assert run7_full.to_dict()["discovered_urls_complete"] == run7.to_dict()["discovered_urls_complete"] is False
 
     run5_full = a_repo.get_audit_run_by_id(aid5, include_discovered_urls=True)
     assert run5_full is not None
     assert run5_full.total_discovered_urls == run5.total_discovered_urls == 250
-    assert run5_full.discovered_urls_complete == run5.discovered_urls_complete == True
-    assert run5_full.to_dict()["discovered_urls_complete"] == run5.to_dict()["discovered_urls_complete"] == True
+    assert run5_full.discovered_urls_complete == run5.discovered_urls_complete is True
+    assert run5_full.to_dict()["discovered_urls_complete"] == run5.to_dict()["discovered_urls_complete"] is True
 
     # 10. to_dict() must expose the exact same contract for discovered_urls_complete across all cases
     for r in [run1, run2, run3, run4, run5, run6, run7, run8, run7_full, run5_full]:

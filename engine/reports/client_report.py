@@ -14,6 +14,13 @@ from xml.sax.saxutils import escape
 from reportlab.platypus import KeepTogether, PageBreak, Paragraph, Spacer, Table, TableStyle
 
 from engine.reports.bidi import shape_bidi_text
+from engine.reports.components import (
+    create_badge,
+    create_callout_box,
+    create_header_banner,
+    create_kpi_summary_grid,
+    create_severity_bar_drawing,
+)
 from engine.reports.i18n import normalize_report_language, tr
 from engine.reports.i18n_kb import get_localized_area_desc, get_localized_client_issue
 from engine.reports.intelligence_sections import (
@@ -22,21 +29,14 @@ from engine.reports.intelligence_sections import (
     build_keyword_performance_section,
     build_module_coverage_matrix,
 )
+from engine.reports.knowledge_base import (
+    CATEGORY_CLIENT_INFO,
+    get_client_issue_knowledge,
+)
 from engine.reports.snapshot_sections import (
     build_diagnostics_block,
     build_homepage_snapshot_block,
     build_keyword_usage_matrix,
-)
-from engine.reports.components import (
-    create_badge,
-    create_callout_box,
-    create_header_banner,
-    create_kpi_summary_grid,
-    create_severity_bar_drawing,
-)
-from engine.reports.knowledge_base import (
-    CATEGORY_CLIENT_INFO,
-    get_client_issue_knowledge,
 )
 from engine.reports.styles import (
     COLOR_BG_CARD,

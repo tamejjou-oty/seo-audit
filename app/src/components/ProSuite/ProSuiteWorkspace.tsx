@@ -93,13 +93,13 @@ export function ProSuiteWorkspace({ auditRuns }: Props) {
 
   useEffect(() => {
     if (!selectedRunId && auditRuns.length > 0) {
-      setSelectedRunId(auditRuns[0].id);
+      const firstId = auditRuns[0].id;
+      const timer = window.setTimeout(() => {
+        setSelectedRunId(firstId);
+      }, 0);
+      return () => window.clearTimeout(timer);
     }
   }, [auditRuns, selectedRunId]);
-
-  useEffect(() => {
-    void refreshAutomationAndIntegrations();
-  }, []);
 
   async function refreshAutomationAndIntegrations() {
     try {
@@ -129,6 +129,13 @@ export function ProSuiteWorkspace({ auditRuns }: Props) {
       // ignore initial offline load errors
     }
   }
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void refreshAutomationAndIntegrations();
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   async function runAction(label: string, fn: () => Promise<void>) {
     setBusy(label);

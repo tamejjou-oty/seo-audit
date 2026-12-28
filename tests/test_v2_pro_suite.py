@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import io
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -25,13 +24,17 @@ from engine.intelligence.near_duplicate import (
     find_near_duplicate_pairs,
     hamming_distance,
 )
-from engine.intelligence.segmentation import SegmentRule, auto_detect_segments, compute_segmentation_report
+from engine.intelligence.segmentation import (
+    SegmentRule,
+    auto_detect_segments,
+    compute_segmentation_report,
+)
 from engine.intelligence.semantic_clustering import cluster_pages_semantically
 from engine.intelligence.spelling_grammar import check_text_local
 from engine.mcp_server import SeoMcpServer
 from engine.storage.database import DatabaseManager
 from engine.storage.migrations import MigrationRunner
-from engine.storage.models import AuditRun, IssueRecord, PageRecord, PageSeoMetadata, Project
+from engine.storage.models import PageRecord, PageSeoMetadata
 from engine.storage.repositories import (
     AuditRunRepository,
     IssueRepository,
@@ -320,7 +323,7 @@ def test_mcp_server_and_crawl_config_auth(tmp_path: Path) -> None:
     try:
         mcp = SeoMcpServer(db)
         init_resp = mcp.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize"})
-        assert init_resp and init_resp["result"]["serverInfo"]["version"] == "2.0.0"
+        assert init_resp and init_resp["result"]["serverInfo"]["version"] == "2.0.3"
 
         list_resp = mcp.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         tool_names = {t["name"] for t in list_resp["result"]["tools"]}

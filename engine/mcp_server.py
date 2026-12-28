@@ -20,9 +20,9 @@ from engine.intelligence.semantic_clustering import analyze_semantic_clustering_
 from engine.storage.database import DatabaseManager
 from engine.storage.migrations import MigrationRunner
 from engine.storage.paths import DEFAULT_DB_PATH
-from engine.storage.repositories import AuditRunRepository, IssueRepository, PageRepository
+from engine.storage.repositories import AuditRunRepository, IssueRepository
 
-SERVER_INFO = {"name": "seo-top-audit-mcp", "version": "2.0.0"}
+SERVER_INFO = {"name": "seo-top-audit-mcp", "version": "2.0.3"}
 
 TOOLS_SCHEMA: list[dict[str, Any]] = [
     {

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
-from engine.crawler.crawler import CrawlConfig, Crawler, CrawlStats, CrawledPage
+from engine.crawler.crawler import CrawlConfig, CrawledPage, Crawler, CrawlStats
 from engine.crawler.http_client import HttpResponse
 from engine.crawler.js_renderer import RendererCapabilities, render_url_locally
 from engine.crawler.sitemap import SitemapDiscovery

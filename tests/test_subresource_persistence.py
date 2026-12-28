@@ -36,6 +36,7 @@ Verifies:
 from __future__ import annotations
 
 import sqlite3
+
 import pytest
 
 from engine.analyzer.engine import AnalysisEngine
@@ -46,9 +47,7 @@ from engine.storage.batch_writer import AuditBatchWriter
 from engine.storage.database import DatabaseManager
 from engine.storage.migrations import MigrationRunner
 from engine.storage.models import (
-    AuditRun,
     PageRecord,
-    Project,
     SubresourceRecord,
     is_eligible_subresource_url,
 )
@@ -206,7 +205,6 @@ class TestSubresourceSchemaAndMigration:
         proj_id, audit_id = test_context
         page_repo = PageRepository(db)
         sub_repo = SubresourceRepository(db)
-        audit_repo = AuditRunRepository(db)
 
         page = page_repo.insert_page(
             PageRecord(

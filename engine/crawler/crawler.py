@@ -15,7 +15,7 @@ import urllib.robotparser
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Callable, Final
+from typing import Any, Callable, Final
 
 from engine.common.url_utils import (
     get_hostname,

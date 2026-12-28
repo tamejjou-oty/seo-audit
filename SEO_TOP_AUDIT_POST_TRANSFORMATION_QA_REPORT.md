@@ -24,7 +24,7 @@
 
 ## 2. Live Real-World Crawl Results (Isolated QA DB)
 
-| Metric | `zullad.com` | `hospidar.ma` | `crawlcove.github.io/seo-test-site` |
+| Metric | `example-ecommerce.test` | `example-services.test` | `crawlcove.github.io/seo-test-site` |
 |---|---:|---:|---:|
 | Audit Status | `max_pages_reached` | `max_pages_reached` | `max_pages_reached` |
 | Max Pages / Depth | `40` / `3` | `40` / `3` | `60` / `4` |
@@ -43,8 +43,8 @@
 | 6-Sheet XLSX Size / Valid ZIP | `117,029` B / **Valid** | `132,950` B / **Valid** | `98,973` B / **Valid** |
 
 ### Top Findings Highlights
-- **`zullad.com`:** `heading_hierarchy_skipped` (40), `image_empty_alt` (40), `image_missing_dimensions` (40), `excessive_scripts` (37), `structured_data_missing` (35), `meta_description_too_long` (17), `thin_content` (15), `title_too_long` (13).
-- **`hospidar.ma`:** `excessive_scripts` (39), `image_empty_alt` (34), `image_missing_dimensions` (34), `thin_content` (18), `canonical_missing` (17), `title_duplicate` (17), `meta_description_duplicate` (17), `noindex_directive` (13), `h1_missing` (11).
+- **`example-ecommerce.test`:** `heading_hierarchy_skipped` (40), `image_empty_alt` (40), `image_missing_dimensions` (40), `excessive_scripts` (37), `structured_data_missing` (35), `meta_description_too_long` (17), `thin_content` (15), `title_too_long` (13).
+- **`example-services.test`:** `excessive_scripts` (39), `image_empty_alt` (34), `image_missing_dimensions` (34), `thin_content` (18), `canonical_missing` (17), `title_duplicate` (17), `meta_description_duplicate` (17), `noindex_directive` (13), `h1_missing` (11).
 - **`crawlcove.github.io/seo-test-site`:** `security_headers_missing` (58), `missing_favicon` (51), `missing_manifest` (51), `structured_data_missing` (41), `h2_missing` (6), `thin_content` (3), plus **4 critical errors** and accurately classified **1 error (`sold-out.html` HTTP 404) + 1 robots-blocked page**.
 
 ---
@@ -69,7 +69,7 @@ Every generated `.xlsx` passed:
 
 Checked flowable text extracted directly from all 3 live audits:
 - All 3 contain: `Executive Overview`, `What Is Working Well`, `Report Scope`, `What We Found by Area`, `Prioritized Next Steps`, `Health Score is an internal diagnostic benchmark`, `not an official Google ranking score`, `AI Search`, and `llms.txt`.
-- `zullad` & `hospidar` include `Loading Speed` (`crawlcove` had 0 performance issues, cleanly omitted).
+- `site_a` & `site_b` include `Loading Speed` (`crawlcove` had 0 performance issues, cleanly omitted).
 - **Zero leaked developer jargon** (`X-Robots-Tag`, `canonical_missing`, `hreflang_non_reciprocal`, `JSON-LD`, `ROBOTS BLOCKED`, `response_uncompressed`, `excessive_scripts`) across all 3 Client PDFs.
 
 ---
@@ -87,7 +87,7 @@ Checked flowable text extracted directly from all 3 live audits:
 
 | Check | Before Launch | After Launch |
 |---|---:|---:|
-| Path | `C:\Users\tamej\AppData\Local\com.seoaudit.desktop\seo_audit.db` | Same |
+| Path | `<USER_HOME>\AppData\Local\com.seoaudit.desktop\seo_audit.db` | Same |
 | Projects | `9` | **`9`** |
 | Audit Runs | `48` | **`48`** |
 | Pages | `20,040` | **`20,040`** |
@@ -109,8 +109,8 @@ Checked flowable text extracted directly from all 3 live audits:
 
 - `qa_live_audits.db`
 - `qa_summary.json`
-- `qa_client_{zullad,hospidar,crawlcove}.pdf`
-- `qa_developer_{zullad,hospidar,crawlcove}.pdf`
-- `qa_workbook_{zullad,hospidar,crawlcove}.xlsx`
+- `qa_client_{site_a,site_b,crawlcove}.pdf`
+- `qa_developer_{site_a,site_b,crawlcove}.pdf`
+- `qa_workbook_{site_a,site_b,crawlcove}.xlsx`
 - `qa_ipc_workbook_test.xlsx`
 - `js_render_test.html`, `test_js_render.py`, `run_live_qa.py`

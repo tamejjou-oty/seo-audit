@@ -17,7 +17,6 @@ Zero mandatory paid APIs, cloud services, or GPU models.
 
 from __future__ import annotations
 
-import math
 import re
 import unicodedata
 from collections import Counter, defaultdict

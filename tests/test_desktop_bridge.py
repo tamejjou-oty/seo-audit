@@ -20,7 +20,7 @@ from engine.crawler.http_client import HttpResponse
 from engine.desktop_bridge import PROTOCOL_VERSION, DesktopBridge
 from engine.storage.database import DatabaseManager
 from engine.storage.migrations import MigrationRunner
-from engine.storage.models import AuditStatus, IssueRecord, LinkRecord, PageRecord, PageSeoMetadata
+from engine.storage.models import AuditStatus, LinkRecord, PageRecord, PageSeoMetadata
 from engine.storage.repositories import (
     AuditRunRepository,
     IssueRepository,
@@ -1348,7 +1348,7 @@ def test_list_audit_runs_unlimited_mode_limit_zero(
         audit_repo.create_audit_run(p1.id, f"https://alpha.com/{i}", CrawlConfig(seed_url=f"https://alpha.com/{i}"))
         for i in range(6)
     ]
-    p2_runs = [
+    [
         audit_repo.create_audit_run(p2.id, f"https://beta.com/{i}", CrawlConfig(seed_url=f"https://beta.com/{i}"))
         for i in range(4)
     ]
@@ -1921,7 +1921,7 @@ def test_list_pages_filters_status_code_and_search(
         config=CrawlConfig(seed_url="https://filter.com"),
     )
     page_repo = PageRepository(bridge.db)
-    p_home = page_repo.insert_page(
+    page_repo.insert_page(
         PageRecord(audit_run_id=audit.id, url="https://filter.com/", final_url="https://filter.com/", status_code=200)
     )
     p_blog = page_repo.insert_page(
@@ -3186,12 +3186,12 @@ def test_stage_b_desktop_bridge_audit_history_and_details_discovered_counts(
     # 4. Verify to_dict() and Desktop Bridge expose identical semantics across records
     large_fetched = a_repo.get_audit_run_by_id(run.id, include_discovered_urls=False)
     assert large_fetched is not None
-    assert run_details["discovered_urls_complete"] == large_fetched.to_dict()["discovered_urls_complete"] == False
+    assert run_details["discovered_urls_complete"] == large_fetched.to_dict()["discovered_urls_complete"] is False
     assert run_details["discovered_urls_count"] == large_fetched.to_dict()["discovered_urls_count"] == 1200
 
     small_fetched = a_repo.get_audit_run_by_id(small_run.id, include_discovered_urls=False)
     assert small_fetched is not None
-    assert small_details["discovered_urls_complete"] == small_fetched.to_dict()["discovered_urls_complete"] == True
+    assert small_details["discovered_urls_complete"] == small_fetched.to_dict()["discovered_urls_complete"] is True
     assert small_details["discovered_urls_count"] == small_fetched.to_dict()["discovered_urls_count"] == 25
 
     # 5. Legacy record with stats count 100 and complete array 250 exposed identically
@@ -3235,7 +3235,7 @@ def test_stage_b_desktop_bridge_audit_history_and_details_discovered_counts(
     assert legacy_fetched is not None
     # Both bridge and model report 250 URLs and complete=True
     assert legacy_details["discovered_urls_count"] == legacy_fetched.to_dict()["discovered_urls_count"] == 250
-    assert legacy_details["discovered_urls_complete"] == legacy_fetched.to_dict()["discovered_urls_complete"] == True
+    assert legacy_details["discovered_urls_complete"] == legacy_fetched.to_dict()["discovered_urls_complete"] is True
 
 
 def test_delete_project_action(
@@ -3391,7 +3391,8 @@ def test_ipc_start_audit_immediate_ack_and_state(
     )
 
     from unittest.mock import patch
-    from engine.crawler.crawler import CrawlConfig, CrawlResult, CrawlStatus, CrawlStats
+
+    from engine.crawler.crawler import CrawlConfig, CrawlResult, CrawlStats, CrawlStatus
 
     cfg = CrawlConfig(seed_url="https://example.com")
     mock_result = CrawlResult(
@@ -3444,7 +3445,8 @@ def test_ipc_start_audit_reclaims_dead_worker(
         bridge._active_audit_id = "old-dead-audit"
 
     from unittest.mock import patch
-    from engine.crawler.crawler import CrawlConfig, CrawlResult, CrawlStatus, CrawlStats
+
+    from engine.crawler.crawler import CrawlConfig, CrawlResult, CrawlStats, CrawlStatus
     cfg = CrawlConfig(seed_url="https://new-example.com")
     mock_result = CrawlResult(
         config=cfg,

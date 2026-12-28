@@ -22,7 +22,11 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from engine.common.url_utils import normalize_url, strip_tracking_params
-from engine.comparison.validators import extract_field_value, rule_threshold, validate_current_seo_state
+from engine.comparison.validators import (
+    extract_field_value,
+    rule_threshold,
+    validate_current_seo_state,
+)
 from engine.reports.data_loader import ReportDataLoader, classify_indexability
 from engine.reports.knowledge_base import get_issue_knowledge
 

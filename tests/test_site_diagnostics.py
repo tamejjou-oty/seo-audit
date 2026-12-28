@@ -137,7 +137,7 @@ def test_ssl_not_applicable_for_localhost() -> None:
 
 
 def test_health_score_matches_exact_deduplicated_math() -> None:
-    # Reproduce exact Hospidar 60-page warning mix (107 scored unique canonical hits + 3 title_too_short notice = 85.7)
+    # Reproduce exact sample-site 60-page warning mix (107 scored unique canonical hits + 3 title_too_short notice = 85.7)
     issues: list[IssueRecord] = []
     specs = [
         ("aria_reference_missing_id", "accessibility", "warning", 3),

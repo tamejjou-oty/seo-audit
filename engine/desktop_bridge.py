@@ -29,7 +29,7 @@ from engine.audit.coordinator import run_audit
 from engine.common.url_utils import sanitize_seed_url
 from engine.comparison import ComparisonError, compare_audit_runs, export_comparison
 from engine.crawler.crawler import CancellationToken, CrawlConfig, CrawlStats
-from engine.export import DatasetType, ExportFormat, export_dataset
+from engine.export import export_dataset
 from engine.reports.data_loader import (
     ReportDataLoader,
     compute_template_adjusted_score,
@@ -38,7 +38,7 @@ from engine.reports.models import ReportType
 from engine.reports.service import generate_client_report, generate_developer_report
 from engine.storage.database import DatabaseManager
 from engine.storage.migrations import MigrationRunner
-from engine.storage.models import AuditRun, IssueRecord, PageRecord, PageSeoMetadata
+from engine.storage.models import IssueRecord
 from engine.storage.repositories import (
     AuditRunRepository,
     IssueRepository,
@@ -2548,7 +2548,9 @@ class DesktopBridge:
             self.emit_error(request_id, "MISSING_FIELD", "Missing 'audit_run_id'.")
             return
         try:
-            from engine.intelligence.semantic_clustering import analyze_semantic_clustering_for_audit
+            from engine.intelligence.semantic_clustering import (
+                analyze_semantic_clustering_for_audit,
+            )
 
             res = analyze_semantic_clustering_for_audit(
                 self.db,
@@ -2743,7 +2745,10 @@ class DesktopBridge:
         self.emit_ack(request_id, "google_ga4_query", "ok", data=res)
 
     def _handle_send_notification_test(self, request_id: str, cmd: dict[str, Any]) -> None:
-        from engine.automation.notifications import send_email_notification, send_webhook_notification
+        from engine.automation.notifications import (
+            send_email_notification,
+            send_webhook_notification,
+        )
         from engine.integrations.settings_store import SettingsStore
 
         cfg = SettingsStore().load_raw().get("notifications", {})

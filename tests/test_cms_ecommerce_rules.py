@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import pytest
-
-from engine.analyzer.models import AuditAnalysisContext, IssueCategory, IssueSeverity
+from engine.analyzer.models import AuditAnalysisContext
 from engine.analyzer.rules.cms_ecommerce import (
     CategoryCanonicalRule,
     CmsDetectionRule,

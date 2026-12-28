@@ -448,8 +448,9 @@ class TestCrawlerSSLContextSecurity:
     """Tests verifying TLS certificate verification and CA store integrity."""
 
     def test_resolve_trusted_ca_bundle_returns_valid_path(self):
-        from engine.crawler.http_client import resolve_trusted_ca_bundle
         import os
+
+        from engine.crawler.http_client import resolve_trusted_ca_bundle
 
         cafile = resolve_trusted_ca_bundle()
         assert cafile is not None, "Failed to locate system or bundled Mozilla CA bundle"
@@ -480,9 +481,10 @@ class TestCrawlerSSLContextSecurity:
         assert client._ssl_context.check_hostname is True
 
     def test_parse_retry_after_integer_and_date(self):
-        from engine.crawler.http_client import parse_retry_after
-        from datetime import datetime, timezone, timedelta
+        from datetime import datetime, timedelta, timezone
         from email.utils import format_datetime
+
+        from engine.crawler.http_client import parse_retry_after
 
         assert parse_retry_after("5") == 5.0
         assert parse_retry_after("0") == 0.0
@@ -496,7 +498,6 @@ class TestCrawlerSSLContextSecurity:
         assert 50.0 <= parsed <= 70.0
 
     def test_http_client_retries_429_with_retry_after(self):
-        from engine.crawler.http_client import parse_retry_after
         attempts = 0
 
         class Mock429Handler(urllib.request.BaseHandler):

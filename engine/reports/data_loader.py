@@ -6,7 +6,6 @@ and detected diagnostic issues for an audit run into an AuditReportData containe
 
 from __future__ import annotations
 
-import math
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone

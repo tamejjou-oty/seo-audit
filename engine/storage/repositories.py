@@ -20,7 +20,6 @@ from engine.storage.models import (
     AuditRun,
     AuditStatus,
     CrawlQueueRecord,
-    CrawlQueueStatus,
     IssueRecord,
     LinkRecord,
     PageRecord,

@@ -13,7 +13,6 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
-from engine.intelligence.keywords import list_keywords
 from engine.intelligence.serp_visibility import analyze_keyword_gap
 from engine.reports.data_loader import ReportDataLoader
 from engine.storage.repositories import (

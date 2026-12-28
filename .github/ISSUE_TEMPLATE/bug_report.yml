@@ -1,0 +1,79 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in SEO TOP AUDIT
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue!
+        **Privacy reminder:** Do **not** include passwords, API keys, OAuth tokens, private client URLs, local `.db` files, or exported client reports.
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the bug.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Please provide minimal steps using a generic or public example URL where possible.
+      placeholder: |
+        1. Launch SEO TOP AUDIT
+        2. Enter URL (e.g., https://example.com)
+        3. Choose crawl mode and click Analyze Website
+        4. Observe error...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen instead?
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: SEO TOP AUDIT Version
+      description: e.g., v2.0.3 or commit SHA if running from source
+      placeholder: v2.0.3
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows 11 (x64)
+        - Windows 10 (x64)
+        - Running Python engine on Linux / macOS
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: crawl_mode
+    attributes:
+      label: Crawl Mode
+      options:
+        - Static HTTP
+        - JavaScript Rendering (Local Chromium)
+        - JavaScript Rendering (Playwright)
+        - Not applicable / UI issue
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or error output (redacted)
+      description: Paste relevant tracebacks or error messages. Remove any private URLs, usernames, or local secrets.
+      render: text

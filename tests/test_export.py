@@ -767,8 +767,8 @@ def test_xlsx_export_format(
     db: DatabaseManager, sample_audit: tuple[str, str], tmp_path: Path
 ) -> None:
     """Verifies exporting pages dataset to valid OpenXML XLSX spreadsheet."""
-    import zipfile
     import xml.etree.ElementTree as ET
+    import zipfile
 
     _, audit_id = sample_audit
     page_repo = PageRepository(db)

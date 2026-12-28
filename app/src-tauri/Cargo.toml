@@ -1,10 +1,10 @@
 [package]
 name = "app"
-version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
-license = ""
-repository = ""
+version = "2.0.3"
+description = "SEO TOP AUDIT - Local-first Windows Desktop SEO Auditing Application"
+authors = ["othmane tamejjou"]
+license = "MIT"
+repository = "https://github.com/tamejjou-oty/seo-audit"
 edition = "2024"
 rust-version = "1.90"
 

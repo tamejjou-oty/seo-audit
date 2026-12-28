@@ -10,15 +10,15 @@
 
 | Website | MyToolStudio Target | **Our Final Score (Grade)** | Delta | Grade Match | **Broken Images (`Ref` vs `Ours`)** | Checks Passed | Client PDF | **Overhauled Dev PDF** | 6-Sheet XLSX | CSV | Rule Errors |
 |---|---:|---:|---:|:---:|:---:|---:|---:|---:|---|---|---:|
-| **`hospidar.ma`** | **`84.0 (B)`** | **`86.1% (B)`** | **`+2.1 pts`** *(PASS ±3)* | **Exact (`B = B`)** | **`0 == 0`** | `73 / 90` | `8/8p` | **`15/15p`** | Excel OK (`189,169` B) | `400` rows | **`0`** |
-| **`www.zullad.com`** | **`80.0 (B)`** | **`86.2% (B)`** | **`+6.2 pts`**\* | **Exact (`B = B`)** | **`5 == 5`** | `67 / 90` | `9/9p` | **`21/21p`** | Excel OK (`209,335` B) | `556` rows | **`0`** |
+| **`example-services.test`** | **`84.0 (B)`** | **`86.1% (B)`** | **`+2.1 pts`** *(PASS ±3)* | **Exact (`B = B`)** | **`0 == 0`** | `73 / 90` | `8/8p` | **`15/15p`** | Excel OK (`189,169` B) | `400` rows | **`0`** |
+| **`example-ecommerce.test`** | **`80.0 (B)`** | **`86.2% (B)`** | **`+6.2 pts`**\* | **Exact (`B = B`)** | **`5 == 5`** | `67 / 90` | `9/9p` | **`21/21p`** | Excel OK (`209,335` B) | `556` rows | **`0`** |
 | **`crawlcove.github.io`** | **`91.0 (A)`** | **`93.6% (A)`** | **`+2.6 pts`** *(PASS ±3)* | **Exact (`A = A`)** | **`1 == 1`** | `40 / 90` | `13/13p` | **`20/20p`** | Excel OK (`184,801` B) | `293` rows | **`0`** |
 
-*\*ZULLAD dropped organically from `+11.8` → `+8.0` → **`+6.2 pts`** purely by implementing real checks (no fake manipulation!). The remaining `+6.2`-pt delta is strictly explained by measurements outside our zero-API-key local scope: Lighthouse lab throttling (`LCP = 7,393 ms`, `Speed = 26`) and computed-style WCAG color contrast (`4.5:1`).*
+*\*SITE_A dropped organically from `+11.8` → `+8.0` → **`+6.2 pts`** purely by implementing real checks (no fake manipulation!). The remaining `+6.2`-pt delta is strictly explained by measurements outside our zero-API-key local scope: Lighthouse lab throttling (`LCP = 7,393 ms`, `Speed = 26`) and computed-style WCAG color contrast (`4.5:1`).*
 
 ### Real 1-Line Bug Caught & Fixed in Iteration 7
 - In `engine/crawler/crawler.py`, image collection read `getattr(img, "url", "")`, while `ImageInfo` stores the resolved URL on **`.src`**.
-- Fixing that 1 line immediately detected **every single real 404 image across all 3 sites** (`hospidar: 0==0`, `zullad: 5==5`, `crawlcove: 1==1`).
+- Fixing that 1 line immediately detected **every single real 404 image across all 3 sites** (`site_b: 0==0`, `site_a: 5==5`, `crawlcove: 1==1`).
 
 ---
 
@@ -54,7 +54,7 @@ Now includes:
 | 5 | Preserve `ROBOTS BLOCKED` separate status | **IMPLEMENTED** | Verified in Appendix A & `test_developer_report_appendix_a_and_c_robots_blocked` |
 | 6 | Preserve redirect chains & final destinations | **IMPLEMENTED** | `redirect_chain` + Appendix B |
 | 7 | Canonical → redirect/error/noindex | **IMPLEMENTED** | `canonical_points_to_redirect`, `canonical_points_to_error`, `canonical_points_to_noindex` |
-| 8 | Missing sitemap entries for indexable pages | **IMPLEMENTED** | `sitemap_missing_indexable_page` (`17==17` on ZULLAD) |
+| 8 | Missing sitemap entries for indexable pages | **IMPLEMENTED** | `sitemap_missing_indexable_page` (`17==17` on SITE_A) |
 | 9 | Broken images via real HTTP verification | **IMPLEMENTED** | `broken_image` (`0==0`, `5==5`, `1==1` across all 3 live sites!) |
 | 10 | Missing canonical tags | **IMPLEMENTED** | `canonical_missing` (`INFO`) |
 | 11 | Multiple title tags | **NOT IMPLEMENTED** | No standalone `title_multiple` rule in `ALL_RULES` |
@@ -82,10 +82,10 @@ Now includes:
 
 ## 4. Final Artifact Paths (`D:\SEO-Audit\qa_outputs\benchmark_loop_iter6\`)
 
-- **Client PDFs:** `client_hospidar.pdf` (`8p`), `client_zullad.pdf` (`9p`), `client_crawlcove.pdf` (`13p`)
-- **Developer PDFs:** `developer_hospidar.pdf` (`15p`), `developer_zullad.pdf` (`21p`), `developer_crawlcove.pdf` (`20p`)
-- **6-Sheet XLSX Workbooks (Excel COM validated):** `workbook_hospidar.xlsx`, `workbook_zullad.xlsx`, `workbook_crawlcove.xlsx`
-- **CSV / JSON Exports:** `issues_{hospidar,zullad,crawlcove}.{csv,json}`
+- **Client PDFs:** `client_site_b.pdf` (`8p`), `client_site_a.pdf` (`9p`), `client_crawlcove.pdf` (`13p`)
+- **Developer PDFs:** `developer_site_b.pdf` (`15p`), `developer_site_a.pdf` (`21p`), `developer_crawlcove.pdf` (`20p`)
+- **6-Sheet XLSX Workbooks (Excel COM validated):** `workbook_site_b.xlsx`, `workbook_site_a.xlsx`, `workbook_crawlcove.xlsx`
+- **CSV / JSON Exports:** `issues_{site_b,site_a,crawlcove}.{csv,json}`
 
 ---
 

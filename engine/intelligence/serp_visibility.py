@@ -329,7 +329,6 @@ def analyze_keyword_gap(
 ) -> dict[str, Any]:
     """Phase 11: Identify missing, weak, cannibalized, and competitor-gap keyword opportunities."""
     target_items = list_keywords(db, target_audit_run_id, limit=5000)["items"]
-    target_by_term = {it["normalized_term"]: it for it in target_items}
     comp_analysis = analyze_competitors(db, project_id, target_audit_run_id)
 
     opportunities: list[dict[str, Any]] = []

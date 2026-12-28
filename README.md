@@ -1,133 +1,159 @@
-# SEO TOP AUDIT
+<p align="center">
+  <img src="app/public/branding/seo-top-audit-logo.png" alt="SEO TOP AUDIT Logo" width="220" />
+</p>
 
-**CRAWL · ANALYZE · OPTIMIZE**
+<h1 align="center">SEO TOP AUDIT</h1>
 
-A free, local-first desktop SEO auditing application for **Windows 10 / 11**. Crawl any website you own or are authorized to audit, detect technical SEO issues across **94 automated diagnostic rules**, inspect JavaScript-rendered pages locally, compare crawl runs, and generate commercial-grade **Client** and **Developer** PDF reports — all on your own computer with **no account, no cloud service, and no subscription**.
+<p align="center">
+  <strong>CRAWL · ANALYZE · OPTIMIZE</strong>
+</p>
 
-Built with **Tauri 2** (Rust), **React + TypeScript + Vite** for the desktop UI, and a bundled **Python 3.12** engine (PyInstaller sidecar) for crawling, analysis, SQLite storage, intelligence, exports, and PDF generation.
+<p align="center">
+  A free, open-source, local-first desktop SEO auditing application for <strong>Windows 10 / 11</strong>.<br />
+  Built with <strong>Tauri 2</strong> (Rust), <strong>React + TypeScript + Vite</strong>, <strong>Python 3.12+</strong>, and <strong>SQLite</strong>.
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
+  <a href="https://github.com/tamejjou-oty/seo-audit/releases"><img src="https://img.shields.io/badge/Version-v2.0.3-green.svg" alt="Version: v2.0.3" /></a>
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D4.svg" alt="Platform: Windows 10/11 x64" />
+</p>
+
+---
+
+## Overview
+
+**SEO TOP AUDIT** lets developers, students, agencies, freelancers, and site owners crawl websites they own or have permission to audit, detect technical SEO issues across **94 automated diagnostic rules**, inspect JavaScript-rendered pages locally, compare historical crawl runs, and export commercial-grade **Client** and **Developer** PDF reports (`EN` / `FR` / `AR` with RTL shaping).
+
+Everything runs **100% locally** on your machine — no mandatory account, no cloud backend, and no subscription required.
+
+> **Screenshots:** Application UI screenshots are not yet committed to the repository. Clean, anonymized screenshots (Dark & Light mode, Site Audit, PDF previews) are planned in the roadmap.
 
 ---
 
 ## Download & Install (Windows)
 
-End users **do not need** Python, Node.js, or Rust installed. The Python engine is bundled inside the Windows installer.
+### Source Code (Recommended)
 
-1. Go to the **Releases** page on GitHub:
-   `https://github.com/tamejjou-oty/seo-audit/releases`
-2. Download **`SEO-TOP-AUDIT-Setup.exe`** (`v0.1.0`, Windows 10/11 64-bit).
-3. Run the installer (installs for the current user — no administrator rights required).
-   - For a silent install/upgrade:
-     ```powershell
-     .\SEO-TOP-AUDIT-Setup.exe /S
-     ```
-4. Launch **SEO TOP AUDIT** from the Start Menu or Desktop shortcut.
-5. Enter your target website URL, choose **Static HTTP** or **JavaScript Rendering**, and click **Analyze Website**.
+The complete **MIT-licensed source code** is available directly from this repository:
 
-> **Optional Integrity Check:** Verify your downloaded installer against the release `SHA256SUMS.txt`:
-> ```powershell
-> Get-FileHash -Algorithm SHA256 .\SEO-TOP-AUDIT-Setup.exe
+```powershell
+git clone https://github.com/tamejjou-oty/seo-audit.git
+cd seo-audit
+```
+
+Follow the **[Developer Setup](#developer-setup)** instructions below to install dependencies and run **SEO TOP AUDIT** (`v2.0.3`) locally from source.
+
+### Prebuilt Windows Installer Status
+
+> **Binary distribution notice:** A dedicated **`v2.0.3` GitHub Release** has not yet been published. A prebuilt Windows installer exists under the legacy `2.0.1` release tag, but its bundled PyInstaller sidecar includes optional `python-bidi` (`LGPL`), so public binary redistribution is **held pending LGPL compliance review** (see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`OPEN_SOURCE_READINESS_REPORT.md`](OPEN_SOURCE_READINESS_REPORT.md)).
+>
+> For end users who want to inspect or verify the latest local `v2.0.3` Windows build checksum (`SEO.TOP.AUDIT_2.0.3_x64-setup.exe`, x64):
+> ```text
+> SHA-256: B12C4359FCBC94D6D60433DC1DE69988B3DF92C4D7ACB7E89223FF2855B2A98E
 > ```
-> **Requirements:** Windows 10/11 (`x86_64`). For JavaScript Rendering mode, a local Chromium browser (Google Chrome or Microsoft Edge) is used automatically when present; otherwise the crawler falls back cleanly to static HTTP HTML.
+
+### System Requirements
+
+- **OS:** Windows 10 or Windows 11 (`x86_64`)
+- **JavaScript Rendering (optional):** Local Google Chrome or Microsoft Edge installed on your machine (automatically falls back to static HTTP HTML if unavailable or on timeout).
 
 ---
 
-## Key Features
+## Key Features & Audit Modules
 
 ### 1. Website Crawler & Optional JavaScript Rendering
-- Discovers pages by following internal links level by level and reading `robots.txt` + XML sitemaps.
-- Supports **Standard Static HTTP** and **JavaScript-Rendered** crawling using local headless Chromium (`chrome.exe`) with automatic static-HTML fallback on timeout.
-- Captures HTTP status codes, redirect chains, response headers, response times, canonical tags, `hreflang` annotations, Open Graph / Twitter Cards, headings, images, internal/external links, and site artifacts (`robots.txt`, `sitemap.xml`, optional `llms.txt`).
-- Stores every crawl and historical run in a local **SQLite** database on your machine.
-- Supports configurable page limits, crawl depth, concurrency, request delay, SSL verification, tracking-parameter stripping, URL-trap avoidance, and crawl cancellation.
+- Crawls internal links level by level and parses `robots.txt` + XML sitemaps.
+- Supports **Static HTTP** and **JavaScript-Rendered** crawling via local headless Chromium (or optional `playwright` when installed in Python).
+- Captures HTTP status codes, redirect chains, headers, response times, canonical tags, `hreflang`, Open Graph / Twitter Cards, headings, images, links, and site artifacts (`robots.txt`, `sitemap.xml`, optional `llms.txt`).
+- Stores crawl history locally in **SQLite** (schema `v1`–`v5`).
+- Configurable crawl limits, depth, concurrency, delay, SSL verification, tracking-parameter stripping, URL-trap avoidance, pause/resume/cancel, and SSRF guards.
 
-### 2. Automated SEO Analysis (94 Rules Across 13 Modules)
+### 2. Automated Technical SEO Analysis (94 Rules)
+
+Verified via `create_default_registry()` across modules under `engine/analyzer/rules/`:
 
 | Module | What It Checks |
 | --- | --- |
-| **Crawl & Indexability** | `noindex`, `X-Robots-Tag`, missing/conflicting canonicals, canonical pointing to redirect/error, sitemap mismatches, soft 404s, URL structure, robots-blocked subresources |
-| **Content, Titles & Headings** | Missing/duplicate/short/long titles & meta descriptions, duplicate brand suffixes (`\| Brand \| Brand`), missing/duplicate/multiple `<h1>`, skipped heading hierarchy, thin content, low text-to-HTML ratio, language & viewport |
-| **Images & Assets** | Broken images (HTTP 4xx/5xx), heavy images (`> 100 KB`), missing/empty `alt` text, missing explicit dimensions (`width`/`height`), favicon checks |
-| **Internal Links** | Broken internal links, internal links to redirects, redirect chains, orphan pages, click depth, empty or generic anchor text |
-| **HTTP & Response** | HTTP 4xx/5xx errors, network failures, slow responses, redirect loop detection |
+| **Crawl & Indexability** | `noindex`, `X-Robots-Tag`, missing/conflicting canonicals, canonical to redirect/error, sitemap mismatches, soft 404s, URL structure, robots-blocked subresources |
+| **Content, Titles & Headings** | Missing/duplicate/short/long titles & meta descriptions, duplicate brand suffixes, missing/duplicate/multiple `<h1>`, skipped heading hierarchy, thin content, low text-to-HTML ratio, language & viewport |
+| **Images & Assets** | Broken images (4xx/5xx), heavy images (`> 100 KB`), missing/empty `alt` text, missing explicit dimensions, favicon checks |
+| **Internal Links** | Broken internal links, links to redirects, redirect chains, orphan pages, click depth, empty or generic anchor text |
+| **HTTP & Response** | HTTP 4xx/5xx errors, network failures, slow responses, redirect loops |
 | **Security & HTTPS** | Mixed content, HTTPS usage, security header diagnostics |
-| **Social Metadata** | Open Graph (`og:title`, `og:description`, `og:url`, `og:image`, etc.), Twitter Cards, `og:url` vs `canonical` mismatch detection |
+| **Social Metadata** | Open Graph & Twitter Card tags, `og:url` vs `canonical` mismatches |
 | **Structured Data** | Missing JSON-LD on key pages, syntax errors, schema checks |
 | **International & Hreflang** | Invalid `hreflang` values, missing `x-default`, non-reciprocal return links, non-indexable targets |
-| **Accessibility** | Form inputs missing accessible labels (WCAG 4.1.2 / 1.3.1), broken `aria-labelledby`/`aria-describedby`/`aria-controls` ID references, links without accessible names |
-| **Speed & Delivery** | Excessive script/stylesheet resource counts, HTML size and delivery diagnostics |
-| **CMS & E-Commerce** | CMS detection, product/offer metadata checks, faceted navigation & stock observations |
+| **Accessibility** | Form inputs missing accessible labels, broken `aria-labelledby`/`aria-describedby`/`aria-controls` references, links without accessible names |
+| **Performance / Delivery** | Excessive script/stylesheet resource counts, HTML size and delivery diagnostics |
+| **CMS & E-Commerce** | Platform detection, product/offer schema checks, category canonicals, faceted navigation & stock observations |
 | **AI Search / GEO (Optional)** | Optional `/llms.txt` check, AI crawler directives in `robots.txt`, JS-rendering dependency notices *(informational only — never lowers Health Score)* |
 
 ### 3. Deterministic Health Score
-Every audit computes a transparent, de-duplicated coverage score used identically across the **Dashboard**, **Client PDF**, **Developer PDF**, and **XLSX** workbook:
+Consistent across Dashboard, Client PDF, Developer PDF, and Excel exports:
 
 ```text
 Health Score = clamp(100 - sum(weight * (unique_canonical_pages / max(1, total_pages))), 0, 100)
 ```
-- **Critical weight:** `24.0`
-- **Warning weight:** `8.0`
-- **Info / Notice / AI Search weight:** `0.0` *(informational notices never reduce the score)*
-- Module scores and overall scores use consistent 1-decimal precision (`:.1f%`).
+- **Critical:** `24.0` | **Warning:** `8.0` | **Info / Notice / AI Search:** `0.0`
 
-### 4. Commercial-Grade Multilingual PDF Reports (`EN` / `FR` / `AR`)
-- **Client Report (Executive PDF):** Plain-language overview, KPI cards, severity distribution bar, area-by-area scorecard, module grades, verified strengths, scope & limitations, landing page snapshot with simulated search result preview, categorized findings, prioritized action plan, implementation roadmap, and honest data provenance matrix.
-- **Developer Report (Technical PDF):** Audit identification matrix, compact single-page crawl matrix & module scorecard, full diagnostic issue inventory (raw vs. unique canonical counts), P0–P3 engineering action plan, social metadata table, **severity-and-priority-sorted** detailed technical findings (`CRITICAL` → `WARNING` → `INFO`) with exact measured vs. expected evidence, domain-neutral step-by-step repair instructions, Technical Appendices A–H (HTTP matrix, non-indexable/canonical audit, internal link integrity, broken & heavy image assets, `robots.txt`/sitemap/`llms.txt`, accessibility findings, JS rendering coverage, limitations), and validation guidance.
-- Full **Arabic RTL** shaping and Unicode font support via `arabic_reshaper`, `python-bidi`, and system TTF fonts.
+### 4. Multilingual PDF Reports (`EN` / `FR` / `AR`)
+- **Client Report (Executive PDF):** KPI cards, severity distribution, scorecard, verified strengths, landing page snapshot, categorized findings, prioritized action plan, and honest data provenance.
+- **Developer Report (Technical PDF):** Crawl matrix, module scorecard, raw vs. unique canonical issue inventory, P0–P3 action plan, social metadata, severity-sorted detailed findings with evidence and remediation guidance, and technical appendices.
+- Live animated green progress bar with percentage, elapsed timer, and stage feedback.
+- Arabic RTL shaping via optional `arabic-reshaper` + `python-bidi` and Windows system fonts.
 
-### 5. Crawl Comparison & History
-- Browse past projects and historical audit runs stored locally in SQLite.
-- Compare two crawl runs side-by-side to track fixed, new, and recurring issues and export comparison results.
-
-### 6. SEO Intelligence Suite (No Fabricated Metrics)
-- **Local Keyword Extraction & Clustering:** Extracts recurring topics from crawled HTML with language-aware support (`EN`, `FR`, `AR`), intent tagging, frequency, and seed-page keyword usage matrix.
-- **External Data Imports (`CSV` / `JSON`):** Import real Search Volume, CPC, Keyword Difficulty, SERP Rankings, Competitors, and Backlinks exports. When external data is not imported, the app explicitly displays `Unavailable` instead of inventing numbers.
-
-### 7. Multi-Format Data Exports
-Export crawled **Pages**, **Links**, **Issues**, or full multi-sheet **Workbooks** to:
-- **CSV**
-- **TSV**
-- **JSON**
-- **HTML**
-- **Excel (`.xlsx`)**
+### 5. Crawl Comparison, Pro Suite, CLI & MCP
+- **Crawl Comparison:** Side-by-side comparison of historical runs to track fixed, new, and recurring issues.
+- **Intelligence Suite:** Local keyword extraction & clustering (`EN`, `FR`, `AR`), near-duplicate detection, segmentation, and **CSV/JSON imports** for external metrics.
+- **Optional Integrations & Automation:** Optional local **Ollama** adapter (`http://localhost:11434`), scheduling/notification helpers, and settings store (no keys hardcoded or required).
+- **Multi-Format Exports:** **CSV**, **TSV**, **JSON**, **HTML**, **Excel (`.xlsx`)**, and **PDF**.
+- **CLI & MCP Server:** Programmatic entrypoints in `engine/cli.py` and `engine/mcp_server.py`.
 
 ---
 
 ## Honest Limitations
 
-- **No fabricated external SEO data:** Live Search Volume, CPC, Keyword Difficulty, Google SERP rankings, competitor gaps, and external backlink authority require importing CSV/JSON datasets.
-- **No paid/cloud Core Web Vitals API:** Real-user CrUX field metrics (`LCP`, `INP`, `CLS`), Lighthouse lab throttling traces, and computed-style WCAG color contrast (`4.5:1`) are not measured by the local crawler.
-- **JavaScript Rendering speed:** Local headless `chrome.exe` rendering runs per URL with a timeout and falls back gracefully to static HTML if a page times out. Persistent browser-session reuse is planned for a future release.
+- **No built-in paid SEO data:** Live Search Volume, CPC, Keyword Difficulty, Google SERP rankings, competitor gaps, and external backlink profiles are **not** fabricated. They show `Unavailable` unless you import real CSV/JSON datasets.
+- **No built-in Google Search Console / Analytics / Core Web Vitals API data:** Real-user CrUX field metrics (`LCP`, `INP`, `CLS`), Lighthouse lab throttling traces, and computed-style WCAG color contrast (`4.5:1`) are not measured by the local crawler. Optional connector code in `engine/integrations/google_connectors.py` requires user-supplied credentials and is not enabled by default.
+- **JavaScript rendering overhead:** Local headless Chromium rendering runs with per-URL timeouts and falls back gracefully to static HTML on timeout or restricted environments.
+- **Platform support:** The desktop shell and packaged installer target **Windows 10 / 11 (x64)**. macOS and Linux desktop builds are not currently packaged.
 
 ---
 
-## Project Layout
+## Project Architecture
 
 ```text
-engine/                 Python SEO engine
-  analyzer/             94 diagnostic SEO rules & analysis engine
+engine/                 Python 3.12+ SEO engine
+  analyzer/             94 diagnostic SEO rules & registry
   audit/                Audit coordinator & streaming SQLite persistence
+  automation/           Scheduler & notification helpers
   comparison/           Run-to-run crawl comparison & export
   crawler/              HTTP crawler, JS renderer, robots.txt, sitemaps, diagnostics
   export/               CSV, TSV, JSON, HTML & XLSX exporters
-  intelligence/         Keyword extraction, clustering & CSV/JSON imports
+  integrations/         Optional Google/AI connectors & settings store
+  intelligence/         Keyword extraction, clustering, near-duplicate & imports
   reports/              Client & Developer PDF generators (EN/FR/AR + RTL)
   storage/              SQLite database manager, repositories & migrations (v1–v5)
+  cli.py                Command-line interface
   desktop_bridge.py     NDJSON IPC bridge between Tauri (Rust) and Python
-app/                    Tauri 2 (Rust) + React + TypeScript desktop interface
-  src/                  React UI components, hooks & typed IPC API clients
+  mcp_server.py         MCP server entrypoint
+app/                    Tauri 2 (Rust) + React 19 + TypeScript desktop UI
+  src/                  React workspaces, hooks & typed IPC API clients
   src-tauri/            Tauri Rust backend & bundler config
 tests/                  Python unit, integration & PDF regression tests
+docs/                   Operations guide & open-source evaluation notes
 ```
 
 ---
 
-## Run From Source (Developers)
+## Developer Setup
 
-**Prerequisites:**
-- Windows 10 or 11 (`x86_64`)
+### Prerequisites
+- Windows 10 / 11 (`x86_64`) recommended for desktop builds
 - [Python](https://www.python.org/) 3.12+
 - [Node.js](https://nodejs.org/) 20+
-- [Rust](https://www.rust-lang.org/tools/install) and [Tauri v2 Windows prerequisites](https://v2.tauri.app/start/prerequisites/)
+- [Rust](https://www.rust-lang.org/tools/install) (`>= 1.90`) and [Tauri v2 Windows prerequisites](https://v2.tauri.app/start/prerequisites/)
 
 ```powershell
 # 1. Python engine environment
@@ -135,41 +161,43 @@ python -m venv .venv
 .venv\Scripts\python.exe -m pip install -e ".[dev]"
 
 # 2. Frontend dependencies
-cd app
-npm install
+npm --prefix app install
 
-# 3. Run in development mode
+# 3. Start desktop development shell
+cd app
 npx tauri dev
 ```
 
----
+*(If PowerShell blocks `npm.ps1`, use `npm.cmd` instead.)*
 
-## Build the Windows Installer
+### Build the Windows Installer
 
-1. Build the frozen Python sidecar (`engine-desktop-x86_64-pc-windows-msvc.exe`) with PyInstaller using the project spec (including `arabic_reshaper` data files and report/diagnostic hidden imports) and place it in `app/src-tauri/binaries/`.
-2. Build the Tauri desktop executable and NSIS installer:
+1. Package the Python sidecar (`engine-desktop-x86_64-pc-windows-msvc.exe`) with PyInstaller (including `arabic_reshaper` data files and report/diagnostic hidden imports) and place it in `app/src-tauri/binaries/`.
+2. Build the Tauri executable and NSIS installer:
    ```powershell
    cd app
    npx tauri build
    ```
-   Outputs:
-   - Executable: `app/src-tauri/target/release/app.exe`
-   - Installer: `app/src-tauri/target/release/bundle/nsis/SEO TOP AUDIT_0.1.0_x64-setup.exe`
 
----
-
-## Automated Tests
+### Run Tests & Checks
 
 ```powershell
-# Python tests (679 passing: 673 existing + 6 PDF quality regression)
+# Python engine test suite (708 tests passing)
 .venv\Scripts\python.exe -m pytest tests/ -q
 
-# Frontend tests (215 passing) & TypeScript check
-cd app
-npm test -- --run
-npx tsc --noEmit
+# Python lint check (note: existing lint backlog — see CONTRIBUTING.md)
+.venv\Scripts\python.exe -m ruff check engine tests
 
-# Rust Tauri tests (51 passing)
+# Frontend unit tests (215 tests)
+npm --prefix app test
+
+# Frontend TypeScript check & production build
+npm --prefix app run build
+
+# Frontend lint check (note: existing lint backlog — see CONTRIBUTING.md)
+npm --prefix app run lint
+
+# Rust Tauri checks & tests (51 #[test] functions in engine_bridge.rs)
 cargo test --manifest-path app\src-tauri\Cargo.toml
 ```
 
@@ -177,6 +205,36 @@ cargo test --manifest-path app\src-tauri\Cargo.toml
 
 ## Privacy & Responsible Use
 
-All crawl data, reports, and exports stay **100% locally** on your computer in SQLite and your chosen output folders.
+- **Local-first storage:** All crawl databases, reports, and exports remain on your computer.
+- **No hidden telemetry:** No analytics tracking or mandatory cloud uploads are built into the crawler.
+- **Authorized crawling only:** Only audit websites that you **own or have explicit permission** to crawl.
 
-Only audit websites you own or have explicit permission to crawl.
+---
+
+## License
+
+**SEO TOP AUDIT** source code is licensed under the **[MIT License](LICENSE)** — free to use, study, modify, redistribute, and build commercial products with, provided copyright and license notices are preserved.
+
+Third-party components, build tools, and **important LGPL notes** for optionally bundled `python-bidi` in Windows installers are documented in **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**.
+
+---
+
+## Contributing & Community
+
+- **Contributing guide:** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Code of Conduct:** [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- **Security policy:** [SECURITY.md](SECURITY.md)
+- **Changelog:** [CHANGELOG.md](CHANGELOG.md)
+- **Citation metadata:** [CITATION.cff](CITATION.cff)
+- **Support & bug reports:** [GitHub Issues](https://github.com/tamejjou-oty/seo-audit/issues)
+
+---
+
+## Roadmap
+
+- Align version numbers across `pyproject.toml`, `app/package.json`, `app/src-tauri/Cargo.toml`, `app/src-tauri/tauri.conf.json`, and GitHub Releases.
+- Replace hardcoded `D:\SEO-Audit` default path fallbacks for smoother cross-machine contributor setup.
+- Clean up existing Ruff and ESLint warnings/errors so CI passes cleanly across all jobs.
+- Add clean, anonymized application screenshots (Dark & Light modes, PDF report previews).
+- Persistent browser session reuse for faster JavaScript-rendered crawls.
+- Review LGPL-free alternatives for Arabic bidi ordering in bundled Windows installers.

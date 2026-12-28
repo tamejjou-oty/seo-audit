@@ -6,9 +6,6 @@ without memory bloat, socket exhaustion, or premature termination.
 
 from __future__ import annotations
 
-import time
-import pytest
-
 from engine.crawler.crawler import CrawlConfig, Crawler, CrawlStatus
 from engine.storage.database import DatabaseManager
 from engine.storage.migrations import MigrationRunner
@@ -88,9 +85,7 @@ def test_crawler_scales_past_5000_urls_with_persistent_queue() -> None:
             audit_run_id=audit.id,
         )
 
-        t0 = time.time()
         result = crawler.run()
-        elapsed = time.time() - t0
 
         assert result.status == CrawlStatus.COMPLETED
         assert result.stats.pages_crawled >= 5200, f"Expected >= 5200, got {result.stats.pages_crawled}"
