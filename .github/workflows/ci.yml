@@ -24,7 +24,9 @@ jobs:
           cache-dependency-path: pyproject.toml
 
       - name: Install Python dependencies
-        run: python -m pip install -e ".[dev]"
+        run: |
+          python -m pip install -e ".[dev]"
+          python -m pip install arabic-reshaper python-bidi
 
       - name: Run Ruff lint check
         run: python -m ruff check engine tests
@@ -73,6 +75,14 @@ jobs:
 
       - name: Check Rust formatting
         run: cargo fmt --manifest-path app/src-tauri/Cargo.toml -- --check
+
+      - name: Prepare CI placeholders for Tauri build script
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "app/src-tauri/binaries" | Out-Null
+          New-Item -ItemType File -Force -Path "app/src-tauri/binaries/engine-desktop-x86_64-pc-windows-msvc.exe" | Out-Null
+          New-Item -ItemType Directory -Force -Path "app/dist" | Out-Null
+          Set-Content -Path "app/dist/index.html" -Value "<!doctype html><html><body>CI</body></html>"
 
       - name: Check Rust crate compilation
         run: cargo check --manifest-path app/src-tauri/Cargo.toml
